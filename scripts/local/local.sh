@@ -67,6 +67,8 @@ case "$cmd" in
     sql_arq < "$RAIZ/scripts/local/limpar-segredos.sql"
     echo "Criando logins de teste..."
     node "$RAIZ/scripts/local/gerar-usuarios.mjs" | sql_arq
+    echo "Semeando cenários de teste (KDS no Sertão/ODARA; mesas, caixa e casos extremos na ZZ)..."
+    sql_arq < "$RAIZ/scripts/local/semear-cenarios.sql"
     "${DC[@]}" up -d
     echo "Pronto. Logins de teste: scripts/local/local.sh usuarios"
     ;;

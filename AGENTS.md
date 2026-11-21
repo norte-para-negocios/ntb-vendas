@@ -2962,7 +2962,7 @@ cd sistemas/norte-vendas   # ou o worktree
 colima start --cpu 4 --memory 8 --disk 60     # só se o Docker estiver parado
 scripts/local/local.sh subir                  # gera .local-data/env e o .env.local; sobe o banco
 scripts/local/local.sh baixar                 # 1ª vez: copia o backup noturno do servidor (só ls + scp)
-scripts/local/local.sh restaurar              # restaura, limpa segredos, cria os logins de teste, sobe API e Realtime (~10 s)
+scripts/local/local.sh restaurar              # restaura, limpa segredos, cria os logins, semeia cenários, sobe API e Realtime (~10 s; o Realtime leva ~20 s a mais para aceitar conexões)
 scripts/local/local.sh dev                    # Vendas em http://127.0.0.1:3108 (recusa subir se o .env.local não for o local)
 scripts/local/local.sh usuarios               # lista os logins sem senha; as senhas ficam só em .local-data/logins.txt
 scripts/local/local.sh resetar                # volta ao estado inicial (refaz o restore do dump já baixado)
@@ -3003,8 +3003,13 @@ Em cada loja (Sertão, ODARA, ZZ): `dono`, `gerente`, `caixa`, `garcom` (`<cargo
 ### Limites e achados (ambiente, não falha do app)
 
 - Fotos do cardápio (Storage) não vêm na cópia: imagem quebrada é ambiente.
-- No backup de 21/11 a loja ZZ tem 0 mesas, 0 pedidos e nenhuma config de módulos (não mostra Caixa; mostra Mesas vazia, Balcão, Produção/KDS). Sertão e ODARA usam
-  `order_flow=direct_print` com `kitchen_kds=false`: não têm aba de KDS por configuração. O KDS só aparece em lojas com `kitchen_kds=true` (Casa Norte, ZZ).
+- **Semente de teste, NÃO é retrato da produção.** `scripts/local/semear-cenarios.sql` roda no `restaurar`/`resetar` (depois da limpeza de segredos; nunca no dump nem na produção) e
+  deixa a cópia = dump limpo + semente. O que ela faz: liga `kitchen_kds`/`bar_kds` e `order_flow=kds` no Sertão e na ODARA (na produção eles usam `direct_print`, sem KDS) e põe um
+  pedido em preparo (cozinha e bar) em cada um; na ZZ (vazia no backup: 0 mesas, 0 pedidos, sem módulos) liga todos os módulos (Caixa, KDS), taxa de serviço de 10%, 20 mesas (Salão/Varanda),
+  3 locais de preparo, 3 categorias e produtos de caso extremo (tudo com `[SEMENTE]` no nome), opcional obrigatório + adicionais múltiplos, promoção, produto esgotado e indisponível,
+  produto-taxa percentual, cupom `SEMENTE10`, preço por horário (happy hour -20% na cerveja 17h-19h; pudim a R$ 10 no almoço), turno de caixa fechado de ontem e pedidos de cenário
+  (mesa 1 em preparo/pronto, mesa 2 com item cancelado, mesa 3 com cupom, mesa 4 sem taxa de serviço, mesa 5 pizza com opcionais, balcão pago e balcão pendente). Reaplicável (apaga o
+  que criou antes). O turno de caixa de hoje o robô abre pela tela.
 - A tela de Mesas só abre depois de abrir o caixa do operador (turno), como em produção.
 - O Cloudinary (upload de foto) e a Google Fonts são chamados do navegador: upload de foto de produto na cópia escreveria no Cloudinary real; não faça.
 - Next infere a raiz do workspace pelo `package-lock.json` do `norte-vendas` quando o worktree fica dentro dele (aviso inofensivo no `dev`).
