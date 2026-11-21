@@ -1,4 +1,4 @@
-import { mensagemBloqueioFiscal } from '@/lib/bloqueioAmbiente';
+import { mensagemBloqueioFiscalEstrito as mensagemBloqueioFiscal } from '@/lib/bloqueioAmbiente';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 import {

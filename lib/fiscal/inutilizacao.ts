@@ -1,4 +1,4 @@
-import { mensagemBloqueioFiscal } from '@/lib/bloqueioAmbiente';
+import { mensagemBloqueioFiscalEstrito as mensagemBloqueioFiscal } from '@/lib/bloqueioAmbiente';
 // Inutilização de numeração NFC-e/NF-e na SEFAZ (NFeInutilizacao4). Número que nunca virou documento autorizado
 // (rejeição de schema, por exemplo) deixa lacuna na série; a inutilização é obrigação fiscal (incidente Sertão out/2026:
 // 74 e 75 da série 002, rejeitados por NCM em 03/10).

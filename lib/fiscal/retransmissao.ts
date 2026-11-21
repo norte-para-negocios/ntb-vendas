@@ -1,4 +1,4 @@
-import { mensagemBloqueioFiscal } from '@/lib/bloqueioAmbiente';
+import { mensagemBloqueioFiscalEstrito as mensagemBloqueioFiscal } from '@/lib/bloqueioAmbiente';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 import { carregarCredenciaisFiscaisDaLoja } from '@/lib/fiscal/carregarCredenciaisFiscaisDaLoja';
 import { transmitirNota, ehSefazIndisponivel, consultarSituacaoChave, chaveDaDuplicidade, type SituacaoChave } from '@/lib/fiscal/soap';

@@ -13,6 +13,8 @@
     "robo:faturamento": "npx tsx e2e/robo/faturamento.mts",
     "robo:impressao": "npx tsx e2e/robo/impressao.mts",
     "robo:permissoes": "npx tsx e2e/robo/permissoes.mts",
+    "robo:sefaz": "npx tsx e2e/robo/sefaz-sim.mts",
+    "robo:erp": "npx tsx e2e/robo/erp-ao-vivo.mts",
     "postinstall": "patch-package"
   },
   "dependencies": {

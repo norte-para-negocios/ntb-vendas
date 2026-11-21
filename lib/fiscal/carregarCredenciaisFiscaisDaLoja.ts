@@ -1,5 +1,6 @@
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 import { extrairCertificado } from '@/lib/fiscal/certificado';
+import { pfxDoSimulador } from '@/lib/fiscal/sefazSimulada';
 
 type Admin = ReturnType<typeof getSupabaseAdmin>;
 
@@ -105,10 +106,14 @@ export async function extrairCertificadoDaLoja(
   admin: Admin,
   meta: MetadadosCertificadoLoja,
 ): Promise<CertificadoLoja> {
-  const certBucket = admin.storage.from('store-certificates');
-  const { data: pfxFile, error: pfxErr } = await certBucket.download(meta.filePath);
-  if (pfxErr || !pfxFile) throw new Error('Não foi possível baixar o certificado digital.');
-  const pfxBuffer = Buffer.from(await pfxFile.arrayBuffer());
+  // Simulador de SEFAZ ligado (cópia local, sem Storage): usa o .pfx descartável de .local-data/sefaz-sim/ (ticket 21).
+  let pfxBuffer = pfxDoSimulador();
+  if (!pfxBuffer) {
+    const certBucket = admin.storage.from('store-certificates');
+    const { data: pfxFile, error: pfxErr } = await certBucket.download(meta.filePath);
+    if (pfxErr || !pfxFile) throw new Error('Não foi possível baixar o certificado digital.');
+    pfxBuffer = Buffer.from(await pfxFile.arrayBuffer());
+  }
   const { certPem, keyPem, cnpjCertificado } = extrairCertificado(pfxBuffer, meta.senha);
   const certComCadeia = meta.chainPem ? `${certPem}\n${meta.chainPem}` : certPem;
   return { certPem, keyPem, certComCadeia, cnpjCertificado };

@@ -11,13 +11,34 @@ export const MENSAGEM_FISCAL_BLOQUEADO = 'emissão fiscal bloqueada neste ambien
 export const PORTA_ERP_LOCAL = 3107
 export const PORTA_VENDAS_LOCAL = 3108
 export const PORTA_API_LOCAL = 54431
+// Simulador local de SEFAZ (ticket 21, e2e/robo/sefaz-simulada.ts). Só 127.0.0.1, nunca sai do Mac.
+export const PORTA_SEFAZ_SIMULADA = 3109
+export const URL_SEFAZ_SIMULADA = `http://127.0.0.1:${PORTA_SEFAZ_SIMULADA}`
 
 export const fiscalBloqueado = (env: Env = process.env) => env.NTB_FISCAL_BLOQUEADO === '1'
 export const omieBloqueado = (env: Env = process.env) => env.NTB_OMIE_BLOQUEADO === '1'
 export const copiaLocalAtiva = (env: Env = process.env) => fiscalBloqueado(env) || omieBloqueado(env)
 
-/** Mensagem de erro se o fiscal está bloqueado (a operação NÃO deve ser enviada); null em produção. */
+/**
+ * Simulador de SEFAZ ligado? SÓ atrás da trava do ticket 14: exige as DUAS travas em 1 e `NTB_SEFAZ_SIMULADO` IGUAL a
+ * http://127.0.0.1:3109 (qualquer outro valor, vazio ou ausente = desligado). Em produção (sem travas) é sempre false.
+ * Ligado, as chamadas à SEFAZ (autorizar, consultar, cancelar) vão para o simulador local em vez de serem bloqueadas.
+ */
+export const sefazSimulada = (env: Env = process.env) =>
+  fiscalBloqueado(env) && omieBloqueado(env) && env.NTB_SEFAZ_SIMULADO === URL_SEFAZ_SIMULADA
+
+/**
+ * Mensagem de erro se o fiscal está bloqueado (a operação NÃO deve ser enviada); null em produção.
+ * Com o simulador de SEFAZ ligado (sefazSimulada) também devolve null: a chamada segue, mas para o simulador local (lib/fiscal/sefazSimulada.ts).
+ */
 export function mensagemBloqueioFiscal(env: Env, operacao: string): string | null {
+  if (!fiscalBloqueado(env)) return null
+  if (sefazSimulada(env)) return null
+  return mensagemBloqueioFiscalEstrito(env, operacao)
+}
+
+/** Igual a mensagemBloqueioFiscal, mas NUNCA é liberada pelo simulador (kit de contingência entrega certificado e CSC; inutilização não é simulada). */
+export function mensagemBloqueioFiscalEstrito(env: Env, operacao: string): string | null {
   if (!fiscalBloqueado(env)) return null
   return `${MENSAGEM_FISCAL_BLOQUEADO} (NTB_FISCAL_BLOQUEADO=1): ${operacao} — nada foi enviado à SEFAZ.`
 }
@@ -41,7 +62,7 @@ export function mensagemBloqueioDestino(env: Env, url: string): string | null {
   let u: URL
   try { u = new URL(url) } catch { return `Destino "${url}" inválido: na cópia local só se fala com 127.0.0.1.` }
   const porta = u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80
-  if (u.protocol === 'http:' && HOSTS_LOCAIS.has(u.hostname) && PORTAS_PERMITIDAS.has(porta)) return null
+  if (u.protocol === 'http:' && HOSTS_LOCAIS.has(u.hostname) && (PORTAS_PERMITIDAS.has(porta) || (porta === PORTA_SEFAZ_SIMULADA && sefazSimulada(env)))) return null
   return `Saída bloqueada na cópia local: ${u.protocol}//${u.host} não é a cópia do ERP (http://127.0.0.1:${PORTA_ERP_LOCAL}) nem o próprio Vendas/API local. Nada foi enviado.`
 }
 
