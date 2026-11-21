@@ -16,6 +16,7 @@
     "robo:sefaz": "npx tsx e2e/robo/sefaz-sim.mts",
     "robo:erp": "npx tsx e2e/robo/erp-ao-vivo.mts",
     "robo:perdidas": "npx tsx e2e/robo/perdidas.mts",
+    "typecheck:robo": "tsc -p e2e/robo/tsconfig.json",
     "postinstall": "patch-package"
   },
   "dependencies": {

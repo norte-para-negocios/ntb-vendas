@@ -3187,3 +3187,5 @@ Em cada loja (Sertão, ODARA, ZZ): `dono`, `gerente`, `caixa`, `garcom` (`<cargo
   com status Erro e item com estrutura vai para `vendas_integracao_fila` (Pendente); o Vendas marca a baixa `ok` ("o Estoque reenvia sozinho"). (3) Taxa de Serviço lançada pelo Vendas é item de serviço no ERP (sem estoque).
 - **Limites**: o PDF do cupom falha na cópia (sem Storage); o job de conferir incertos (`DISABLE_BAIXA_CONFERE_INCERTO`) continua desligado; o `next dev` do ERP às vezes sai na 1ª vez só para mostrar um aviso de
   atualização do Next (o robô tenta de novo, até 3 vezes).
+- **Tipos dos robôs**: o `tsconfig.json` da raiz exclui `e2e`, então o `tsc --noEmit` dele não olha os robôs. Para isso existe `e2e/robo/tsconfig.json` (ES2020, `allowImportingTsExtensions`,
+  strict, noEmit; `e2e/robo/tipos-minimos.d.ts` dá o mínimo do `pg`, que não tem `@types`). Rode `npm run typecheck:robo` (precisa passar com 0 erros) junto de `npx tsc --noEmit`.

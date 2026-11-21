@@ -20,7 +20,7 @@ import { movimentosEsperados, saldoLiquido, resolverLocal, type FichaGab, type L
 
 const RAIZ = path.resolve(import.meta.dirname, '..', '..')
 const RAIZ_ERP = path.resolve(RAIZ, '..', 'erp-robo-teste-etapa1')
-const sair = (m: string): never => { console.error(`ROBÔ RECUSOU RODAR: ${m}`); process.exit(2) }
+function sair(m: string): never { console.error(`ROBÔ RECUSOU RODAR: ${m}`); process.exit(2) }
 const trava = verificarTravaLocal(RAIZ)
 if (!trava.ok) sair(trava.motivo)
 const ORIGEM = trava.origem

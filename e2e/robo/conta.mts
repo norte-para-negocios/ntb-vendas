@@ -18,7 +18,7 @@ import * as G from './conta-gabarito.ts'
 import * as D from './conta-dados.ts'
 
 const RAIZ = path.resolve(import.meta.dirname, '..', '..')
-const sair = (msg: string, codigo = 2): never => { console.error(`ROBÔ RECUSOU RODAR: ${msg}`); process.exit(codigo) }
+function sair(msg: string, codigo = 2): never { console.error(`ROBÔ RECUSOU RODAR: ${msg}`); process.exit(codigo) }
 
 // ---- 1) Trava do ticket 14 ----
 const trava = verificarTravaLocal(RAIZ)

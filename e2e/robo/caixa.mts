@@ -18,7 +18,7 @@ import * as D from './conta-dados.ts'
 import * as C from './caixa-gabarito.ts'
 
 const RAIZ = path.resolve(import.meta.dirname, '..', '..')
-const sair = (msg: string, codigo = 2): never => { console.error(`ROBÔ RECUSOU RODAR: ${msg}`); process.exit(codigo) }
+function sair(msg: string, codigo = 2): never { console.error(`ROBÔ RECUSOU RODAR: ${msg}`); process.exit(codigo) }
 
 // ---- 1) Trava do ticket 14 ----
 const trava = verificarTravaLocal(RAIZ)
@@ -583,7 +583,7 @@ async function cenario(browser: Awaited<ReturnType<typeof chromium.launch>>, loj
 
     // ===== TURNO 1: caixa (R$ 100) e gerente (R$ 50) abertos ao mesmo tempo =====
     c.turno = 'turno 1'
-    let T1: TurnoRobo | null = null, T2: TurnoRobo | null = null
+    let T1 = null as TurnoRobo | null, T2 = null as TurnoRobo | null
     await c.etapa('caixa abre o turno 1 (fundo R$ 100)', async () => { T1 = await abrirNoRobo(c, cai, lgC, 'Teste caixa', 100) })
     await c.etapa('gerente abre o próprio turno (fundo R$ 50)', async () => { T2 = await abrirNoRobo(c, ger, lgM, 'Teste gerente', 50) })
     if (!T1) return
@@ -610,7 +610,7 @@ async function cenario(browser: Awaited<ReturnType<typeof chromium.launch>>, loj
     await c.etapa('conferir o turno 1 no servidor antes de fechar', () => conferirServidor(c, 'turno 1 (antes de fechar)', T1!))
     // fecha: conta a gaveta com R$ 5,00 a menos que o esperado (falta de R$ 5,00)
     c.turno = 'turno 1 (caixa)'
-    const g1 = C.resumoDoTurno({ id: T1.id, operador: T1.operador, fundoCent: T1.fundoCent }, T1.contas, T1.movimentos)
+    const g1 = C.resumoDoTurno({ id: T1!.id, operador: T1!.operador, fundoCent: T1!.fundoCent }, T1!.contas, T1!.movimentos)
     const contado1 = g1.dinheiroEsperadoCent - 500
     await c.etapa('caixa fecha o turno 1 (conta R$ 5,00 a menos): tela, papel e servidor', async () => {
       await fecharEConferir(c, T1!, 'fechamento do caixa', contado1, desde)
@@ -618,14 +618,14 @@ async function cenario(browser: Awaited<ReturnType<typeof chromium.launch>>, loj
     })
     if (T2) {
       c.turno = 'turno 1 (gerente)'
-      const g2 = C.resumoDoTurno({ id: T2.id, operador: T2.operador, fundoCent: T2.fundoCent }, T2.contas, T2.movimentos)
+      const g2 = C.resumoDoTurno({ id: T2!.id, operador: T2!.operador, fundoCent: T2!.fundoCent }, T2!.contas, T2!.movimentos)
       await c.etapa('gerente fecha o turno dele (confere certinho): tela, papel e servidor', async () => {
         await fecharEConferir(c, T2!, 'fechamento do gerente', g2.dinheiroEsperadoCent, desde)
         await conferirServidor(c, 'fechamento do gerente', T2!, { contadoCent: g2.dinheiroEsperadoCent })
       })
       // um turno não enxerga o pagamento do outro (as duas contas ficaram só no turno de quem recebeu)
-      const naoMistura = (await db.query(`select s.id, count(*) c from public.orders o join public.cash_shifts s on s.id::text = o.payment_details->>'cash_shift_id' where s.id = any($1) and o.table_id = any($2) group by s.id`, [[T1.id, T2.id], [m1.id, m2.id, m3.id, m4.id]])).rows
-      await c.comparar('um turno não enxerga pagamento do outro: mesas por turno no banco', [`${T1.id.slice(0, 8)}=3`, `${T2.id.slice(0, 8)}=1`].sort().join(' '), naoMistura.map((r: any) => `${String(r.id).slice(0, 8)}=${r.c}`).sort().join(' '))
+      const naoMistura = (await db.query(`select s.id, count(*) c from public.orders o join public.cash_shifts s on s.id::text = o.payment_details->>'cash_shift_id' where s.id = any($1) and o.table_id = any($2) group by s.id`, [[T1!.id, T2!.id], [m1.id, m2.id, m3.id, m4.id]])).rows
+      await c.comparar('um turno não enxerga pagamento do outro: mesas por turno no banco', [`${T1!.id.slice(0, 8)}=3`, `${T2!.id.slice(0, 8)}=1`].sort().join(' '), naoMistura.map((r: any) => `${String(r.id).slice(0, 8)}=${r.c}`).sort().join(' '))
     }
 
     // ===== TURNO 2: sem internet =====
@@ -650,7 +650,7 @@ async function turnoSemInternet(c: Cena, ap: { gar: Ap; ger: Ap; cai: Ap; lgG: L
   const [m5, m6] = mesas
   const r5: Lancamento[] = [{ produto: P.A, qtd: 1 }, { produto: P.Ep, qtd: 1 }]
   const r6: Lancamento[] = [{ produto: P.B, qtd: 2 }, { produto: P.A, qtd: 1 }]
-  let T3: TurnoRobo | null = null
+  let T3 = null as TurnoRobo | null
   if (!(await c.etapa('caixa abre o turno 2 (fundo R$ 80)', async () => { T3 = await abrirNoRobo(c, cai, lgC, 'Teste caixa', 80) }))) return
   for (const [m, r] of [[m5, r5], [m6, r6]] as const) await c.etapa(`garçom lança a mesa ${m.numero}`, () => lancarNaMesa(gar, m.numero, r, lgG, nomeGarcom))
   await c.etapa('gerente entrega os itens das mesas na Produção', () => entregarMesas(c, ger, [m5, m6]))
@@ -664,7 +664,7 @@ async function turnoSemInternet(c: Cena, ap: { gar: Ap; ger: Ap; cai: Ap; lgG: L
   await c.etapa('sem internet: caixa recebe a mesa 6 (Dinheiro com troco; fica na fila do aparelho)', async () => { await receber(c, T3!, m6, r6, [], (tot) => [{ forma: 'dinheiro', valorCent: entregaComTroco(tot) }], { offline: true }) })
   await c.etapa('sem internet: caixa registra sangria R$ 10,00 (fila do aparelho)', () => movimento(c, T3!, 'sangria', 1000, 'Robô offline'))
   // fecha o caixa sem internet: resumo = cópia guardada + fila
-  const g3 = C.resumoDoTurno({ id: T3.id, operador: T3.operador, fundoCent: T3.fundoCent }, T3.contas, T3.movimentos)
+  const g3 = C.resumoDoTurno({ id: T3!.id, operador: T3!.operador, fundoCent: T3!.fundoCent }, T3!.contas, T3!.movimentos)
   const contado = g3.dinheiroEsperadoCent
   c.turno = 'turno 2 (fechado sem internet)'
   await c.etapa('sem internet: caixa fecha o turno (confere certinho): tela e papel', async () => { await fecharEConferir(c, T3!, 'fechamento sem internet', contado, desde, { semServidor: true }) })

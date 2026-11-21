@@ -21,7 +21,7 @@ import * as D from './fat-dados.ts'
 import * as T from './fat-telas.ts'
 
 const RAIZ = path.resolve(import.meta.dirname, '..', '..')
-const sair = (msg: string, codigo = 2): never => { console.error(`ROBÔ RECUSOU RODAR: ${msg}`); process.exit(codigo) }
+function sair(msg: string, codigo = 2): never { console.error(`ROBÔ RECUSOU RODAR: ${msg}`); process.exit(codigo) }
 
 // ---- 1) Trava do ticket 14 ----
 const trava = verificarTravaLocal(RAIZ)
@@ -456,12 +456,12 @@ async function faseResumo(a: Ap, loja: { rotulo: string }, dd: Dados) {
   const bloco = (nome: string, j: G.Janela, b?: T.BlocoResumo) => {
     const g = G.totais(dd.contas, j)
     const mesa = G.vendidas(dd.contas, j).filter((c) => c.tipo !== 'counter').length
-    const fora = G.contasNoDiaErrado(dd.contas).filter((c) => c.dia >= j.de && c.dia <= j.ate && (c.diaCriacao < j.de || c.diaCriacao > j.ate))
+    const fora = G.contasNoDiaErrado(dd.contas).filter((c) => c.dia >= j.de! && c.dia <= j.ate! && (c.diaCriacao < j.de! || c.diaCriacao > j.ate!))
     const dFora = fora.length ? { decomp: `${fora.length} contas pagas neste período mas criadas antes (pedido pending reaproveitado; a tela usa o dia da criação): ${lista(fora.map((c) => `${descConta(c)} criada em ${dataBR(c.diaCriacao)}`), 4)}` } : {}
     comparar(loja.rotulo, tela, `${nome}: faturamento bruto`, brl(g.faturamentoCent), brl(b?.faturamento), { print: pr, ...dFora })
     comparar(loja.rotulo, tela, `${nome}: pedidos (contas pagas)`, String(g.contas), String(b?.pedidos), { print: pr, ...dFora })
     comparar(loja.rotulo, tela, `${nome}: ticket médio`, brl(g.ticketCent), brl(b?.ticket), { print: pr, ...dFora })
-    const zer = dd.contas.filter((c) => !c.vendida && c.tipo !== 'counter' && c.dia >= j.de && c.dia <= j.ate).length
+    const zer = dd.contas.filter((c) => !c.vendida && c.tipo !== 'counter' && c.dia >= j.de! && c.dia <= j.ate!).length
     comparar(loja.rotulo, tela, `${nome}: pedidos de mesa`, String(mesa), String(b?.pedidosMesa), { print: pr, decomp: zer ? `a tela conta todo pedido de mesa (inclusive ${zer} contas zeradas no período: cortesia ou tudo cancelado), enquanto "Pedidos" conta só as com valor${(b?.pedidosMesa ?? 0) - mesa === zer ? '; a diferença é exatamente essas contas' : ''}` : undefined })
   }
   bloco('Hoje', G.janelaDoResumo(HOJE, 'hoje'), r.hoje)

@@ -15,7 +15,7 @@ import {
 } from './perdidas-gabarito.ts'
 
 const RAIZ = path.resolve(import.meta.dirname, '..', '..')
-const sair = (m: string): never => { console.error(`ROBÔ RECUSOU RODAR: ${m}`); process.exit(2) }
+function sair(m: string): never { console.error(`ROBÔ RECUSOU RODAR: ${m}`); process.exit(2) }
 const arg = (nome: string, padrao?: string) => { const i = process.argv.indexOf(`--${nome}`); return i >= 0 ? process.argv[i + 1] : padrao }
 
 const dumpVendas = arg('dump-vendas') ?? sair('falta --dump-vendas')
