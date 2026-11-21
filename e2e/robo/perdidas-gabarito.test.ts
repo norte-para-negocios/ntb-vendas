@@ -1,7 +1,7 @@
 // Testes da conferência de venda perdida (ticket 22). Casos montados À MÃO a partir da regra em palavras (cabeçalho de perdidas-gabarito.ts).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { conferirVenda, totaisPorLoja, ehFalha, compararMeses, dataDoDump, conferirMesmaNoite, micro, type VendaVendas, type EncontradoErp, type Contexto } from './perdidas-gabarito.ts'
+import { conferirVenda, totaisPorLoja, ehFalha, compararMeses, dataDoDump, conferirMesmaNoite, micro, mesSaoPaulo, type VendaVendas, type EncontradoErp, type Contexto } from './perdidas-gabarito.ts'
 
 const MARCO = '2026-10-04T14:51:36Z'
 const CTX: Contexto = { modo: 'omie', marco: MARCO, codigosTaxa: new Set(['90875']), custoCent: { A: 500, B: 200 } }
@@ -191,4 +191,11 @@ test('faturamento compara com os itens não cancelados, não com o total gravado
   assert.equal(r.categoria, 'sem_itens_baixaveis')
   assert.match(r.motivo, /cancelados/)
   assert.equal(r.faturamento, 'ok')
+})
+
+test('mesSaoPaulo: vira o mês pela hora de São Paulo, não por -3h fixo', () => {
+  assert.equal(mesSaoPaulo('2026-12-01T02:59:59Z'), '2026-11') // 23:59:59 de 30/11 em Brasília
+  assert.equal(mesSaoPaulo('2026-12-01T03:00:00Z'), '2026-12')
+  assert.equal(mesSaoPaulo(new Date('2026-01-01T02:00:00Z')), '2025-12')
+  assert.equal(mesSaoPaulo('2026-07-15T12:00:00Z'), '2026-07')
 })

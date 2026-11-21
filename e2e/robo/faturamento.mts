@@ -3,7 +3,7 @@
 // sem RPC nem lib do Vendas). Diferenças NÃO são corrigidas: vão para a lista de falhas (ticket 25), com a decomposição (qual dia, conta ou produto puxa a diferença).
 // Só LÊ as telas. As únicas ESCRITAS são o cenário da fase `cenario` (pedido pending antigo pago hoje + emissão de nota bloqueada), feitas só na cópia local (desfeitas pelo resetar).
 // Uso: npm run robo:faturamento   (saída em .local-data/robo/<rodada>/). Filtros: ROBO_LOJA=zz,odara,sertao ; ROBO_FASE=cenario,hist,rel,dias,resumo,exc,arq,notas ;
-//      ROBO_MARCA=<ISO> (a partir daí o que mudou no banco foi feito pelo robô da conta: o pagamento vale a hora da última atualização).
+//      ROBO_MARCA=<ISO>, senão a hora do restore (ntb_local.copia_limpa) (a partir daí o que mudou no banco foi feito pelo robô da conta: o pagamento vale a hora da última atualização).
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
@@ -45,7 +45,8 @@ const LOJAS: Record<string, { slug: string; rotulo: string }> = {
 }
 const lojasAlvo = (process.env.ROBO_LOJA ? process.env.ROBO_LOJA.split(',') : Object.keys(LOJAS)).map((k) => LOJAS[k] ?? sair(`loja desconhecida: ${k}`))
 const FASES = new Set((process.env.ROBO_FASE ?? 'cenario,hist,rel,dias,resumo,exc,arq,notas').split(','))
-const MARCA = process.env.ROBO_MARCA ?? '2026-11-21T15:40:00Z'
+/** Hora do restore da cópia: o que mudou depois foi feito pelos robôs. ROBO_MARCA=<ISO> manda; sem ela vale a marca "cópia limpa" do restore (lida do banco ao conectar). */
+let MARCA = process.env.ROBO_MARCA ?? ''
 const ID_RODADA = process.env.ROBO_RODADA ?? new Date().toISOString().replace(/[:.]/g, '-')
 const SAIDA = path.join(RAIZ, '.local-data', 'robo', ID_RODADA)
 fs.mkdirSync(path.join(SAIDA, 'prints'), { recursive: true })
@@ -767,6 +768,12 @@ function gravarSaidas() {
 }
 
 const db = await D.conectar(RAIZ)
+if (!MARCA) {
+  const t = (await db.query('select limpa_em from ntb_local.copia_limpa where id = 1')).rows[0]?.limpa_em as Date | undefined
+  if (!t) sair('sem ROBO_MARCA e sem a hora do restore (ntb_local.copia_limpa): rode "scripts/local/local.sh resetar" ou passe ROBO_MARCA=<ISO>')
+  MARCA = t!.toISOString()
+}
+progresso(`MARCA (a partir daqui o que mudou no banco foi feito pelos robôs): ${MARCA}`)
 const browser = await chromium.launch()
 const lojasDados = new Map<string, Dados>()
 try {

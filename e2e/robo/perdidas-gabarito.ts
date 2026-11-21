@@ -288,3 +288,9 @@ export function conferirMesmaNoite(arquivoVendas: string, arquivoErp: string): {
   if (a !== b) return { ok: false, aviso: `Dumps de noites diferentes (Vendas ${a}, ERP ${b}): venda feita entre as duas datas apareceria como perdida. Baixe os dois da mesma noite.` }
   return { ok: true, aviso: '' }
 }
+
+/** Mês (AAAA-MM) de um instante no fuso America/Sao_Paulo (usa a regra de fuso do Intl, não -3h fixo). */
+export function mesSaoPaulo(instante: Date | string): string {
+  const partes = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit' }).formatToParts(new Date(instante))
+  return `${partes.find((p) => p.type === 'year')!.value}-${partes.find((p) => p.type === 'month')!.value}`
+}

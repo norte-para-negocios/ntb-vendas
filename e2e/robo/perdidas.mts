@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import pg from 'pg'
 import {
-  conferirVenda, totaisPorLoja, ehFalha, compararMeses, conferirMesmaNoite, brl,
+  conferirVenda, totaisPorLoja, ehFalha, compararMeses, conferirMesmaNoite, brl, mesSaoPaulo,
   type VendaVendas, type EncontradoErp, type Resultado, type ItemEsperado, type Contexto, type Modo,
 } from './perdidas-gabarito.ts'
 
@@ -141,7 +141,7 @@ async function main() {
       resultados.push(r)
       if (ehFalha(r)) falhasPorId.set(r.id, { itens: esperado.map((x) => `${x.codigo} x${x.qtd}`).join('; ') })
       if (p.status === 'delivered' && !semErp) {
-        const mes = new Date(new Date(p.created_at).getTime() - 3 * 3600_000).toISOString().slice(0, 7)
+        const mes = mesSaoPaulo(p.created_at)
         ;((mesesVendas[lv.name] ??= {})[mes] = ((mesesVendas[lv.name] ??= {})[mes] ?? 0) + cent(p.total))
       }
     }
