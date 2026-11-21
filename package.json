@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "robo": "npx tsx e2e/robo/robo.mts",
     "postinstall": "patch-package"
   },
   "dependencies": {
@@ -43,6 +44,7 @@
     "eslint-config-next": "16.2.9",
     "patch-package": "^8.0.1",
     "pg": "^8.22.0",
+    "playwright": "^1.65.1",
     "tailwindcss": "^4",
     "typescript": "^5"
   }

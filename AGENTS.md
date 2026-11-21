@@ -3024,6 +3024,28 @@ base não for `http://127.0.0.1|localhost:3108`, se o `.env.local` não tiver o 
 sobrepõe o arquivo/desliga trava. `protegerNavegador(ctx, raiz, rodada, origemApp)` aborta no navegador toda requisição fora de 3108/54431 e `salvar()` grava a
 lista em `.local-data/robo/<rodada>/externos-bloqueados.txt`. (Não há sonda de sessão como no ERP: o Vendas não tem GoTrue.)
 
+### Robô de passeio (ticket 15, `e2e/robo/`, `npm run robo`)
+
+Playwright (devDependency; nada muda no build nem em produção) entra na cópia local (3108) com dono, gerente, caixa, garçom e Master Admin nas 3 lojas, no PC (1366x768)
+e no celular (390 px), e **só lê**: navega e inventaria os botões, nunca aperta um que grava. Herda a trava do ticket 14 (`e2e/robo/trava.ts`): sem URL local, sem `.env.local`
+local com as duas travas ou com variável de shell divergente, não abre navegador; toda requisição fora de 3108/54431 é abortada e listada em `externos-bloqueados.txt`.
+
+```bash
+scripts/local/local.sh dev          # Vendas na 3108 (o robô não sobe nada)
+npm run robo                        # passeio completo; ROBO_PARALELO=3 acelera; ROBO_SO=dono.sertao roda um login só (depuração)
+npx tsx --test scripts/testes/*.test.ts e2e/robo/*.test.ts   # testes (visitas, relatório, trava)
+```
+
+- **Saída** em `.local-data/robo/<rodada>/` (fora do git): `falhas.md` (gravidade 1 conta errada/cadeado aberto > 2 trava/erro > 3 visual; loja, cargo, tamanho, tela, passo, esperado,
+  mostrado, print), `inventario.md/json` (tela, botões, efeito "grava"/"leitura"), `prints/`, `resumo.json` (visitas feitas x esperadas, falhas por gravidade, sha256 da lista).
+- **Número esperado de visitas calculado do código** (`e2e/robo/visitas.ts`): telas de operação (Caixa, Mesas, Balcão, Produção/KDS, Cardápio, Administração) filtradas por
+  `lib/storeModules.ts` + permissões reais dos logins lidas do banco local (SELECT, só leitura), e as abas da Administração de `AREAS` (`lib/adminNav.ts`) com o cadeado de `abasBloqueadas`.
+  Mais Painel Master e cardápio do cliente (`/c/[slug]`). Se uma aba nova entrar no app, o plano a pega sozinho.
+- **O garçom entra como tela livre de Mesas** (papel `open`, `StoreModule.handleLogin`): o plano usa esse papel, não `waiter`. Nele, área trancada abre o painel "Só com login" (sem dados).
+- **Cadeado**: o plano diz se cada área deve abrir, estar trancada ou ausente. Trancada que abre a tela ou pede dados novos (rotas REST que o polling em ociosidade não pedia) = falha grave `cadeado-aberto`.
+- Espera a tela estabilizar (texto/botões/spinners iguais por 3 leituras de 0,4 s) por causa de Realtime e polling; máquina muito carregada: login tem 2 tentativas de até 120 s.
+- Limites: Produção/KDS conta uma visita (a tela real vira "Produção" com abas por local, "Cozinha (KDS)" ou "Bar (KDS)"); as abas internas dos locais, modais e relatórios não são abertos. App Windows e Android ficam para uma rodada própria.
+
 ### Logins de teste (`.local-data/logins.txt`, senhas aleatórias, nunca no git nem no terminal)
 
 Em cada loja (Sertão, ODARA, ZZ): `dono`, `gerente`, `caixa`, `garcom` (`<cargo>.<loja>@ntb-teste.local`), mais `master.teste` (Master Admin, entra em `/painel`) e
