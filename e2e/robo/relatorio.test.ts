@@ -8,7 +8,7 @@ const f = (o: Partial<Falha>): Falha => ({
 
 test('gravidade: conta errada (e cadeado aberto, que é grave) > trava/erro > visual', () => {
   for (const t of ['valor-invalido', 'conta-divergente', 'cadeado-aberto', 'furo-de-acesso'] as const) assert.equal(gravidadeDoTipo(t), 1, t)
-  for (const t of ['permissao-divergente', 'cadeado-ausente', 'cadeado-indevido', 'item-ausente', 'erro-http-pagina', 'erro-http-requisicao', 'tela-quebrada', 'erro-console', 'tela-vazia', 'timeout'] as const) assert.equal(gravidadeDoTipo(t), 2, t)
+  for (const t of ['permissao-divergente', 'cadeado-ausente', 'cadeado-indevido', 'item-ausente', 'erro-http-pagina', 'erro-http-requisicao', 'tela-quebrada', 'erro-console', 'tela-vazia', 'timeout', 'execucao'] as const) assert.equal(gravidadeDoTipo(t), 2, t)
   for (const t of ['texto-cortado', 'estouro-horizontal'] as const) assert.equal(gravidadeDoTipo(t), 3, t)
 })
 

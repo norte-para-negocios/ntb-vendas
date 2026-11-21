@@ -957,18 +957,26 @@ const outras = (loja: { slug: string }) => {
 }
 if (FASE.includes('rpc')) {
   const rs = await Promise.allSettled(lojasAlvo.map((l) => faseRpc(l, outras(l))))
-  rs.forEach((r, i) => { if (r.status === 'rejected') progresso(`fase RPC ${lojasAlvo[i].rotulo} abortou: ${(r.reason as Error).stack ?? r.reason}`) })
+  rs.forEach((r, i) => {
+    if (r.status !== 'rejected') return
+    const msg = String((r.reason as Error).message ?? r.reason)
+    progresso(`fase RPC ${lojasAlvo[i].rotulo} abortou: ${(r.reason as Error).stack ?? r.reason}`)
+    falhas.push({ tipo: 'execucao', gravidade: 2, loja: lojasAlvo[i].rotulo, cargo: 'robô', tamanho: 'pc', tela: 'fase RPC', passo: 'fase RPC inteira', esperado: 'fase executada até o fim', mostrado: `abortou: ${msg}`, print: '' })
+  })
   gravarSaidas()
 }
 if (FASE.includes('tela')) {
   const browser = await chromium.launch()
   for (const loja of lojasAlvo) {
     progresso(`=== tela ${loja.rotulo} ===`)
-    try { await faseTela(browser, loja) } catch (e) { progresso(`fase tela ${loja.rotulo} abortou: ${(e as Error).stack}`) }
+    try { await faseTela(browser, loja) } catch (e) {
+      progresso(`fase tela ${loja.rotulo} abortou: ${(e as Error).stack}`)
+      falhas.push({ tipo: 'execucao', gravidade: 2, loja: loja.rotulo, cargo: 'robô', tamanho: 'pc', tela: 'fase tela', passo: 'fase tela inteira', esperado: 'fase executada até o fim', mostrado: `abortou: ${(e as Error).message}`, print: '' })
+    }
     gravarSaidas()
   }
   await browser.close()
 }
 for (const loja of lojasAlvo) await limparFixtures(CURTO[loja.slug]).catch(() => {})
 console.log(JSON.stringify(gravarSaidas()))
-process.exit(0)
+process.exit(falhas.length ? 1 : 0)

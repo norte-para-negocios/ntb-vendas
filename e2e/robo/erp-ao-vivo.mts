@@ -89,7 +89,7 @@ async function subirVendas(extra: Record<string, string> = {}) {
   const logf = fs.openSync(path.join(RAIZ, '.local-data', 'dev.log'), 'w')
   const filho = spawn('npx', ['next', 'dev', '-p', String(PORTA_VENDAS_LOCAL), '-H', '127.0.0.1'], {
     cwd: RAIZ, detached: true, stdio: ['ignore', logf, logf],
-    env: { ...process.env, ...env, ...extra, NTB_FISCAL_BLOQUEADO: '1', NTB_OMIE_BLOQUEADO: '1', NEXT_TELEMETRY_DISABLED: '1' },
+    env: { ...process.env, ...env, ...SIM_ENV, ...extra, NTB_FISCAL_BLOQUEADO: '1', NTB_OMIE_BLOQUEADO: '1', NEXT_TELEMETRY_DISABLED: '1' },
   })
   filho.unref()
   if (!(await esperarHttp(`${ORIGEM}/`, 120000))) sair('o Vendas local não subiu')
@@ -119,17 +119,24 @@ async function prepararBancoErp() {
   // Conserto SÓ do banco local do ERP (a cópia restaurada de um dump antigo veio sem permissão do service_role e sem PK/unique em tabelas
   // usadas por ON CONFLICT). Idempotente; num restore sadio não muda nada. Não mexe no local.sh nem no repositório do ERP.
   await erpDb.query(`grant usage on schema public to service_role; grant all on all tables in schema public to service_role; grant all on all sequences in schema public to service_role; grant execute on all functions in schema public to service_role;`)
-  await erpDb.query(`do $$
+  const clErp = await erpDb.connect()
+  const avisosIndice: string[] = []
+  clErp.on('notice', (m: { message?: string }) => { if (m.message?.startsWith('INDICE_FALHOU')) avisosIndice.push(m.message) })
+  try { await clErp.query(`do $$
     declare r record; ok boolean; cols text[]; n int := 0;
     begin
       for r in select distinct m[1] t, m[2] c from pg_proc p join pg_namespace n on n.oid=p.pronamespace, regexp_matches(prosrc, 'insert\\s+into\\s+(?:public\\.)?(\\w+)[^;]*?on\\s+conflict\\s*\\(([^)]*)\\)', 'gi') m where n.nspname='public' loop
         cols := string_to_array(replace(r.c,' ',''),',');
         select exists (select 1 from pg_index i where i.indrelid=('public.'||r.t)::regclass and i.indisunique and (select array_agg(a.attname::text order by a.attname) from pg_attribute a where a.attrelid=i.indrelid and a.attnum = any(i.indkey)) = (select array_agg(x order by x) from unnest(cols) x)) into ok;
         if not ok then
-          begin execute format('create unique index if not exists %I on public.%I (%s)', 'uq_local_'||left(r.t,40)||'_'||left(md5(r.c),8), r.t, r.c); n := n + 1; exception when others then null; end;
+          begin execute format('create unique index if not exists %I on public.%I (%s)', 'uq_local_'||left(r.t,40)||'_'||left(md5(r.c),8), r.t, r.c); n := n + 1; exception when others then raise warning 'INDICE_FALHOU % (%): %', r.t, r.c, sqlerrm; end;
         end if;
       end loop;
-    end $$;`)
+    end $$;`) } finally { clErp.release() }
+  for (const av of avisosIndice) {
+    falhas.push({ tipo: 'execucao', gravidade: 2, loja: '-', cargo: 'robô', tamanho: '-', tela: 'banco local do ERP', passo: 'índice único para ON CONFLICT', esperado: 'índice criado ou já existente', mostrado: av.slice(0, 300), print: '' })
+    nota(`FALHA [preparo] ${av}`)
+  }
   nota('preparo: banco local do ERP conferido (permissão do service_role e unique usados por ON CONFLICT)')
 }
 function garantirCertificado() {
@@ -141,7 +148,15 @@ function garantirCertificado() {
   execFileSync('openssl', ['pkcs12', '-export', '-inkey', k, '-in', c, '-out', pfx, '-passout', 'pass:sim-local-1', '-keypbe', 'PBE-SHA1-3DES', '-certpbe', 'PBE-SHA1-3DES', '-macalg', 'sha1'], { stdio: 'ignore' })
   fs.rmSync(k); fs.rmSync(c); fs.chmodSync(pfx, 0o600)
 }
-const SIM_LINHAS = ['NTB_SEFAZ_SIMULADO=http://127.0.0.1:3109', 'NTB_SEFAZ_SIMULADO_PFX=.local-data/sefaz-sim/zz.pfx']
+/** Variáveis do simulador de SEFAZ: só no env do processo do Vendas que o robô sobe; nunca gravadas no .env.local. */
+const SIM_ENV: Record<string, string> = { NTB_SEFAZ_SIMULADO: 'http://127.0.0.1:3109', NTB_SEFAZ_SIMULADO_PFX: '.local-data/sefaz-sim/zz.pfx' }
+/** Rodadas antigas deste robô gravavam as 2 variáveis (e um comentário) no .env.local: tira de lá. */
+function limparSimuladoDoEnvLocal() {
+  const arq = path.join(RAIZ, '.env.local')
+  const atual = fs.readFileSync(arq, 'utf8')
+  const limpo = atual.split('\n').filter((l) => !/^NTB_SEFAZ_SIMULADO(_PFX)?=/.test(l) && !/^# Ticket 21 \(robô robo:erp\): simulador local de SEFAZ/.test(l)).join('\n').replace(/\n{3,}/g, '\n\n')
+  if (limpo !== atual) { fs.writeFileSync(arq, limpo); nota('preparo: removidas do .env.local as variáveis do simulador gravadas por rodadas antigas (agora vão só no processo do robô)') }
+}
 async function prepararVendas(lojas: Cfg[]) {
   await prepararBancoErp()
   garantirCertificado()
@@ -161,10 +176,9 @@ async function prepararVendas(lojas: Cfg[]) {
   nota(`preparo: chave de teste gravada nos dois lados e vínculo ao ERP local em ${lojas.map((l) => l.rotulo).join(', ')}`)
 }
 async function garantirApps(extra: Record<string, string> = {}, forcar = false) {
-  const env = lerEnvLocal(RAIZ) ?? ''
-  const faltam = SIM_LINHAS.filter((l) => !env.includes(l))
-  if (faltam.length) fs.appendFileSync(path.join(RAIZ, '.env.local'), `\n# Ticket 21 (robô robo:erp): simulador local de SEFAZ e certificado descartável. Só valem com as duas travas acima.\n${faltam.join('\n')}\n`)
-  if (faltam.length || forcar || !ouvinte(PORTA_VENDAS_LOCAL).length) await subirVendas(extra)
+  limparSimuladoDoEnvLocal()
+  // o Vendas já no ar pode não ter as variáveis do simulador (elas não ficam mais no .env.local): sobe sempre um do robô
+  if (forcar || !ouvinte(PORTA_VENDAS_LOCAL).length) await subirVendas(extra)
   await subirErp()
   await aquecerErp()
 }
@@ -215,7 +229,12 @@ async function vender(l: Cfg, itens: Item[], opc: { nota?: boolean; baixaTimeout
   if (!mesa) { falhas.push({ tipo: 'tela-vazia', gravidade: 2, loja: l.rotulo, cargo: 'robô', tamanho: '-', tela: 'Vendas › Mesas', passo: 'achar mesa sem conta aberta', esperado: 'uma mesa livre', mostrado: 'nenhuma', print: '' }); nota(`FALHA [${l.rotulo}] sem mesa livre`); return null }
   const antes = await pontoErp(l.erpId)
   const c = await rpc('create_order_secure', { p_table_id: mesa.id, p_store_id: loja.id, p_order_type: 'table', p_customer_name: null, p_items: itens.map((i) => ({ product_id: i.prod.id, quantity: i.qtd, notes: '', option_ids: [] })), p_added_by_role: 'garcom', p_added_by_name: 'Robô ERP ao vivo' })
-  if (c.status >= 300) { nota(`[${l.rotulo}] create_order_secure HTTP ${c.status} ${JSON.stringify(c.corpo).slice(0, 160)}`); return null }
+  if (c.status >= 300) {
+    const det = `create_order_secure HTTP ${c.status} ${JSON.stringify(c.corpo).slice(0, 160)}`
+    nota(`FALHA [${l.rotulo}] ${det}`)
+    falhas.push({ tipo: 'execucao', gravidade: 2, loja: l.rotulo, cargo: 'robô', tamanho: '-', tela: 'Vendas › Mesas', passo: `criar o pedido da mesa ${mesa.number}`, esperado: 'pedido criado (HTTP < 300)', mostrado: det, print: '' })
+    return null
+  }
   const ped = (await q(vendas, `select id, total from public.orders where table_id = $1 and status = 'pending' order by created_at desc limit 1`, [mesa.id]))[0]
   const total = Number(ped.total)
   const emitir = opc.nota ?? l.nota

@@ -758,9 +758,12 @@ function gravarSaidas() {
 const browser = await chromium.launch()
 for (const loja of lojasAlvo) for (const t of tamanhosAlvo) {
   progresso(`=== ${loja.rotulo} / ${t} ===`)
-  try { await cenario(browser, loja, t) } catch (e) { progresso(`cenário ${loja.rotulo}/${t} abortou: ${(e as Error).message}`) }
+  try { await cenario(browser, loja, t) } catch (e) {
+    progresso(`cenário ${loja.rotulo}/${t} abortou: ${(e as Error).message}`)
+    falhas.push({ tipo: 'execucao', gravidade: 2, loja: loja.rotulo, cargo: 'conta', tamanho: t, tela: '-', passo: 'cenário inteiro', esperado: 'cenário executado até o fim', mostrado: `abortou: ${String((e as Error).message ?? e).slice(0, 300)}`, print: '' })
+  }
   gravarSaidas()
 }
 await browser.close()
 console.log(JSON.stringify(gravarSaidas()))
-process.exit(0)
+process.exit(falhas.length ? 1 : 0)

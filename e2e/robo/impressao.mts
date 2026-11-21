@@ -536,26 +536,39 @@ function gravarSaidas() {
 }
 void crypto
 const t0 = new Date(Date.now() - 1000).toISOString() // a fila só conta o que nasce depois de agora
-const db = await D.conectar(RAIZ)
-const lojaDb = await D.lerLoja(db, LOJA.slug)
-await preparar(lojaDb.id)
-const t0real = (await db.query('select now()::text n')).rows[0].n as string
-void t0
-const produtos = {
-  A: await D.produtoPorNome(db, lojaDb, '[SEMENTE] Prato do dia'),
-  B: await D.produtoPorNome(db, lojaDb, '[SEMENTE] Suco (promoção)'),
-  Cp: await D.produtoPorNome(db, lojaDb, '[SEMENTE] Pizza (tamanho e adicionais)', [{ grupo: 'Tamanho', nome: 'Média' }, { grupo: 'Adicionais', nome: 'Bacon' }]),
-  Dp: await D.produtoPorNome(db, lojaDb, '[SEMENTE] Cerveja long neck'),
-  Ep: await D.produtoPorNome(db, lojaDb, '[SEMENTE] Pudim'),
-}
+const { db, lojaDb, t0real, produtos } = await (async () => {
+  try {
+  const db = await D.conectar(RAIZ)
+  const lojaDb = await D.lerLoja(db, LOJA.slug)
+  await preparar(lojaDb.id)
+  const t0real = (await db.query('select now()::text n')).rows[0].n as string
+  void t0
+  const produtos = {
+    A: await D.produtoPorNome(db, lojaDb, '[SEMENTE] Prato do dia'),
+    B: await D.produtoPorNome(db, lojaDb, '[SEMENTE] Suco (promoção)'),
+    Cp: await D.produtoPorNome(db, lojaDb, '[SEMENTE] Pizza (tamanho e adicionais)', [{ grupo: 'Tamanho', nome: 'Média' }, { grupo: 'Adicionais', nome: 'Bacon' }]),
+    Dp: await D.produtoPorNome(db, lojaDb, '[SEMENTE] Cerveja long neck'),
+    Ep: await D.produtoPorNome(db, lojaDb, '[SEMENTE] Pudim'),
+  }
+    return { db, lojaDb, t0real, produtos }
+  } catch (e) {
+    // erro de preparo (conexão, leitura da loja, produtos): vira falha no relatório, não sumiço
+    falhas.push({ tipo: 'execucao', gravidade: 2, loja: LOJA.rotulo, cargo: 'impressão', tamanho: '-', tela: '-', passo: 'preparo (banco, loja e produtos)', esperado: 'preparo concluído', mostrado: `abortou: ${String((e as Error).message ?? e).slice(0, 300)}`, print: '' })
+    console.log(JSON.stringify(gravarSaidas()))
+    process.exit(1)
+  }
+})()
 const browser = await chromium.launch()
 browser0 = browser
 for (const [i, t] of tamanhosAlvo.entries()) {
   progresso(`=== ${LOJA.rotulo} / ${t} ===`)
-  try { await cenario(browser, t, { lojaDb, produtos, db, t0: t0real }, i === 0) } catch (e) { progresso(`cenário ${t} abortou: ${(e as Error).message}`) }
+  try { await cenario(browser, t, { lojaDb, produtos, db, t0: t0real }, i === 0) } catch (e) {
+    progresso(`cenário ${t} abortou: ${(e as Error).message}`)
+    falhas.push({ tipo: 'execucao', gravidade: 2, loja: LOJA.rotulo, cargo: 'impressão', tamanho: t, tela: '-', passo: 'cenário inteiro', esperado: 'cenário executado até o fim', mostrado: `abortou: ${String((e as Error).message ?? e).slice(0, 300)}`, print: '' })
+  }
   gravarSaidas()
 }
 await browser.close()
 await db.end().catch(() => {})
 console.log(JSON.stringify(gravarSaidas()))
-process.exit(0)
+process.exit(falhas.length ? 1 : 0)

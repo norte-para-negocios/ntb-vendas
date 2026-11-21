@@ -3168,12 +3168,12 @@ Em cada loja (Sertão, ODARA, ZZ): `dono`, `gerente`, `caixa`, `garcom` (`<cargo
 
 - **Simulador de SEFAZ** (`e2e/robo/sefaz-simulada.ts`, ligado por `npm run robo:sefaz` ou pelo próprio robô): HTTP puro em `127.0.0.1:3109`, sem mTLS e sem internet. Autoriza a NFC-e
   (cStat 100, confere chave com DV, UF 29, modelo 65, CNPJ, assinatura, QR Code, total e pagamento), consulta a chave e registra o cancelamento (110111, cStat 135; o 2º dá 573).
-  O Vendas só o usa com `NTB_SEFAZ_SIMULADO=http://127.0.0.1:3109` no `.env.local` **e** as duas travas do ticket 14 em 1 (`sefazSimulada()` em `lib/bloqueioAmbiente.ts`);
+  O Vendas só o usa com `NTB_SEFAZ_SIMULADO=http://127.0.0.1:3109` no ambiente do processo (o `robo:erp` passa no spawn; não grava no `.env.local` e limpa o que rodadas antigas gravaram) **e** as duas travas do ticket 14 em 1 (`sefazSimulada()` em `lib/bloqueioAmbiente.ts`);
   sem a variável a NFC-e segue bloqueada e em produção nada disso existe. O certificado é descartável (`.local-data/sefaz-sim/zz.pfx`, autoassinado, só aceito dali).
   O kit de contingência e a inutilização continuam bloqueados mesmo com o simulador (`mensagemBloqueioFiscalEstrito`).
 - **`npm run robo:erp`** (`e2e/robo/erp-ao-vivo.mts`) faz tudo sozinho a cada `resetar`, sem passo manual: confere/conserta o banco local do ERP (abaixo), grava a chave de teste dos dois lados
-  (ERP `lojas.integracao_api_key` e `store_ntb_estoque_secrets` no Vendas, URL `http://127.0.0.1:3107`), gera o certificado, acrescenta as 2 variáveis do simulador ao `.env.local`
-  e sobe o Vendas como o `local.sh dev` (recusa sem as duas travas). Fases: `lojas` (ZZ e ODARA: ledger próprio; Sertão: fila do Omie com o Omie bloqueado; faturamento e NFC-e),
+  (ERP `lojas.integracao_api_key` e `store_ntb_estoque_secrets` no Vendas, URL `http://127.0.0.1:3107`), gera o certificado, passa as 2 variáveis do simulador só no processo do Vendas
+  que sobe como o `local.sh dev` (recusa sem as duas travas). Fases: `lojas` (ZZ e ODARA: ledger próprio; Sertão: fila do Omie com o Omie bloqueado; faturamento e NFC-e),
   `estorno` (cancelamento da nota e do item) e `queda` (ERP derrubado e congelado). `ROBO_FASE=` e `ROBO_LOJA=` filtram. Relatório em `.local-data/robo/<rodada>/erp-ao-vivo.md`.
 - **Fase `queda`**: o robô sobe o Vendas com `DISABLE_BAIXA_RETRY=0`, `DISABLE_FISCAL_RETRANSMISSAO=0`, `BAIXA_RETRY_SO_LOJA=<ZZ>`, `BAIXA_RETRY_INTERVALO_MS=10000` e `BAIXA_ESTOQUE_TIMEOUT_MS=8000`
   (só nesta rodada e só no processo filho; o `.env.local` não muda; o job fiscal liga junto porque o de baixa exige os dois). ERP derrubado = conexão recusada = outbox `erro` retentável,
@@ -3189,3 +3189,5 @@ Em cada loja (Sertão, ODARA, ZZ): `dono`, `gerente`, `caixa`, `garcom` (`<cargo
   atualização do Next (o robô tenta de novo, até 3 vezes).
 - **Tipos dos robôs**: o `tsconfig.json` da raiz exclui `e2e`, então o `tsc --noEmit` dele não olha os robôs. Para isso existe `e2e/robo/tsconfig.json` (ES2020, `allowImportingTsExtensions`,
   strict, noEmit; `e2e/robo/tipos-minimos.d.ts` dá o mínimo do `pg`, que não tem `@types`). Rode `npm run typecheck:robo` (precisa passar com 0 erros) junto de `npx tsc --noEmit`.
+- **Saída dos robôs**: erro do robô (fase RPC/tela do `robo:permissoes`, cenário de conta/caixa/impressão, preparo, `create_order_secure` ≥ 300 do `robo:erp`, índice do banco do ERP que não criou) vira falha
+  de tipo `execucao` (gravidade 2) no relatório; `robo:conta`, `robo:caixa`, `robo:impressao` e `robo:permissoes` saem com código 1 se houver qualquer falha (como `robo` e `robo:erp`), 0 só sem falhas.

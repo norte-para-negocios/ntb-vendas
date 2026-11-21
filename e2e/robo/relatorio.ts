@@ -16,6 +16,7 @@ export type TipoFalha =
   | 'erro-console'
   | 'tela-vazia'
   | 'timeout'
+  | 'execucao' // o robô não conseguiu executar/conferir (erro antes ou fora do passo): nunca sair "sem falhas" com trabalho não conferido
   | 'texto-cortado'
   | 'estouro-horizontal'
 
