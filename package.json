@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "robo": "npx tsx e2e/robo/robo.mts",
+    "robo:conta": "npx tsx e2e/robo/conta.mts",
     "postinstall": "patch-package"
   },
   "dependencies": {

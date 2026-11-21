@@ -25,6 +25,7 @@ export async function protegerNavegador(ctx: ContextoNavegador, raiz: string, ro
   const b = await instalarBloqueioRede(ctx, origemApp, ORIGEM_API_LOCAL)
   return {
     total: b.total,
+    lista: b.lista,
     salvar: (rotulo = 'rodada') => {
       const dir = path.join(raiz, '.local-data', 'robo', rodada)
       fs.mkdirSync(dir, { recursive: true })

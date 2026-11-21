@@ -3043,8 +3043,36 @@ npx tsx --test scripts/testes/*.test.ts e2e/robo/*.test.ts   # testes (visitas, 
   Mais Painel Master e cardápio do cliente (`/c/[slug]`). Se uma aba nova entrar no app, o plano a pega sozinho.
 - **O garçom entra como tela livre de Mesas** (papel `open`, `StoreModule.handleLogin`): o plano usa esse papel, não `waiter`. Nele, área trancada abre o painel "Só com login" (sem dados).
 - **Cadeado**: o plano diz se cada área deve abrir, estar trancada ou ausente. Trancada que abre a tela ou pede dados novos (rotas REST que o polling em ociosidade não pedia) = falha grave `cadeado-aberto`.
-- Espera a tela estabilizar (texto/botões/spinners iguais por 3 leituras de 0,4 s) por causa de Realtime e polling; máquina muito carregada: login tem 2 tentativas de até 120 s.
+- Espera a tela estabilizar (texto/botões/spinners iguais por 3 leituras de 0,4 s) por causa de Realtime e polling; máquina muito carregada: o login tem 2 tentativas de até 120 s e cada visita com erro de carga (tempo do banco 57014, rede local recusada) é refeita até 3 vezes; o que persiste na 3ª tentativa sai de `falhas.md` e vai para `ambiente-lento.md` (as refeitas ficam em `retentativas.txt`).
 - Limites: Produção/KDS conta uma visita (a tela real vira "Produção" com abas por local, "Cozinha (KDS)" ou "Bar (KDS)"); as abas internas dos locais, modais e relatórios não são abertos. App Windows e Android ficam para uma rodada própria.
+
+### Robô da conta do salão (ticket 16, `e2e/robo/conta*.ts`, `npm run robo:conta`)
+
+Ao contrário do passeio (que só lê), este robô **GRAVA na cópia local** e só nela (mesma trava do ticket 14; sem ela não abre navegador). Faz pela tela, como garçom
+(tela livre de Mesas, nome + senha), gerente e caixa, no PC (1366x768) e no celular (390 px), nas lojas ODARA, ZZ e Sertão: abre mesa, lança 2 rodadas de locais
+diferentes (com opcional pago, promoção e preço por horário), cancela item, move item, troca de mesa, pede conta, "Liberar a mesa" (conta aguardando), recebe
+(dividir igual, por pessoa, "Receber só a parte de", Crédito/PIX/Dinheiro com troco), passa os itens pela Produção (a conta só fecha com tudo entregue) e confere cada total.
+
+```bash
+scripts/local/local.sh foto > .local-data/foto-antes.txt   # estado inicial
+npm run robo:conta                                         # ROBO_LOJA=zz|odara|sertao e ROBO_TAMANHO=pc|celular filtram (depuração)
+scripts/local/local.sh resetar && scripts/local/local.sh foto   # a cópia volta ao dump + semente; comparar com a foto de antes
+```
+
+- **Gabarito independente** (`e2e/robo/conta-gabarito.ts`, testes `conta-gabarito.test.ts` com casos pequenos feitos à mão): função pura em centavos que NÃO importa `lib/calc.ts`
+  nem chama RPC. Regras: preço = promoção ou preço, depois o MENOR com o preço por horário; adicionais somam (grupo "maior" cobra só o mais caro); item cancelado fora;
+  desconto/cupom antes da taxa; taxa = % da loja (inválido = 10%) em centavos, meio centavo para cima; divisão igual = partes que somam o total (centavo sobrando nas últimas);
+  divisão por pessoa = cada um paga o que consumiu + a taxa dele, a última absorve o centavo; troco só do dinheiro. As entradas (preços, horários, opcionais, config da
+  loja) são lidas do banco local só com SELECT (`conta-dados.ts`).
+- **Saída** em `.local-data/robo/<rodada>/`: `falhas-conta.md` (mesa, passo, esperado, mostrado, print; gravidade 1 = conta errada, 2 = erro do passo/trava), `passos-conta.md/json`
+  (TODAS as conferências, também as que bateram), `resumo-conta.json`, `externos-bloqueados.txt`, `prints/`. As divergências **não são corrigidas aqui**: vão para a lista final (ticket 25).
+- **Servidor** (uma vez por loja): preço adulterado dentro do item da `create_order_secure` (o servidor tem de gravar o preço do produto), `INSERT` direto em `order_items` com a chave
+  pública (tem de ser recusado), o mesmo pedido enviado 2 vezes pela `create_order_v3` e o achado conhecido do pedido `pending` antigo reaproveitado (única escrita por SQL: envelhece o
+  pedido que o próprio robô criou).
+- **Fora do Mac**: o navegador aborta tudo menos 127.0.0.1:3108/54431 (só as fontes do Google tentam sair); `fiscal_notas` é contada antes e depois.
+- **Limites**: o preço por horário só é conferido com o relógio real (happy hour 17h-19h, almoço 11h-15h): fora da janela o robô confere que vale o preço cheio; a janela em si é provada
+  nos testes do gabarito. Cupom não tem tela (CUPOM_LIGADO=false) e o salão não tem desconto. As mesas 3 e 4 da semente da ZZ têm pedido `delivered` e aparecem como "Sem pedidos".
+  A semente da ZZ guarda `service_fee_rate = 10` (o app trata valor acima de 1 como inválido e cai nos 10% de sempre; o gabarito faz o mesmo).
 
 ### Logins de teste (`.local-data/logins.txt`, senhas aleatórias, nunca no git nem no terminal)
 
