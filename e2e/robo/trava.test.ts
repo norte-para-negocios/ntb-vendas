@@ -30,3 +30,19 @@ test('lista de bloqueadas é salva por rodada em .local-data/robo/<rodada>/', as
   p.salvar('dono.sertao')
   assert.equal(fs.readFileSync(path.join(raiz, '.local-data', 'robo', 'rodada-teste', 'externos-bloqueados.txt'), 'utf8'), 'dono.sertao: https://app.omie.com.br x1\n')
 })
+
+test('exigirCopiaLimpa: recusa sem a marca, aceita com ela, recusa se a consulta falha', async () => {
+  const { exigirCopiaLimpa, MSG_SEM_MARCA_LIMPA } = await import('./base.ts')
+  await assert.rejects(() => exigirCopiaLimpa(async () => ({ rows: [] })), { message: MSG_SEM_MARCA_LIMPA })
+  await assert.rejects(() => exigirCopiaLimpa(async () => { throw new Error('relation "ntb_local.copia_limpa" does not exist') }), { message: MSG_SEM_MARCA_LIMPA })
+  await exigirCopiaLimpa(async (sql) => { assert.match(sql, /ntb_local\.copia_limpa/); return { rows: [{ ok: 1 }] } })
+})
+
+test('limpar-segredos.sql é uma transação única e grava a marca antes do commit', async () => {
+  const fs = await import('node:fs')
+  const sql = fs.readFileSync(new URL('../../scripts/local/limpar-segredos.sql', import.meta.url), 'utf8')
+  const linhas = sql.split('\n').filter((l) => !l.trim().startsWith('--') && l.trim())
+  assert.equal(linhas[0].trim(), 'begin;')
+  assert.equal(linhas[linhas.length - 1].trim(), 'commit;')
+  assert.ok(sql.indexOf('create table if not exists ntb_local.copia_limpa') > sql.indexOf('update public.universal_users'), 'a marca vem depois de todas as limpezas')
+})

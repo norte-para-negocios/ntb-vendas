@@ -3191,3 +3191,5 @@ Em cada loja (Sertão, ODARA, ZZ): `dono`, `gerente`, `caixa`, `garcom` (`<cargo
   strict, noEmit; `e2e/robo/tipos-minimos.d.ts` dá o mínimo do `pg`, que não tem `@types`). Rode `npm run typecheck:robo` (precisa passar com 0 erros) junto de `npx tsc --noEmit`.
 - **Saída dos robôs**: erro do robô (fase RPC/tela do `robo:permissoes`, cenário de conta/caixa/impressão, preparo, `create_order_secure` ≥ 300 do `robo:erp`, índice do banco do ERP que não criou) vira falha
   de tipo `execucao` (gravidade 2) no relatório; `robo:conta`, `robo:caixa`, `robo:impressao` e `robo:permissoes` saem com código 1 se houver qualquer falha (como `robo` e `robo:erp`), 0 só sem falhas.
+- **Marca "cópia limpa"**: `scripts/local/limpar-segredos.sql` roda numa transação só (`begin; ... commit;`) e grava `ntb_local.copia_limpa` no fim. `local.sh subir` (com banco já cheio) e `dev` recusam sem a marca, e os robôs
+  (`conectar` de `conta-dados.ts` e `lerContexto`) também ("rode `local.sh resetar`"). O restore recria o banco, então a marca só existe depois de uma limpeza completa.

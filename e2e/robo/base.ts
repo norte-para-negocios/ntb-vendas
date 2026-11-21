@@ -20,3 +20,14 @@ export function lerEnvLocal(raiz: string): string | null {
   const f = path.join(raiz, '.env.local')
   return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null
 }
+
+/** Marca gravada por scripts/local/limpar-segredos.sql, na mesma transação da limpeza. Sem ela a cópia pode ter segredo da produção. */
+export const SQL_MARCA_COPIA_LIMPA = 'select 1 as ok from ntb_local.copia_limpa where id = 1'
+export const MSG_SEM_MARCA_LIMPA = 'a cópia local não tem a marca "cópia limpa" (ntb_local.copia_limpa): a limpeza de segredos não terminou ou nunca rodou. Rode "scripts/local/local.sh resetar" antes de usar'
+
+/** Recusa (lança) se o banco da cópia não tem a marca "cópia limpa". `consulta` roda um SELECT e devolve as linhas; erro de tabela ausente também recusa. */
+export async function exigirCopiaLimpa(consulta: (sql: string) => Promise<{ rows: unknown[] }>): Promise<void> {
+  let ok = false
+  try { ok = (await consulta(SQL_MARCA_COPIA_LIMPA)).rows.length > 0 } catch { ok = false }
+  if (!ok) throw new Error(MSG_SEM_MARCA_LIMPA)
+}

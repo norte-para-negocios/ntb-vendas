@@ -5,7 +5,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import pg from 'pg'
-import { PORTA_PG_LOCAL } from './base.ts'
+import { PORTA_PG_LOCAL, exigirCopiaLimpa } from './base.ts'
 import type { LinhaGab, Horario, OpcaoGab } from './conta-gabarito.ts'
 import { centavosDeReais } from './conta-gabarito.ts'
 
@@ -16,6 +16,7 @@ export async function conectar(raiz: string, escrita = false) {
   // Pool: conexão parada cai sozinha e é refeita na próxima consulta (um Client único morria em rodada longa)
   const c = new pg.Pool({ host: '127.0.0.1', port: PORTA_PG_LOCAL, user: 'supabase_admin', password: senha, database: 'ntb_vendas', max: 3, idleTimeoutMillis: 20000, options: escrita ? undefined : '-c default_transaction_read_only=on' })
   c.on('error', () => {})
+  try { await exigirCopiaLimpa((sql) => c.query(sql)) } catch (e) { await c.end().catch(() => {}); throw e }
   return c
 }
 export type Banco = Awaited<ReturnType<typeof conectar>>

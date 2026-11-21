@@ -3,7 +3,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import pg from 'pg'
-import { PORTA_PG_LOCAL } from './base.ts'
+import { PORTA_PG_LOCAL, exigirCopiaLimpa } from './base.ts'
 
 export type LojaCtx = { id: string; slug: string; nome: string; config: any }
 export type UsuarioCtx = { email: string; role: string; permissions: Record<string, any>; storeId: string }
@@ -16,6 +16,7 @@ export async function lerContexto(raiz: string, emails: string[]): Promise<{ loj
   await c.connect()
   try {
     await c.query('set default_transaction_read_only = on')
+    await exigirCopiaLimpa((sql) => c.query(sql))
     const lojas = (await c.query('select id, slug, name as nome, config from public.stores where is_active is not false order by slug')).rows as LojaCtx[]
     const usuarios = (await c.query('select email, role, permissions, store_id as "storeId" from public.store_users where email = any($1)', [emails])).rows as UsuarioCtx[]
     return { lojas, usuarios }

@@ -17,6 +17,12 @@ esperar_db() { for _ in $(seq 1 90); do docker exec $DB pg_isready -U postgres -
 # psql como supabase_admin (dono do banco, como na produção). $1 = SQL, $2 = banco (padrão: o da cópia).
 sql() { docker exec -i -e PGOPTIONS="-c client_min_messages=warning" -e PGPASSWORD="${POSTGRES_PASSWORD:-}" $DB psql -h 127.0.0.1 -U supabase_admin -d "${2:-$BANCO}" -v ON_ERROR_STOP=1 -q -c "$1"; }
 sql_arq() { docker exec -i -e PGOPTIONS="-c client_min_messages=warning" -e PGPASSWORD="${POSTGRES_PASSWORD:-}" $DB psql -h 127.0.0.1 -U supabase_admin -d "$BANCO" -v ON_ERROR_STOP=1 -q; }
+# Recusa se a limpeza de segredos não terminou (a marca ntb_local.copia_limpa é gravada na mesma transação do limpar-segredos.sql).
+exigir_copia_limpa() {
+  docker_ok
+  docker exec -e PGPASSWORD="${POSTGRES_PASSWORD:-}" $DB psql -h 127.0.0.1 -U supabase_admin -d "$BANCO" -tAc "select 1 from ntb_local.copia_limpa where id = 1" 2>/dev/null | grep -q 1 \
+    || { echo "RECUSADO: a cópia local não tem a marca de 'cópia limpa' (a limpeza de segredos não terminou ou nunca rodou). Rode 'scripts/local/local.sh resetar'."; return 1; }
+}
 ultimo_dump() { ls -t "$DADOS"/dump/vendas-2*.dump 2>/dev/null | head -1 || true; }
 
 cmd="${1:-}"
@@ -24,6 +30,8 @@ case "$cmd" in
   subir)
     docker_ok; node "$RAIZ/scripts/local/gerar-env.mjs"
     if docker exec -e PGPASSWORD="${POSTGRES_PASSWORD:-}" $DB psql -h 127.0.0.1 -U supabase_admin -d "$BANCO" -tAc "select 1 from public.stores limit 1" 2>/dev/null | grep -q 1; then
+      # Banco com dados mas sem a marca de limpeza = pode ter segredo da produção: não sobe API nem Realtime.
+      exigir_copia_limpa || { "${DC[@]}" stop realtime rest proxy >/dev/null 2>&1 || true; exit 1; }
       "${DC[@]}" up -d
       echo "Banco, API (127.0.0.1:54431) e Realtime no ar. Agora: scripts/local/local.sh dev   (Vendas em http://127.0.0.1:3108)"
     else
@@ -85,6 +93,7 @@ case "$cmd" in
     sql "select 'stores' t, count(*)::text c from stores union all select 'store_users', count(*)::text from store_users union all select 'orders', count(*)::text from orders union all select 'orders_total', coalesce(sum(total),0)::text from orders union all select 'order_items', count(*)::text from order_items union all select 'products', count(*)::text from products union all select 'tables', count(*)::text from tables union all select 'cash_shifts', count(*)::text from cash_shifts union all select 'fiscal_notas', count(*)::text from fiscal_notas union all select 'segredos', (select count(*) from store_omie_secrets)+(select count(*) from store_ntb_estoque_secrets)+(select count(*) from store_fiscal_certificate_secrets)+(select count(*) from store_fiscal_config_secrets)||'' order by 1;"
     ;;
   dev)
+    exigir_copia_limpa || exit 1
     cd "$RAIZ"; [ -d node_modules ] || npm ci
     # Trava: sem .env.local apontando para 127.0.0.1 o Vendas cairia no fallback fixo = banco de PRODUÇÃO.
     [ -f .env.local ] && grep -q '^NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54431$' .env.local \
