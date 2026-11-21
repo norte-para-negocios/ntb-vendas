@@ -4,6 +4,7 @@
 // Cada teste prova duas coisas: o caminho recusa com a mensagem clara E nem fetch nem https.request foram chamados.
 import assert from 'node:assert/strict';
 import https from 'node:https';
+import http from 'node:http';
 import {
   mensagemBloqueioFiscal, mensagemBloqueioOmie, mensagemBloqueioDestino, exigirUrlErpPermitida, instalarGuardaSaida,
   MENSAGEM_FISCAL_BLOQUEADO,
@@ -134,6 +135,7 @@ async function main() {
   // O guarda instalado no processo recusa de verdade (fetch e https.request), sem tentar a rede.
   const fetchAntes = globalThis.fetch;
   const httpsDefault = https.request;
+  const httpsGetAntes = https.get; const httpAntes = { request: http.request, get: http.get };
   const salvar = { f: process.env.NTB_FISCAL_BLOQUEADO, o: process.env.NTB_OMIE_BLOQUEADO };
   process.env.NTB_FISCAL_BLOQUEADO = '1'; process.env.NTB_OMIE_BLOQUEADO = '1';
   try {
@@ -141,8 +143,12 @@ async function main() {
     await assert.rejects(() => fetch('https://erp.norteparanegocios.com.br/api/integracao/saldo'), /Saída bloqueada na cópia local/);
     await assert.rejects(() => fetch('http://185.193.66.240/api/integracao/saldo'), /Saída bloqueada na cópia local/);
     assert.throws(() => https.request({ hostname: 'nfce.svrs.rs.gov.br', path: '/ws', method: 'POST' }), /Saída https bloqueada/);
+    assert.throws(() => https.get('https://nfce.svrs.rs.gov.br/ws'), /Saída https bloqueada/);
+    assert.throws(() => http.request({ hostname: '185.193.66.240', path: '/x' }), /Saída bloqueada na cópia local/);
+    assert.throws(() => http.get('http://erp.norteparanegocios.com.br/x'), /Saída bloqueada na cópia local/);
   } finally {
-    globalThis.fetch = fetchAntes; (https as { request: unknown }).request = httpsDefault;
+    globalThis.fetch = fetchAntes; (https as { request: unknown }).request = httpsDefault; (https as { get: unknown }).get = httpsGetAntes;
+    (http as { request: unknown }).request = httpAntes.request; (http as { get: unknown }).get = httpAntes.get;
     if (salvar.f === undefined) delete process.env.NTB_FISCAL_BLOQUEADO; else process.env.NTB_FISCAL_BLOQUEADO = salvar.f;
     if (salvar.o === undefined) delete process.env.NTB_OMIE_BLOQUEADO; else process.env.NTB_OMIE_BLOQUEADO = salvar.o;
   }

@@ -3013,11 +3013,11 @@ variáveis (produção) nada muda**: toda função devolve null e os testes de `
 | ERP (baixa, estorno, saldo, catálogo, fechamento, cancelar nota, criar produto/loja, locais) e frio-api | ~15 `fetch` em `lib/` e `app/api/` | guarda global (abaixo); só `http://127.0.0.1:3107` passa |
 | Push (web-push), WhatsApp do relatório de auditoria, Cloudinary (cliente), telemetria do Next | `/api/push/send`, `lib/relatorioAuditoriaEnvio.ts`, `lib/api.ts` | `/api/push/send` recusa; o resto cai na guarda global (no navegador, o robô aborta) |
 
-**Guarda global**: `instrumentation.ts` chama `instalarGuardaSaida()` quando uma trava está ligada e troca `fetch` e `https.request` do processo: só passam
+**Guarda global**: `instrumentation.ts` chama `instalarGuardaSaida()` quando uma trava está ligada e troca `fetch`, `http.request`, `http.get`, `https.request` e `https.get` do processo (https sempre recusado; http só para o Mac): só passam
 `http://127.0.0.1` ou `localhost` nas portas 3107 (cópia do ERP), 3108 (o próprio Vendas) e 54431 (API local). `erp.norteparanegocios.com.br`, o IP do Contabo
 (185.193.66.240), SEFAZ, Omie, frio-api e WhatsApp são recusados e anotados no log como `[guarda-saida]`. Os scripts avulsos de `scripts/` (rodados com `tsx`
 fora do Next) não passam pelo `instrumentation.ts`: os de SEFAZ/Omie caem nas travas por função acima; os demais, não rode contra a cópia.
-Testes: `scripts/testes/travasCopiaLocal.test.ts` (um por caminho, com espiões em `fetch`/`https.request`).
+Testes: `scripts/testes/travasCopiaLocal.test.ts` (um por caminho, com espiões em `fetch`/`https.request`). `scripts/testes/guardaSaidaHttp.test.ts` cobre `http.request/get` e `https.get` (módulos falsos).
 
 **Trava do robô**: `e2e/robo/trava.ts` + `trava-url.ts` (testes `*.test.ts` ao lado, `node --test e2e/robo/*.test.ts`). `verificarTravaLocal(raiz)` recusa se a URL
 base não for `http://127.0.0.1|localhost:3108`, se o `.env.local` não tiver o Supabase local (54431) e as duas travas em 1, ou se o shell exportar variável que
