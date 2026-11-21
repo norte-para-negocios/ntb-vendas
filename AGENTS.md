@@ -3144,6 +3144,27 @@ scripts/local/local.sh resetar && scripts/local/local.sh foto
 - **Limites**: pagamento estornado/cortesia só nos testes do gabarito (a tela de mesa não estorna nem tem cortesia no roteiro); balcão e "reimprimir fechamento" do histórico não são percorridos; a impressora é a do navegador (não há agente nem impressora real); o celular testado é o
   navegador a 390 px, não o APK. Banco local sob carga pode derrubar o Postgres (código 2) ou fazer o app mostrar "Sem internet" sem queda: é ambiente (o robô espera a faixa sumir antes de fechar e refaz a rodada).
 
+### Suíte inteira (ticket 25, `e2e/robo/tudo.mts`, `npm run robo:tudo`)
+
+Roda TODOS os robôs na ordem certa, só na cópia local, e deixa a cópia no estado inicial. Demora horas: rode em segundo plano. Não escreve na produção: usa as mesmas travas de cada robô
+(`verificarTravaLocal` antes de tudo, mais `local.sh conferir`), e nenhum comando daqui fala com o servidor.
+
+```bash
+npm run robo:tudo                                  # suíte inteira; saída em .local-data/robo/tudo-<id>/
+ROBO_TUDO_ID=rodada2 npm run robo:tudo -- --comparar rodada1   # prova de repetição: compara a lista com a da rodada1
+ROBO_TUDO_SO=conta,caixa npm run robo:tudo         # só essas fases (depuração; nomes: passeio, conta, permissoes, faturamento, impressao, caixa, erp, perdidas)
+```
+
+- **Ordem:** passeio, conta, permissões, faturamento, impressão, caixa, erp-ao-vivo e, por último, perdidas (Vendas x ERP sobre os dois dumps, restaurados num Postgres descartável na porta 54490 que some no fim).
+- **Cada fase que grava começa de `local.sh resetar` + `foto` igual à foto inicial** (a lista não depende da ordem). No fim: `resetar` + `foto` (tem de bater), o Vendas sobe de novo como o `local.sh dev`
+  (o `robo:erp` o deixa com variáveis do simulador) e a cópia do ERP também é resetada (só se a fase do ERP rodou; ela espera outro robô que esteja usando o ERP).
+- **Navegador:** sem o Chromium do Playwright baixado, usa o Chrome do sistema (`ROBO_CANAL=chrome`, automático); nada é baixado.
+- **Saída:** `resumo.md` (totais por gravidade, fases que não terminaram, reset provado, comparação), `lista.json` (uma assinatura por falha: robô, gravidade, loja, cargo, tamanho, tela e passo, sem valores, ids de pedido nem número de mesa),
+  `<fase>.log` e, ao lado, a pasta de cada robô (`tudo-<id>-<fase>/`, com prints). Código de saída: 0 = suíte completa e cópia no estado inicial (as falhas do APP não derrubam o comando: são o produto);
+  1 = faltou fase, reset não provado ou lista diferente da rodada comparada; 2 = recusou rodar (trava).
+- **Repetição:** "mesma lista" = mesmo conjunto de assinaturas. Testes da parte pura: `e2e/robo/tudo-lista.test.ts`.
+- A lista consolidada de falhas (ticket 25) está em `.scratch/plataforma-norte/lista-final-falhas-vendas-cozinha.md`. Corrigir só depois de o Joaquim escolher a ordem.
+
 ### Logins de teste (`.local-data/logins.txt`, senhas aleatórias, nunca no git nem no terminal)
 
 Em cada loja (Sertão, ODARA, ZZ): `dono`, `gerente`, `caixa`, `garcom` (`<cargo>.<loja>@ntb-teste.local`), mais `master.teste` (Master Admin, entra em `/painel`) e
