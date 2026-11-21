@@ -1,3 +1,4 @@
+import { mensagemBloqueioFiscal } from '@/lib/bloqueioAmbiente';
 import { normalizarNcm } from '@/lib/fiscal/ncm';
 import { NextRequest, NextResponse, after } from 'next/server';
 import { createHash } from 'crypto';
@@ -625,6 +626,15 @@ async function emitirNotaFiscal(request: NextRequest, travaDoBanco: TravaDoBanco
     valor_total: valorTotal,
     pessoa_identificador: pessoaNome,
   };
+
+  // Cópia local (NTB_FISCAL_BLOQUEADO=1): a nota nasce como NÃO emitida, com o motivo, ANTES de baixar certificado ou gastar
+  // numeração. Em produção (sem a variável) este bloco não faz nada. A trava de verdade continua em lib/fiscal/soap.ts.
+  const bloqueioFiscal = mensagemBloqueioFiscal(process.env, 'a emissão da nota');
+  if (bloqueioFiscal) {
+    const { error: insertErr } = await admin.from('fiscal_notas').insert({ ...notaBase, status: 'erro', motivo_erro: bloqueioFiscal });
+    if (insertErr) console.error('Emissão fiscal: falha ao gravar fiscal_notas (emissão bloqueada neste ambiente):', insertErr);
+    return NextResponse.json({ ok: false, reason: bloqueioFiscal });
+  }
 
   if (itemSemNcm) {
     const { error: insertErr } = await admin.from('fiscal_notas').insert({

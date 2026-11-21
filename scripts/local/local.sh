@@ -89,8 +89,13 @@ case "$cmd" in
     # Trava: sem .env.local apontando para 127.0.0.1 o Vendas cairia no fallback fixo = banco de PRODUÇÃO.
     [ -f .env.local ] && grep -q '^NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54431$' .env.local \
       || { echo "RECUSADO: .env.local ausente ou fora do padrão. Rode 'scripts/local/local.sh subir' (gera o .env.local local). Sem ele o app falaria com a PRODUÇÃO."; exit 1; }
+    # Trava do ticket 14: o dev também recusa subir sem as duas travas (SEFAZ e Omie) ligadas no .env.local.
+    grep -q '^NTB_FISCAL_BLOQUEADO=1$' .env.local && grep -q '^NTB_OMIE_BLOQUEADO=1$' .env.local \
+      || { echo "RECUSADO: .env.local sem NTB_FISCAL_BLOQUEADO=1 e NTB_OMIE_BLOQUEADO=1. Rode 'scripts/local/local.sh subir' (regera o .env.local). Sem elas a cópia poderia emitir nota real ou escrever no Omie."; exit 1; }
     # O .env.local manda sobre qualquer variável que já esteja no seu terminal (o Next não sobrescreve o ambiente).
     set -a; . ./.env.local; set +a
+    # Variável exportada no terminal não pode desligar a trava: forçadas depois do .env.local.
+    export NTB_FISCAL_BLOQUEADO=1 NTB_OMIE_BLOQUEADO=1 NEXT_TELEMETRY_DISABLED=1
     exec npx next dev -p 3108 -H 127.0.0.1
     ;;
   conferir)

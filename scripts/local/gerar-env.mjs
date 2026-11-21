@@ -41,6 +41,9 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=${e.ANON_KEY}
 SUPABASE_SERVICE_ROLE_KEY=${e.SERVICE_ROLE_KEY}
 SUPABASE_DB_URL=postgres://postgres:${e.POSTGRES_PASSWORD}@127.0.0.1:54430/ntb_vendas
 CROSS_SYSTEM_BOOTSTRAP_KEY=${e.CROSS_SYSTEM_BOOTSTRAP_KEY}
+# Travas do ticket 14 (lib/bloqueioAmbiente.ts): sem SEFAZ, sem Omie, e só o ERP local (127.0.0.1:3107) como destino externo.
+NTB_FISCAL_BLOQUEADO=1
+NTB_OMIE_BLOQUEADO=1
 # Travas (instrumentation.ts): nenhum job manda nota à SEFAZ, baixa ao Estoque ou relatório por WhatsApp.
 DISABLE_FISCAL_RETRANSMISSAO=1
 DISABLE_BAIXA_RETRY=1

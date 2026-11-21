@@ -1,3 +1,4 @@
+import { mensagemBloqueioFiscal } from '@/lib/bloqueioAmbiente';
 export interface EndpointsSefaz {
   autorizacao: string;
 }
@@ -166,6 +167,8 @@ export async function transmitirNota(params: {
   certPem: string;
   keyPem: string;
 }): Promise<RespostaSefaz> {
+  const bloqueio = mensagemBloqueioFiscal(process.env, 'a autorização da nota');
+  if (bloqueio) throw new Error(bloqueio);
   const { modelo, ambiente, xmlAssinadoComSupl, certPem, keyPem } = params;
   const endpoint = resolverEndpoint(modelo, ambiente);
 
@@ -267,6 +270,8 @@ export async function consultarSituacaoChave(params: {
   keyPem: string;
   timeoutMs?: number;
 }): Promise<SituacaoChave> {
+  const bloqueio = mensagemBloqueioFiscal(process.env, 'a consulta de situação da chave');
+  if (bloqueio) throw new Error(bloqueio);
   const { modelo, ambiente, chave, certPem, keyPem } = params;
   const tpAmb = ambiente === 'producao' ? '1' : '2';
   const cons =

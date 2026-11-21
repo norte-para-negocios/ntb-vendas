@@ -1,3 +1,4 @@
+import { copiaLocalAtiva } from '@/lib/bloqueioAmbiente';
 import { NextRequest, NextResponse } from 'next/server';
 import webpush from 'web-push';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
@@ -10,6 +11,8 @@ import { exigirSessao } from '@/lib/server/exigirSessao';
 // `triggerOrdemProducao` (nunca bloqueia a ação principal do lojista, erro
 // aqui só vira console.error).
 export async function POST(req: NextRequest) {
+  // Cópia local (trava ligada): push nunca sai do Mac.
+  if (copiaLocalAtiva()) return NextResponse.json({ ok: false, reason: 'Push bloqueado neste ambiente (cópia local)' });
   const vapidPublicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
   const vapidPrivateKey = process.env.VAPID_PRIVATE_KEY;
   const vapidSubject = process.env.VAPID_SUBJECT;

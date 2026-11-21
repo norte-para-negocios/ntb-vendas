@@ -1,3 +1,4 @@
+import { mensagemBloqueioFiscal } from '@/lib/bloqueioAmbiente';
 // Inutilização de numeração NFC-e/NF-e na SEFAZ (NFeInutilizacao4). Número que nunca virou documento autorizado
 // (rejeição de schema, por exemplo) deixa lacuna na série; a inutilização é obrigação fiscal (incidente Sertão out/2026:
 // 74 e 75 da série 002, rejeitados por NCM em 03/10).
@@ -77,6 +78,8 @@ export function parseRespostaInutilizacao(xmlBruto: string): RespostaInutilizaca
 }
 
 export async function inutilizarNumeracao(p: PedidoInutilizacao & { certComCadeia: string; certPem: string; keyPem: string }): Promise<RespostaInutilizacao> {
+  const bloqueio = mensagemBloqueioFiscal(process.env, 'a inutilização de numeração');
+  if (bloqueio) throw new Error(bloqueio);
   const { xml, id } = montarInutilizacao(p);
   const assinado = assinarInutilizacao(xml, id, p.certPem, p.keyPem);
   const soapBody =

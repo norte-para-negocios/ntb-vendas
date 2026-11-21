@@ -2995,6 +2995,35 @@ e `modelo_emissao_automatica=nenhuma` em todas as lojas. VAPID, destinos do rela
 ficam vazias no `.env.local`, que também liga `DISABLE_FISCAL_RETRANSMISSAO=1`, `DISABLE_BAIXA_RETRY=1`, `DISABLE_BAIXA_CONFERE_INCERTO=1`. Fora do restore: schemas
 `realtime`/`_realtime` (o Realtime local cria os dele), `bkp_*` e `norte_admin`.
 
+### Travas de saída da cópia (ticket 14, `lib/bloqueioAmbiente.ts`)
+
+O `.env.local` gerado liga `NTB_FISCAL_BLOQUEADO=1` e `NTB_OMIE_BLOQUEADO=1` (o `dev` recusa subir sem as duas e as força depois do `.env.local`). **Sem as
+variáveis (produção) nada muda**: toda função devolve null e os testes de `scripts/testes/` seguem iguais. Pontos de saída e como cada um está coberto:
+
+| Saída | Onde | Cobertura |
+|---|---|---|
+| Autorizar (`NFeAutorizacao4`) | `transmitirNota`, `lib/fiscal/soap.ts` (usada por `/api/fiscal/emitir` e pela retransmissão) | lança "emissão fiscal bloqueada neste ambiente" (sem `code` de rede, então NÃO cai em contingência); a rota ainda grava `fiscal_notas` `erro` com o motivo ANTES de baixar certificado/gastar numeração |
+| Consultar situação da chave | `consultarSituacaoChave`, `soap.ts` (emitir e retransmissão) | idem |
+| Cancelar | `transmitirEvento`, `lib/fiscal/cancelamento.ts` | idem |
+| Inutilizar | `inutilizarNumeracao`, `lib/fiscal/inutilizacao.ts` (também `scripts/fiscal/inutilizar.ts`) | idem |
+| Retransmitir contingência | `verificarNotasEmContingencia`, `lib/fiscal/retransmissao.ts` (job de 2 min) | volta sem tocar no banco nem na SEFAZ |
+| Kit de contingência | `POST /api/fiscal/kit-contingencia` | 403 com o motivo, antes de ler corpo e banco (o kit entrega certificado e CSC) |
+| Omie direto | `omieRequest`, `lib/omie/client.ts` (também `incluirNfceDireto`) | `OmieError` "Omie bloqueado neste ambiente", sem fetch |
+| Envio da NFC-e ao Omie | `enviarNfceAutorizadaAoOmie`, `lib/omieEnvioServidor.ts` (também `scripts/fiscal/enviar-omie-notas.ts`) | devolve `erro` e grava `omie_status/omie_erro` na nota, sem ler o banco nem chamar |
+| ERP (baixa, estorno, saldo, catálogo, fechamento, cancelar nota, criar produto/loja, locais) e frio-api | ~15 `fetch` em `lib/` e `app/api/` | guarda global (abaixo); só `http://127.0.0.1:3107` passa |
+| Push (web-push), WhatsApp do relatório de auditoria, Cloudinary (cliente), telemetria do Next | `/api/push/send`, `lib/relatorioAuditoriaEnvio.ts`, `lib/api.ts` | `/api/push/send` recusa; o resto cai na guarda global (no navegador, o robô aborta) |
+
+**Guarda global**: `instrumentation.ts` chama `instalarGuardaSaida()` quando uma trava está ligada e troca `fetch` e `https.request` do processo: só passam
+`http://127.0.0.1` ou `localhost` nas portas 3107 (cópia do ERP), 3108 (o próprio Vendas) e 54431 (API local). `erp.norteparanegocios.com.br`, o IP do Contabo
+(185.193.66.240), SEFAZ, Omie, frio-api e WhatsApp são recusados e anotados no log como `[guarda-saida]`. Os scripts avulsos de `scripts/` (rodados com `tsx`
+fora do Next) não passam pelo `instrumentation.ts`: os de SEFAZ/Omie caem nas travas por função acima; os demais, não rode contra a cópia.
+Testes: `scripts/testes/travasCopiaLocal.test.ts` (um por caminho, com espiões em `fetch`/`https.request`).
+
+**Trava do robô**: `e2e/robo/trava.ts` + `trava-url.ts` (testes `*.test.ts` ao lado, `node --test e2e/robo/*.test.ts`). `verificarTravaLocal(raiz)` recusa se a URL
+base não for `http://127.0.0.1|localhost:3108`, se o `.env.local` não tiver o Supabase local (54431) e as duas travas em 1, ou se o shell exportar variável que
+sobrepõe o arquivo/desliga trava. `protegerNavegador(ctx, raiz, rodada, origemApp)` aborta no navegador toda requisição fora de 3108/54431 e `salvar()` grava a
+lista em `.local-data/robo/<rodada>/externos-bloqueados.txt`. (Não há sonda de sessão como no ERP: o Vendas não tem GoTrue.)
+
 ### Logins de teste (`.local-data/logins.txt`, senhas aleatórias, nunca no git nem no terminal)
 
 Em cada loja (Sertão, ODARA, ZZ): `dono`, `gerente`, `caixa`, `garcom` (`<cargo>.<loja>@ntb-teste.local`), mais `master.teste` (Master Admin, entra em `/painel`) e

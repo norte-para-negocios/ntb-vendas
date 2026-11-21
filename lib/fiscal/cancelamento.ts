@@ -1,3 +1,4 @@
+import { mensagemBloqueioFiscal } from '@/lib/bloqueioAmbiente';
 import { SignedXml } from 'xml-crypto';
 
 // Cancelamento de NF-e/NFC-e via evento 110111 ("Cancelamento"), versão 1.00
@@ -177,6 +178,8 @@ export async function transmitirEvento(params: {
   certPem: string;
   keyPem: string;
 }): Promise<RespostaEvento> {
+  const bloqueio = mensagemBloqueioFiscal(process.env, 'o evento de cancelamento');
+  if (bloqueio) throw new Error(bloqueio);
   const { modelo, ambiente, eventoAssinado, certPem, keyPem } = params;
   const url = resolverEndpointEvento(modelo, ambiente);
   const tpAmbEvento = eventoAssinado.match(/<tpAmb>(\d)<\/tpAmb>/)?.[1];

@@ -1,3 +1,4 @@
+import { mensagemBloqueioOmie } from '@/lib/bloqueioAmbiente';
 // lib/omie/client.ts
 // Client Omie mínimo deste projeto — SEM o conceito de "loja de teste"
 // que o ntb-estoque tem (ver AGENTS.md, seção "Lojas de Teste"): este
@@ -21,6 +22,8 @@ export async function omieRequest<T = unknown>(
   data: Record<string, unknown>,
   credenciais: { appKey: string; appSecret: string }
 ): Promise<T> {
+  const bloqueio = mensagemBloqueioOmie(process.env, `${endpoint}/${call}`);
+  if (bloqueio) throw new OmieError(bloqueio, 'NTB_OMIE_BLOQUEADO');
   const res = await fetch(`${OMIE_BASE_URL}${endpoint}/`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
