@@ -3121,6 +3121,29 @@ scripts/local/local.sh resetar && scripts/local/local.sh foto
 - **Limites**: cupom fiscal só prova o lado negativo (nota bloqueada = 0 cupom; o positivo exige nota autorizada, impossível com a SEFAZ bloqueada); "Este computador" só no PC; o agente de impressão (`print-agent`) e o app desktop nunca rodam; os papéis
   são o TEXTO enfileirado, não o desenho físico; o celular testado é o navegador a 390 px, não o APK.
 
+### Robô do caixa e do fechamento (ticket 19, `e2e/robo/caixa*.ts|mts`, `npm run robo:caixa`)
+
+**GRAVA na cópia local** (trava do ticket 14; sem ela não abre navegador). Nas 3 lojas, no PC e no celular: caixa abre turno (fundo R$ 100) e o gerente abre o PRÓPRIO turno (R$ 50) ao mesmo tempo; o garçom lança 4 mesas, o gerente cancela
+1 item com senha (ticket 17) e passa tudo pela Produção ("entregue"); o caixa recebe com Dinheiro com troco, Crédito Visa + PIX e Débito Mastercard + Dinheiro com troco, registra sangria e suprimento; o gerente recebe a mesa 4 no turno dele.
+Os dois fecham o caixa pela tela (o do caixa contando R$ 5,00 a menos, o do gerente certinho). Num 2º turno do caixa a internet do NAVEGADOR cai (`setOffline`, o banco segue de pé): venda e sangria ficam na fila do aparelho, o caixa fecha sem internet
+(cópia do resumo + fila, `lib/offline/resumoTurno.ts`) e, ao voltar a internet, o robô confere que o turno fechou, que a sangria e as contas não duplicaram e que o servidor bate com o gabarito.
+
+```bash
+scripts/local/local.sh foto > .local-data/foto-antes.txt
+TZ=America/Sao_Paulo npm run robo:caixa     # ROBO_LOJA=zz|odara|sertao, ROBO_TAMANHO=pc|celular, ROBO_SEM_OFFLINE=1 (pula a queda de internet)
+scripts/local/local.sh resetar && scripts/local/local.sh foto
+```
+
+- **Gabarito** (`caixa-gabarito.ts`, testes `caixa-gabarito.test.ts` com casos pequenos feitos à mão): função pura em centavos que NÃO importa `lib/faturamento.ts`, `lib/caixaResumo.ts` nem chama RPC. Regras: turno só enxerga pagamento dele (turno e operador); forma = líquido
+  (dinheiro menos o troco, que só sai do dinheiro); cortesia fora do vendido e do ticket; pagamento estornado sai de tudo; esperado na gaveta = fundo + dinheiro líquido + suprimento - sangria; diferença = contado - esperado; ticket médio meio centavo para cima;
+  bandeira só em crédito/débito. O gabarito é montado do que o PRÓPRIO robô lançou (preços pelo gabarito do ticket 16), nunca do que o app mostra.
+- **Conferido por turno**: tela do fechamento (contas, total, ticket, 4 formas, cartões por bandeira, sangrias, suprimentos, esperado na gaveta, diferença ao vivo, total contado, faturamento destrinchado: itens, taxa, faturado, cancelados), PAPEL do fechamento (texto
+  capturado da impressão do navegador ou da fila `print_jobs`, lido por seção em `lerSecoesDoPapel`), RPC `fetch_cash_shift_summary_secure` (SELECT) e o turno gravado (fechado, contado, diferença). Também que as contas de cada turno são só do operador dele.
+- **Saída** em `.local-data/robo/<rodada>/`: `falhas-caixa.md` (loja, turno na coluna "tela", forma de pagamento no passo, esperado, mostrado; gravidade 1 = `caixa-divergente`), `passos-caixa.md/json` (todas as conferências), `papeis-fechamento.json` (texto de cada papel),
+  `resumo-caixa.json`, `externos-bloqueados.txt`, `prints/`. Divergência NÃO é corrigida aqui: vai para a lista final (ticket 25).
+- **Limites**: pagamento estornado/cortesia só nos testes do gabarito (a tela de mesa não estorna nem tem cortesia no roteiro); balcão e "reimprimir fechamento" do histórico não são percorridos; a impressora é a do navegador (não há agente nem impressora real); o celular testado é o
+  navegador a 390 px, não o APK. Banco local sob carga pode derrubar o Postgres (código 2) ou fazer o app mostrar "Sem internet" sem queda: é ambiente (o robô espera a faixa sumir antes de fechar e refaz a rodada).
+
 ### Logins de teste (`.local-data/logins.txt`, senhas aleatórias, nunca no git nem no terminal)
 
 Em cada loja (Sertão, ODARA, ZZ): `dono`, `gerente`, `caixa`, `garcom` (`<cargo>.<loja>@ntb-teste.local`), mais `master.teste` (Master Admin, entra em `/painel`) e

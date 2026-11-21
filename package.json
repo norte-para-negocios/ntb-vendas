@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "robo": "npx tsx e2e/robo/robo.mts",
+    "robo:caixa": "npx tsx e2e/robo/caixa.mts",
     "robo:conta": "npx tsx e2e/robo/conta.mts",
     "robo:faturamento": "npx tsx e2e/robo/faturamento.mts",
     "robo:impressao": "npx tsx e2e/robo/impressao.mts",
