@@ -3099,6 +3099,28 @@ scripts/local/local.sh resetar && scripts/local/local.sh foto   # a cópia volta
   o filtro Mês do Histórico compara o texto de `created_at` em UTC; "Pedidos de mesa" do Resumo conta também as contas zeradas; o bloco "Mesas × balcão" só aparece com mesa E balcão no período;
   o app agrupa produto com as mesmas opções em qualquer ordem; o ticket em reais arredonda meio centavo para baixo (ponto flutuante).
 
+### Robô da impressão simulada (ticket 18, `e2e/robo/impressao*.ts|mts`, `npm run robo:impressao`)
+
+Cadastra na ZZ da cópia impressoras de rede FALSAS (Cozinha, Bar, Chapa, Caixa; IPs de documentação `192.0.2.11-14`, sem agente: nada imprime) e mexe na configuração da cópia (fluxo `direct_print`,
+configuração fiscal falsa, itens/pedidos já existentes envelhecidos em 5 h; tudo desfeito pelo `resetar`). Faz pela tela, como garçom, gerente e caixa (PC e celular; a Estação de Impressão roda no PC do caixa e o
+celular "manda para o computador"), as ações do salão e confere, por ação, quantos papéis de cada tipo saíram na fila `print_jobs` e no navegador (`window.print`, `iframe.print`, `ntbPrinter` interceptados). Herda a trava do ticket 14.
+
+```bash
+scripts/local/local.sh foto > .local-data/foto-antes.txt
+TZ=America/Sao_Paulo npm run robo:impressao     # ROBO_TAMANHO=pc|celular filtra (depuração); ~15 min nos dois tamanhos
+scripts/local/local.sh resetar && scripts/local/local.sh foto
+```
+
+- **Gabarito** (`impressao-gabarito.ts`, testes `impressao-gabarito.test.ts`): função pura, sem importar `lib/print.ts` nem `lib/impressaoIdade.ts`. Tabela `PAPEIS_POR_ACAO` (3 itens de 3 locais = 3 pedidos; 2 itens do mesmo local = 1;
+  cancelar item = 1 cancelamento; mover item e trocar mesa = 0; pedir conta = 1 comanda; Imprimir manual = +1; pagar = 1 comprovante e 0 cupom sem nota autorizada; fechar caixa = 1; abrir tela/F5/cair e voltar internet/trocar de aba/
+  tempo real/aparelho novo = 0) e leitores do TEXTO do papel (pedido, comanda, comprovante, fechamento) comparados com a conta do ticket 16 (`conta-gabarito.ts`: itens, quantidades, subtotal, taxa, total, formas e troco).
+- **Teto de idade**: aparelho com corte de ativação de 2 dias atrás vê itens de 3 h e de 65 min (nada imprime) e de 50 min (imprime 1 vez, não repete ao recarregar). Atenção: pedido da semente/robôs com menos de 60 min que um aparelho NOVO
+  vê DEVE imprimir (é a regra); por isso o robô envelhece tudo que já existe antes de medir.
+- **Saída** em `.local-data/robo/<rodada>/`: `falhas-impressao.md` (papel a mais/a menos/conteúdo diferente = gravidade 1, `impressao-divergente`; passo/erro do robô = 2), `passos-impressao.md/json` (todas as conferências), `papeis-impressao.json`
+  (texto de cada papel que saiu), `resumo-impressao.json`, `externos-bloqueados.txt`, `prints/`. Divergência NÃO é corrigida aqui: vai para a lista final (ticket 25).
+- **Limites**: cupom fiscal só prova o lado negativo (nota bloqueada = 0 cupom; o positivo exige nota autorizada, impossível com a SEFAZ bloqueada); "Este computador" só no PC; o agente de impressão (`print-agent`) e o app desktop nunca rodam; os papéis
+  são o TEXTO enfileirado, não o desenho físico; o celular testado é o navegador a 390 px, não o APK.
+
 ### Logins de teste (`.local-data/logins.txt`, senhas aleatórias, nunca no git nem no terminal)
 
 Em cada loja (Sertão, ODARA, ZZ): `dono`, `gerente`, `caixa`, `garcom` (`<cargo>.<loja>@ntb-teste.local`), mais `master.teste` (Master Admin, entra em `/painel`) e
