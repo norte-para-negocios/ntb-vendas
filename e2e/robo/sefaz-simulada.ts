@@ -75,7 +75,12 @@ export function validarNota(n: ReturnType<typeof lerNota> & object, estado: Esta
   if (somaItens - dec(n.vDesc) + dec(n.vOutro) !== dec(n.vNF)) return ['610', 'Rejeicao: Total da NF difere do somatorio dos valores compoe o valor Total da NF.']
   const pago = n.pagamentos.reduce((s, p) => s + dec(p.vPag), 0)
   if (pago < dec(n.vNF)) return ['898', 'Rejeicao: Valor dos pagamentos inferior ao valor total da NFC-e']
-  if (estado.notas.has(n.chave)) return ['539', `Rejeicao: Duplicidade de NF-e, com diferença na Chave de Acesso [chNFe:${n.chave}]`]
+  // Mesma chave já autorizada = 204 (duplicidade). Mesmo emitente/modelo/série/número com OUTRA chave = 539 (duplicidade com diferença na chave), citando a chave já autorizada.
+  const igual = estado.notas.get(n.chave)
+  if (igual) return ['204', `Rejeicao: Duplicidade de NF-e [nProt:${igual.protocolo}]`]
+  for (const o of estado.notas.values()) {
+    if (o.cnpj === n.cnpj && o.modelo === n.modelo && o.serie === n.serie && o.numero === n.numero) return ['539', `Rejeicao: Duplicidade de NF-e, com diferença na Chave de Acesso [chNFe:${o.chave}]`]
+  }
   return null
 }
 
@@ -96,7 +101,7 @@ export function processar(estado: EstadoSim, metodo: string, caminho: string, co
       const [cStat, xMotivo] = rej ?? ['225', 'Rejeicao']
       estado.rejeitadas.push({ chave: 'chave' in n ? n.chave : null, cStat, xMotivo, em: agora() })
       // Rejeição de negócio vem com protNFe (cStat da nota); falha de schema/assinatura vem só no lote.
-      if (['539', '610', '898', '236', '253', '226', '228'].includes(cStat) && 'chave' in n) {
+      if (['204', '539', '610', '898', '236', '253', '226', '228'].includes(cStat) && 'chave' in n) {
         return xml(envelope('NFeAutorizacao4', `<retEnviNFe versao="4.00" xmlns="${NS}"><tpAmb>${n.tpAmb}</tpAmb><verAplic>SIMULADA-NTB</verAplic><cStat>104</cStat><xMotivo>Lote processado</xMotivo><cUF>29</cUF><dhRecbto>${agora()}</dhRecbto>${protNFe({ chave: n.chave, protocolo: '', tpAmb: n.tpAmb, cStat, xMotivo })}</retEnviNFe>`))
       }
       return xml(loteRejeitado(cStat, xMotivo))

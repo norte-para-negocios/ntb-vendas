@@ -17,12 +17,24 @@ const lote = (x: string) => `<enviNFe>${x}</enviNFe>`
 
 test('dvChave: chave gerada confere', () => { const c = chaveValida(); assert.equal(c.length, 44); assert.equal(dvChave(c.slice(0, 43)), Number(c[43])) })
 
-test('autoriza nota válida (cStat 100 com protocolo) e rejeita a mesma chave de novo (539)', () => {
+test('autoriza nota válida (cStat 100 com protocolo) e rejeita a mesma chave de novo (204)', () => {
   const e = novoEstado(); const c = chaveValida()
   const r = processar(e, 'POST', '/ws/autorizacao', lote(nfe(c)))
   assert.match(r.corpo, /<cStat>100<\/cStat>/); assert.match(r.corpo, /<nProt>3\d{14}<\/nProt>/); assert.equal(e.notas.size, 1)
   const r2 = processar(e, 'POST', '/ws/autorizacao', lote(nfe(c)))
-  assert.match(r2.corpo, /<cStat>539<\/cStat>/); assert.equal(e.notas.size, 1)
+  assert.match(r2.corpo, /<cStat>204<\/cStat>/); assert.doesNotMatch(r2.corpo, /<cStat>539<\/cStat>/); assert.equal(e.notas.size, 1)
+})
+
+test('mesmo emitente, série e número com chave DIFERENTE = 539 citando a chave autorizada; número diferente autoriza', () => {
+  const e = novoEstado(); const c = chaveValida()
+  assert.match(processar(e, 'POST', '/ws/autorizacao', lote(nfe(c))).corpo, /<cStat>100<\/cStat>/)
+  // só o código numérico (cNF) muda: a chave é outra, mas CNPJ, modelo, série e número são os mesmos
+  const base2 = `${c.slice(0, 35)}87654321`
+  const c2 = base2 + dvChave(base2)
+  assert.notEqual(c2, c)
+  const r = processar(e, 'POST', '/ws/autorizacao', lote(nfe(c2)))
+  assert.match(r.corpo, /<cStat>539<\/cStat>/); assert.match(r.corpo, new RegExp(`chNFe:${c}`)); assert.equal(e.notas.size, 1)
+  assert.match(processar(e, 'POST', '/ws/autorizacao', lote(nfe(chaveValida('66764497000122', 1, 8)))).corpo, /<cStat>100<\/cStat>/); assert.equal(e.notas.size, 2)
 })
 
 test('rejeita: DV errado, CNPJ diferente, total errado, pagamento menor, sem assinatura, sem QR, série 900+', () => {

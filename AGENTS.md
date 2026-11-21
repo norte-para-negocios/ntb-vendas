@@ -3167,7 +3167,7 @@ Em cada loja (Sertão, ODARA, ZZ): `dono`, `gerente`, `caixa`, `garcom` (`<cargo
 ### Simulador de SEFAZ e Vendas ligado ao ERP local (ticket 21, 21/11/2026)
 
 - **Simulador de SEFAZ** (`e2e/robo/sefaz-simulada.ts`, ligado por `npm run robo:sefaz` ou pelo próprio robô): HTTP puro em `127.0.0.1:3109`, sem mTLS e sem internet. Autoriza a NFC-e
-  (cStat 100, confere chave com DV, UF 29, modelo 65, CNPJ, assinatura, QR Code, total e pagamento), consulta a chave e registra o cancelamento (110111, cStat 135; o 2º dá 573).
+  (cStat 100, confere chave com DV, UF 29, modelo 65, CNPJ, assinatura, QR Code, total e pagamento), consulta a chave e registra o cancelamento (110111, cStat 135; o 2º dá 573; a mesma chave de novo dá 204, e mesmo número/série com chave diferente dá 539).
   O Vendas só o usa com `NTB_SEFAZ_SIMULADO=http://127.0.0.1:3109` no ambiente do processo (o `robo:erp` passa no spawn; não grava no `.env.local` e limpa o que rodadas antigas gravaram) **e** as duas travas do ticket 14 em 1 (`sefazSimulada()` em `lib/bloqueioAmbiente.ts`);
   sem a variável a NFC-e segue bloqueada e em produção nada disso existe. O certificado é descartável (`.local-data/sefaz-sim/zz.pfx`, autoassinado, só aceito dali).
   O kit de contingência e a inutilização continuam bloqueados mesmo com o simulador (`mensagemBloqueioFiscalEstrito`).
