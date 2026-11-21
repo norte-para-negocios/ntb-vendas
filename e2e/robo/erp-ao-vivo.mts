@@ -95,6 +95,13 @@ async function subirVendas(extra: Record<string, string> = {}) {
   if (!(await esperarHttp(`${ORIGEM}/`, 120000))) sair('o Vendas local não subiu')
   await fetch(`${ORIGEM}/loja`).catch(() => {}) // aquece (o instrumentation sobe com o primeiro pedido)
 }
+/** Derruba o ERP local inteiro (o `next dev` pai e o servidor), para o religar começar limpo. */
+async function matarErp() {
+  sh('pkill', ['-f', `next dev -p ${PORTA_ERP_LOCAL}`])
+  for (const pid of ouvinte(PORTA_ERP_LOCAL)) { try { process.kill(Number(pid), 'SIGKILL') } catch {} }
+  await ate(async () => ouvinte(PORTA_ERP_LOCAL).length === 0, 15000)
+  await dormir(1500)
+}
 async function subirErp() {
   if (ouvinte(PORTA_ERP_LOCAL).length) return
   // O `next dev` do ERP às vezes sai na 1a vez só para mostrar um aviso de atualização do Next; a 2a tentativa sobe. Até 3 tentativas.
@@ -102,7 +109,7 @@ async function subirErp() {
     const logf = fs.openSync(path.join(SAIDA, `erp-dev-${t}.log`), 'w')
     const filho = spawn('bash', ['scripts/local/local.sh', 'dev'], { cwd: RAIZ_ERP, detached: true, stdio: ['ignore', logf, logf] })
     filho.unref()
-    if (await esperarHttp(`${ERP}/`, 60000)) return
+    if (await esperarHttp(`${ERP}/`, 60000) && ouvinte(PORTA_ERP_LOCAL).length) { await dormir(3000); if (ouvinte(PORTA_ERP_LOCAL).length) return }
   }
   sair('o ERP local não subiu')
 }
@@ -159,6 +166,19 @@ async function garantirApps(extra: Record<string, string> = {}, forcar = false) 
   if (faltam.length) fs.appendFileSync(path.join(RAIZ, '.env.local'), `\n# Ticket 21 (robô robo:erp): simulador local de SEFAZ e certificado descartável. Só valem com as duas travas acima.\n${faltam.join('\n')}\n`)
   if (faltam.length || forcar || !ouvinte(PORTA_VENDAS_LOCAL).length) await subirVendas(extra)
   await subirErp()
+  await aquecerErp()
+}
+/** Prova que a API do ERP responde de verdade (e compila a rota) antes de vender: chave inválida tem de voltar 401. Se recusar a conexão, religa o ERP. */
+async function aquecerErp() {
+  for (let t = 0; t < 4; t++) {
+    try {
+      const r = await fetch(`${ERP}/api/integracao/ordem-producao`, { method: 'POST', headers: { Authorization: 'Bearer sondagem-do-robo', 'Content-Type': 'application/json' }, body: JSON.stringify({ itens: [{ codigo: 'x', quantidade: 1 }] }), signal: AbortSignal.timeout(90000) })
+      if (r.status === 401) return
+    } catch {}
+    await matarErp()
+    await subirErp()
+  }
+  sair('a API do ERP local não responde')
 }
 
 // ---------- cenário ----------
@@ -173,9 +193,9 @@ async function fichaDoErp(lojaId: number, codigo: string): Promise<FichaGab | un
 /** Escolhe produtos vendáveis da loja que existem no ERP: com ficha (se a loja tem fichas) e sem ficha. */
 async function escolherProdutos(l: Cfg, comFicha: number, semFicha: number, pular: Set<string> = new Set()): Promise<Item[]> {
   const loja = (await q(vendas, `select id from public.stores where slug = $1`, [l.slug]))[0]
-  const cands: Prod[] = await q(vendas, `select p.id, p.name, p.price, p.omie_codigo, p.destination from public.products p where p.store_id = $1 and p.available and not p.sold_out and p.price > 0 and p.fee_type is null and p.promo_price is null and p.omie_codigo is not null
+  const cands: Prod[] = await q(vendas, `select p.id, p.name, p.price, p.omie_codigo, p.destination from public.products p where p.store_id = $1 and p.available and not p.sold_out and p.price > 0 and p.fee_type is null and p.promo_price is null and p.omie_codigo is not null and ($2::boolean = false or p.ncm is not null)
     and not exists (select 1 from public.product_option_groups g where g.product_id = p.id and g.required) and not exists (select 1 from public.price_schedules s where s.store_id = p.store_id and (s.product_id = p.id or s.category_id = p.category_id))
-    and p.category_id in (select c.id from public.categories c where c.available_from is null and c.available_until is null and c.available_days is null) order by p.price limit 400`, [loja.id])
+    and p.category_id in (select c.id from public.categories c where c.available_from is null and c.available_until is null and c.available_days is null) order by p.price limit 400`, [loja.id, l.nota])
   const com: Item[] = [], sem: Item[] = []
   for (const p of cands) {
     if (pular.has(p.omie_codigo)) continue
@@ -313,8 +333,7 @@ async function faseQueda(zz: Cfg) {
   const itens = await escolherProdutos(zz, 1, 1)
   const gabLoja = await lojaGabDoErp(zz.erpId)
   // (a) ERP derrubado: conexão recusada = nada chegou = `erro` (retentável), nunca `incerto`
-  for (const pid of ouvinte(PORTA_ERP_LOCAL)) { try { process.kill(Number(pid), 'SIGKILL') } catch {} }
-  await ate(async () => ouvinte(PORTA_ERP_LOCAL).length === 0, 10000)
+  await matarErp()
   const va = await vender(zz, itens, { nota: false })
   if (va) {
     const b = await baixaDoVendas(va.pedidoId)
@@ -322,8 +341,9 @@ async function faseQueda(zz: Cfg) {
     const retentavel = ((b?.resultado ?? []) as any[]).every((r) => r?.retentavel === true)
     conferir(zz.rotulo, 'Vendas › Integrações › Baixas', 'ERP derrubado: todos os itens retentáveis (nada chegou ao ERP)', 'sim', retentavel ? 'sim' : 'não')
     await subirErp()
+    await aquecerErp()
     nota('ERP religado; esperando o job de reenvio (intervalo curto)')
-    const ok = await ate(async () => { const x = await baixaDoVendas(va.pedidoId); return x?.status === 'ok' ? x : null }, 90000, 2000)
+    const ok = await ate(async () => { if (!ouvinte(PORTA_ERP_LOCAL).length) { nota('AVISO: o ERP local sumiu durante a espera do job; religando'); await subirErp() } const x = await baixaDoVendas(va.pedidoId); return x?.status === 'ok' ? x : null }, 300000, 3000) // o reenvio respeita a espera da regra (2 min depois da falha)
     conferir(zz.rotulo, 'Vendas › Integrações › Baixas', 'job reenviou o que era seguro: outbox da venda', 'ok', ok ? 'ok' : String((await baixaDoVendas(va.pedidoId))?.status))
     await dormir(25000) // mais de dois ciclos do job: nada pode ser reenviado de novo
     va.antes = { mov: va.antes.mov, op: va.antes.op }; va.depois = await pontoErp(zz.erpId)
@@ -331,6 +351,7 @@ async function faseQueda(zz: Cfg) {
     void gabLoja
   }
   // (b) ERP congelado no meio (SIGSTOP): sem resposta = `incerto` (pode ter gravado). O job NÃO reenvia; ao descongelar a baixa existe UMA vez só.
+  await aquecerErp()
   const pids = ouvinte(PORTA_ERP_LOCAL)
   for (const pid of pids) { try { process.kill(Number(pid), 'SIGSTOP') } catch {} }
   const vb = await vender(zz, await escolherProdutos(zz, 1, 1, new Set(itens.map((i) => i.prod.omie_codigo))), { nota: false })
@@ -356,6 +377,7 @@ const saldoDe = async (erpId: number, codigos: string[]) => {
   const r = await q(erpDb, `select p.codigo, m.codigo_local_estoque l, sum(m.quantidade) s from public.estoque_movimentos m join public.produtos p on p.loja_id = m.loja_id and p.codigo_produto = m.codigo_produto where m.loja_id = $1 and p.codigo = any($2) group by 1,2 order by 1,2`, [erpId, codigos])
   return new Map<string, number>(r.map((x) => [`${x.codigo}:${x.l}`, Number(x.s)] as [string, number]))
 }
+const mesmoSaldo = (a: Map<string, number>, b: Map<string, number>) => [...new Set([...a.keys(), ...b.keys()])].every((k) => Math.abs((a.get(k) ?? 0) - (b.get(k) ?? 0)) < 1e-9)
 const mapaTexto = (m: Map<string, number>) => [...m].map(([k, v]) => `${k}=${v}`).join(', ')
 async function faseEstorno(zz: Cfg) {
   nota('--- cancelamento e estorno (ZZ) ---')
@@ -372,7 +394,7 @@ async function faseEstorno(zz: Cfg) {
     if (n) {
       const c = await post(`${ORIGEM}/api/fiscal/cancelar`, { storeId: lojaId, notaId: n.id, justificativa: 'Cancelamento de teste do robo local, nota de simulador' })
       const s2h = await saldoDe(zz.erpId, cods)
-      const voltou = mapaTexto(s0h) === mapaTexto(s2h)
+      const voltou = mesmoSaldo(s0h, s2h)
       regras.push(`[ZZ] homologação: nota cancelada (cStat ${c.corpo?.cStat}), estorno=${JSON.stringify(c.corpo?.estorno)}; saldo antes ${mapaTexto(s0h)} | depois da venda ${mapaTexto(s1h)} | depois do cancelamento ${mapaTexto(s2h)}; saldo voltou: ${voltou ? 'sim' : 'NÃO'}. Regra do código (app/api/fiscal/cancelar/route.ts): só nota de PRODUÇÃO estorna a venda; em homologação só a nota é cancelada e a baixa fica no ERP.`)
       nota(`[ZZ] homologação: cancelou a nota; estorno=${JSON.stringify(c.corpo?.estorno)}; saldo voltou=${voltou}`)
     }
@@ -396,7 +418,7 @@ async function faseEstorno(zz: Cfg) {
     conferir(zz.rotulo, 'Vendas › Notas fiscais', 'cancelamento da nota estornou a venda', 'sim', c.corpo?.estorno?.estornada ? 'sim' : 'não', JSON.stringify(c.corpo?.estorno ?? null))
     await dormir(3000)
     const sB2 = await saldoDe(zz.erpId, cods2)
-    const iguais = mapaTexto(sB0) === mapaTexto(sB2)
+    const iguais = mesmoSaldo(sB0, sB2)
     const dif = [...new Set([...sB0.keys(), ...sB2.keys()])].filter((k) => (sB0.get(k) ?? 0) !== (sB2.get(k) ?? 0)).map((k) => `${k}: antes ${sB0.get(k) ?? 0}, depois da venda ${sB1.get(k) ?? 0}, depois do cancelamento ${sB2.get(k) ?? 0}`)
     conferir(zz.rotulo, 'ERP › Movimentações', 'saldo volta ao de antes da venda depois do estorno', 'igual', iguais ? 'igual' : 'diferente', dif.join('; '))
     const f = (await q(erpDb, `select cancelado from public.vendas_proprio where loja_id = $1 and pedido_ref = $2`, [zz.erpId, v.pedidoId]))[0]
@@ -421,7 +443,7 @@ async function faseEstorno(zz: Cfg) {
     await dormir(4000)
     const depoisI = await saldoDe(zz.erpId, codsI)
     nota(`[ZZ] item cancelado depois de pago: RPC ${JSON.stringify(r.corpo)}; item=${st?.status}; saldo ERP antes ${mapaTexto(antesI)} | depois ${mapaTexto(depoisI)}`)
-    if (st?.status === 'canceled') conferir(zz.rotulo, 'ERP › Movimentações', 'item cancelado depois da baixa: o saldo do ERP volta ao de antes da venda', 'igual', mapaTexto(antesVenda) === mapaTexto(depoisI) ? 'igual' : 'diferente', `o Vendas cancelou o item (cancel_order_item_v2 success) mas nenhuma chamada ao ERP existe para item cancelado (só /venda/estornar, da nota de produção cancelada): saldo antes da venda ${mapaTexto(antesVenda)}; depois da venda ${mapaTexto(antesI)}; depois de cancelar o item ${mapaTexto(depoisI)}`)
+    if (st?.status === 'canceled') conferir(zz.rotulo, 'ERP › Movimentações', 'item cancelado depois da baixa: o saldo do ERP volta ao de antes da venda', 'igual', mesmoSaldo(antesVenda, depoisI) ? 'igual' : 'diferente', `o Vendas cancelou o item (cancel_order_item_v2 success) mas nenhuma chamada ao ERP existe para item cancelado (só /venda/estornar, da nota de produção cancelada): saldo antes da venda ${mapaTexto(antesVenda)}; depois da venda ${mapaTexto(antesI)}; depois de cancelar o item ${mapaTexto(depoisI)}`)
     else regras.push(`[ZZ] item cancelado depois de pago: o Vendas recusou (${JSON.stringify(r.corpo)}); nada a estornar no ERP.`)
   }
 }
