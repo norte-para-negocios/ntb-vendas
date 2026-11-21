@@ -2942,3 +2942,70 @@ AUTORIZADA, a gente emitia contingência com o mesmo número e outra chave, e a 
 da mesma mesa (mesmo mecanismo do Liberar mesa) e o pagamento dela abre na hora; a mesa continua com o resto. Parte de
 uma linha: a original (mesmo id, histórico de impressão) vai para a conta separada e uma linha nova fica na mesa com o
 resto (nada é inserido na conta aguardando; `ntb.dividindo_item` deixa o resto passar no gatilho de esgotado).
+
+## Cópia local de teste (scripts/local, 21/11/2026)
+
+Sobe no Mac uma cópia do Norte Vendas com a mesma montagem da produção, para testar SEM tocar em loja real. Padrão copiado do ERP
+(`scripts/local/` do Norte ERP). Tudo em Docker (Colima): Postgres `ntb_vendas` (imagem `supabase/postgres`), PostgREST (o `rest-vendas`),
+Realtime (`supabase/realtime`) e um nginx que faz o papel do Kong. **Não há GoTrue**: o Vendas não usa Supabase Auth, o login é por RPC no banco.
+
+| Peça | Porta | Observação |
+|---|---|---|
+| Postgres | 127.0.0.1:54430 | banco `ntb_vendas` (usuário `supabase_admin`, senha em `.local-data/env`) |
+| API (`/rest/v1`, `/realtime/v1`) | 127.0.0.1:54431 | é a `NEXT_PUBLIC_SUPABASE_URL` da cópia |
+| Vendas (`next dev`) | 127.0.0.1:3108 | a cópia do ERP segue em 54420-54422 / 3107; as duas rodam juntas |
+
+### Passo a passo
+
+```bash
+cd sistemas/norte-vendas   # ou o worktree
+colima start --cpu 4 --memory 8 --disk 60     # só se o Docker estiver parado
+scripts/local/local.sh subir                  # gera .local-data/env e o .env.local; sobe o banco
+scripts/local/local.sh baixar                 # 1ª vez: copia o backup noturno do servidor (só ls + scp)
+scripts/local/local.sh restaurar              # restaura, limpa segredos, cria os logins de teste, sobe API e Realtime (~10 s)
+scripts/local/local.sh dev                    # Vendas em http://127.0.0.1:3108 (recusa subir se o .env.local não for o local)
+scripts/local/local.sh usuarios               # lista os logins sem senha; as senhas ficam só em .local-data/logins.txt
+scripts/local/local.sh resetar                # volta ao estado inicial (refaz o restore do dump já baixado)
+scripts/local/local.sh foto                   # contagens das tabelas principais (compare antes/depois do reset)
+scripts/local/local.sh conferir               # prova que o bundle servido NÃO fala com a produção
+scripts/local/local.sh parar | status
+```
+
+Provas avulsas: `node scripts/local/testar-logins.mjs` (os 14 logins entram e senha errada não), `node scripts/local/provar-tempo-real.mjs`
+(Realtime ponta a ponta), `node scripts/local/lancar-pedido-teste.mjs <slug> <mesa>` (lança um pedido para ver a tela de outro navegador mexer sozinha).
+
+### Regras que não se negociam
+
+- **`baixar` só faz `ls` + `scp`** de `/root/backups-diarios/vendas-AAAA-MM-DD.dump` (o backup noturno do `ntb_vendas`; NÃO é o `vendas-frio-*.dump`, que é outro
+  banco). Depois confere com `pg_restore -l` que o dump é `ntb_vendas` (tem `stores`, `store_users`); se não for, apaga e para. Nenhum `pg_dump`, `docker exec` ou
+  escrita no servidor, nunca, sem OK do Joaquim. Se algum dia o backup noturno sumir: parar e perguntar.
+- **Risco de produção**: sem `.env.local`, o `lib/supabaseClient.ts` cai no fallback fixo = banco de PRODUÇÃO. O `local.sh dev` recusa subir sem o `.env.local` local e
+  carrega as variáveis dele por cima do ambiente do terminal. `local.sh conferir` (`conferir-isolamento.mjs`) baixa páginas e todos os `.js` servidos e exige: a URL
+  e a chave locais embutidas, e toda ocorrência de `testvendase` só como reserva do `||` (nunca escolhida). **Rode sempre que subir o `dev` numa máquina/worktree nova.**
+  Não se pode grep cego por `testvendase`: ele aparece (como reserva) até no bundle correto.
+- O dump, `.local-data/` e `.env.local` ficam fora do git (`/.local-data/` no `.gitignore`). Nunca ler nem commitar `documentos/certificados/` nem `.pfx`.
+- A cópia tem dado real (vendas, clientes, CPF em nota): fica só no Mac.
+
+### O que `limpar-segredos.sql` zera (roda a cada restore)
+
+Certificados e senha do certificado, CSC/CSCID, chaves do Omie (`store_omie_secrets`), URL e chave do ERP (`store_ntb_estoque_secrets`), assinaturas de push,
+convites e sessões reais (`sessoes_app`), **`public.tenants`/`public.extensions` (tabelas do Realtime da produção que moram no schema `public` e guardam o segredo JWT
+e a conexão ao banco real)**, e troca por valor aleatório a senha de TODOS os `store_users`, `system_admins` e `universal_users` reais. `store_fiscal_config`: `ambiente=homologacao`
+e `modelo_emissao_automatica=nenhuma` em todas as lojas. VAPID, destinos do relatório de auditoria (`AUDIT_*`), `NTB_FRIO_*` e `NTB_ESTOQUE_INTERNAL_URL` são variáveis de ambiente e
+ficam vazias no `.env.local`, que também liga `DISABLE_FISCAL_RETRANSMISSAO=1`, `DISABLE_BAIXA_RETRY=1`, `DISABLE_BAIXA_CONFERE_INCERTO=1`. Fora do restore: schemas
+`realtime`/`_realtime` (o Realtime local cria os dele), `bkp_*` e `norte_admin`.
+
+### Logins de teste (`.local-data/logins.txt`, senhas aleatórias, nunca no git nem no terminal)
+
+Em cada loja (Sertão, ODARA, ZZ): `dono`, `gerente`, `caixa`, `garcom` (`<cargo>.<loja>@ntb-teste.local`), mais `master.teste` (Master Admin, entra em `/painel`) e
+`universal@ntb-teste.local` (vê as lojas de teste). As contas reais continuam existindo com senha aleatória (preserva histórico e nomes da equipe).
+
+### Limites e achados (ambiente, não falha do app)
+
+- Fotos do cardápio (Storage) não vêm na cópia: imagem quebrada é ambiente.
+- No backup de 21/11 a loja ZZ tem 0 mesas, 0 pedidos e nenhuma config de módulos (não mostra Caixa; mostra Mesas vazia, Balcão, Produção/KDS). Sertão e ODARA usam
+  `order_flow=direct_print` com `kitchen_kds=false`: não têm aba de KDS por configuração. O KDS só aparece em lojas com `kitchen_kds=true` (Casa Norte, ZZ).
+- A tela de Mesas só abre depois de abrir o caixa do operador (turno), como em produção.
+- O Cloudinary (upload de foto) e a Google Fonts são chamados do navegador: upload de foto de produto na cópia escreveria no Cloudinary real; não faça.
+- Next infere a raiz do workspace pelo `package-lock.json` do `norte-vendas` quando o worktree fica dentro dele (aviso inofensivo no `dev`).
+- O Realtime local usa o schema `_realtime`; a versão fixada é `supabase/realtime:v2.34.47` (a da produção não foi consultada, para não tocar no servidor).

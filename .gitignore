@@ -94,3 +94,6 @@ scripts/.pooler-host
 /.next-portao/
 /scripts/e2e/.portao.lock/
 /desktop/electron/fiscal-offline.js
+
+# Cópia local de teste (scripts/local): dumps do banco, segredos gerados e logins. Nunca versionar.
+/.local-data/
