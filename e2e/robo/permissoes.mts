@@ -966,7 +966,7 @@ if (FASE.includes('rpc')) {
   gravarSaidas()
 }
 if (FASE.includes('tela')) {
-  const browser = await chromium.launch()
+  const browser = await chromium.launch(process.env.ROBO_CANAL ? { channel: process.env.ROBO_CANAL } : undefined)
   for (const loja of lojasAlvo) {
     progresso(`=== tela ${loja.rotulo} ===`)
     try { await faseTela(browser, loja) } catch (e) {

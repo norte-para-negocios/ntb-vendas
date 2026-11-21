@@ -755,7 +755,7 @@ function gravarSaidas() {
   fs.writeFileSync(path.join(SAIDA, 'resumo-conta.json'), JSON.stringify(resumo, null, 1))
   return resumo
 }
-const browser = await chromium.launch()
+const browser = await chromium.launch(process.env.ROBO_CANAL ? { channel: process.env.ROBO_CANAL } : undefined)
 for (const loja of lojasAlvo) for (const t of tamanhosAlvo) {
   progresso(`=== ${loja.rotulo} / ${t} ===`)
   try { await cenario(browser, loja, t) } catch (e) {

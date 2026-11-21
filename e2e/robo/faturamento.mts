@@ -774,7 +774,7 @@ if (!MARCA) {
   MARCA = t!.toISOString()
 }
 progresso(`MARCA (a partir daqui o que mudou no banco foi feito pelos robôs): ${MARCA}`)
-const browser = await chromium.launch()
+const browser = await chromium.launch(process.env.ROBO_CANAL ? { channel: process.env.ROBO_CANAL } : undefined)
 const lojasDados = new Map<string, Dados>()
 try {
   if (FASES.has('cenario')) for (const loja of lojasAlvo) { try { await cenario(loja) } catch (e) { erros.push(`cenário ${loja.rotulo}: ${(e as Error).message.split('\n')[0]}`) } }

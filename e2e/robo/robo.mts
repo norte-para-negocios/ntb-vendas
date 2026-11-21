@@ -428,7 +428,7 @@ async function unidadeCardapio(browser: any, slug: string, tamanho: Tamanho): Pr
 
 // ---- 8) Execução ----
 const t0 = Date.now()
-const browser = await chromium.launch()
+const browser = await chromium.launch(process.env.ROBO_CANAL ? { channel: process.env.ROBO_CANAL } : undefined)
 const tamanhos = (process.env.ROBO_TAMANHO ? [process.env.ROBO_TAMANHO] : Object.keys(TAMANHOS)) as Tamanho[]
 type Tarefa = { nome: string; rodar: () => Promise<Saida> }
 const tarefas: Tarefa[] = []

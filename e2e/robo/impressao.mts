@@ -558,7 +558,7 @@ const { db, lojaDb, t0real, produtos } = await (async () => {
     process.exit(1)
   }
 })()
-const browser = await chromium.launch()
+const browser = await chromium.launch(process.env.ROBO_CANAL ? { channel: process.env.ROBO_CANAL } : undefined)
 browser0 = browser
 for (const [i, t] of tamanhosAlvo.entries()) {
   progresso(`=== ${LOJA.rotulo} / ${t} ===`)
