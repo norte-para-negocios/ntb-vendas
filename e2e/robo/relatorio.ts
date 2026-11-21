@@ -1,6 +1,8 @@
 // Lógica pura do robô do Vendas: gravidade, formato da lista de falhas e do inventário. Sem rede, sem navegador.
 export type TipoFalha =
   | 'valor-invalido'
+  | 'furo-de-acesso' // chave anônima (ou cargo sem permissão) faz o que a regra proíbe: acesso/dinheiro
+  | 'permissao-divergente' // tela e servidor discordam, ou a tela mostra/esconde o que não devia (sem abrir acesso)
   | 'conta-divergente'
   | 'cadeado-aberto' // aba sem permissão abriu ou carregou dados: FALHA GRAVE (regra do dono: trancada não carrega nada)
   | 'cadeado-ausente' // aba que devia estar trancada aparece sem cadeado
@@ -19,7 +21,7 @@ export type Gravidade = 1 | 2 | 3
 export const ROTULO_GRAVIDADE: Record<Gravidade, string> = { 1: 'conta errada', 2: 'trava/erro', 3: 'visual' }
 
 export function gravidadeDoTipo(t: TipoFalha): Gravidade {
-  if (t === 'valor-invalido' || t === 'conta-divergente' || t === 'cadeado-aberto') return 1
+  if (t === 'valor-invalido' || t === 'furo-de-acesso' || t === 'conta-divergente' || t === 'cadeado-aberto') return 1
   if (t === 'texto-cortado' || t === 'estouro-horizontal') return 3
   return 2
 }
