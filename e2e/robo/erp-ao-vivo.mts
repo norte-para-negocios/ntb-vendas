@@ -1,16 +1,21 @@
-// Robô do ticket 21: vendas REAIS da cópia local do Vendas (loja ZZ) com a NFC-e indo ao simulador local de SEFAZ (127.0.0.1:3109) e a baixa indo à cópia
-// local do ERP (127.0.0.1:3107). Confere, contra o gabarito independente (erp-gabarito.ts), o que o ERP gravou (OP e movimentos de estoque) e o que o simulador recebeu
-// (valor da nota, cancelamento). Diferenças NÃO são corrigidas: vão para a lista de falhas (ticket 25).
-// Pré-requisitos (ver o fim deste cabeçalho): cópia do Vendas e do ERP de pé, `npm run robo:sefaz` ligado, .env.local com NTB_SEFAZ_SIMULADO e NTB_SEFAZ_SIMULADO_PFX,
-// ZZ com certificado descartável, CSC falso e vínculo ao ERP local (store_ntb_estoque_secrets -> http://127.0.0.1:3107). Tudo só local; o resetar desfaz.
-// Uso: npm run robo:erp   (saída em .local-data/robo/<rodada>/erp-ao-vivo.md)
+// Robô do ticket 21: vendas REAIS da cópia local do Vendas (ZZ, ODARA e Sertão) seguidas até a cópia local do ERP (127.0.0.1:3107), com a NFC-e da ZZ indo
+// ao simulador local de SEFAZ (127.0.0.1:3109, e2e/robo/sefaz-simulada.ts). Confere, contra o gabarito independente (erp-gabarito.ts, e as regras do ticket em palavras):
+//   fase lojas : baixa e OP no ledger (ZZ e ODARA, estoque próprio), fila do Omie sem Omie (Sertão), faturamento (vendas_proprio) e NFC-e no simulador (ZZ)
+//   fase queda : ERP fora do ar (derrubado) = outbox `erro` e reenvio pelo job; ERP travado no meio = outbox `incerto` que o job NÃO reenvia; sem baixa em dobro
+//   fase estorno: cancelamento da nota em "produção" (só no simulador local) estorna a baixa e o saldo volta; em homologação só a nota é cancelada (regra do código)
+// Diferenças NÃO são corrigidas: viram falha (tipo conta-divergente, gravidade 1) com decomposição no relatório. Tudo só local, atrás da trava do ticket 14; o resetar desfaz.
+// O robô prepara sozinho o que o resetar apaga (chave de teste dos dois lados, certificado descartável, variáveis do simulador, conserto do banco do ERP se faltar).
+// Uso: npm run robo:erp   (ROBO_FASE=lojas,queda,estorno ; ROBO_LOJA=zz,odara,sertao). Saída: .local-data/robo/<rodada>/erp-ao-vivo.md
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { execFileSync, spawn } from 'node:child_process'
 import pg from 'pg'
 import { verificarTravaLocal } from './trava.ts'
-import { lerEnvLocal, valorEnv, ORIGEM_API_LOCAL } from './base.ts'
+import { lerEnvLocal, valorEnv, ORIGEM_API_LOCAL, PORTA_VENDAS_LOCAL, PORTA_ERP_LOCAL } from './base.ts'
 import { conectar } from './conta-dados.ts'
+import { iniciarSefazSimulada } from './sefaz-simulada.ts'
+import { ordenarFalhas, type Falha } from './relatorio.ts'
 import { movimentosEsperados, saldoLiquido, resolverLocal, type FichaGab, type LojaGab, type ItemVendaGab } from './erp-gabarito.ts'
 
 const RAIZ = path.resolve(import.meta.dirname, '..', '..')
@@ -20,144 +25,426 @@ const trava = verificarTravaLocal(RAIZ)
 if (!trava.ok) sair(trava.motivo)
 const ORIGEM = trava.origem
 const ANON = valorEnv(lerEnvLocal(RAIZ) ?? '', 'NEXT_PUBLIC_SUPABASE_ANON_KEY') ?? sair('sem anon key')
-if (valorEnv(lerEnvLocal(RAIZ) ?? '', 'NTB_SEFAZ_SIMULADO') !== 'http://127.0.0.1:3109') sair('.env.local sem NTB_SEFAZ_SIMULADO=http://127.0.0.1:3109')
 const SIM = 'http://127.0.0.1:3109'
-const ERP = 'http://127.0.0.1:3107'
-const LOJA_ERP = 19 // ZZ na cópia do ERP
+const ERP = `http://127.0.0.1:${PORTA_ERP_LOCAL}`
 const ID_RODADA = process.env.ROBO_RODADA ?? new Date().toISOString().replace(/[:.]/g, '-')
 const SAIDA = path.join(RAIZ, '.local-data', 'robo', ID_RODADA)
 fs.mkdirSync(SAIDA, { recursive: true })
-const log: string[] = []
-const falhas: string[] = []
-const nota = (m: string) => { log.push(m); console.log(m) }
-const conferir = (passo: string, esperado: string, obtido: string) => {
-  if (esperado === obtido) nota(`ok   ${passo}: ${obtido}`)
-  else { falhas.push(`${passo}: esperado ${esperado}; obtido ${obtido}`); nota(`FALHA ${passo}: esperado ${esperado}; obtido ${obtido}`) }
-}
+const FASES = new Set((process.env.ROBO_FASE ?? 'lojas,queda,estorno').split(','))
+const LOJAS_ALVO = new Set((process.env.ROBO_LOJA ?? 'zz,odara,sertao').split(','))
 
+type Cfg = { chave: string; slug: string; rotulo: string; erpId: number; modo: 'proprio' | 'omie'; nota: boolean }
+const LOJAS: Cfg[] = [
+  { chave: 'zz', slug: 'zz-norte-erp-lab-nao-e-cliente', rotulo: 'ZZ', erpId: 19, modo: 'proprio', nota: true },
+  { chave: 'odara', slug: 'odara-beach', rotulo: 'ODARA', erpId: 15, modo: 'proprio', nota: false },
+  { chave: 'sertao', slug: 'sertao-vai-virar-mar', rotulo: 'Sertão', erpId: 4, modo: 'omie', nota: false },
+]
+
+// ---------- registro ----------
+const log: string[] = []
+const falhas: Falha[] = []
+const regras: string[] = []
+const nota = (m: string) => { log.push(m); console.log(m) }
+function conferir(loja: string, tela: string, passo: string, esperado: string, mostrado: string, decomp?: string) {
+  if (esperado === mostrado) { nota(`ok   [${loja}] ${passo}: ${mostrado}`); return }
+  falhas.push({ tipo: 'conta-divergente', gravidade: 1, loja, cargo: 'robô', tamanho: '-', tela, passo, esperado, mostrado: decomp ? `${mostrado} | Decomposição: ${decomp}` : mostrado, print: '' })
+  nota(`FALHA [${loja}] ${passo}: esperado ${esperado}; obtido ${mostrado}${decomp ? ` | ${decomp}` : ''}`)
+}
+const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms))
+async function ate<T>(fn: () => Promise<T | null | false>, ms: number, passo = 500): Promise<T | null> {
+  const fim = Date.now() + ms
+  for (;;) { const r = await fn(); if (r) return r as T; if (Date.now() > fim) return null; await dormir(passo) }
+}
 async function rpc(nome: string, corpo: unknown) {
   const r = await fetch(`${ORIGEM_API_LOCAL}/rest/v1/rpc/${nome}`, { method: 'POST', headers: { apikey: ANON, Authorization: `Bearer ${ANON}`, 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) })
   return { status: r.status, corpo: (await r.json().catch(() => null)) as any }
 }
-const post = async (url: string, corpo: unknown) => { const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) }); return { status: r.status, corpo: (await r.json().catch(() => null)) as any } }
+const post = async (url: string, corpo: unknown) => { const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo), signal: AbortSignal.timeout(170000) }); return { status: r.status, corpo: (await r.json().catch(() => null)) as any } }
+const sh = (cmd: string, args: string[]) => { try { return execFileSync(cmd, args, { encoding: 'utf8' }).trim() } catch { return '' } }
 
-// ---- conexões (só leitura no ERP) ----
+// ---------- banco ----------
 const senhaErp = fs.readFileSync(path.join(RAIZ_ERP, '.local-data', 'env'), 'utf8').match(/^POSTGRES_PASSWORD=(.*)$/m)?.[1]?.trim() ?? sair('ERP local sem .local-data/env')
-const erpDb = new pg.Pool({ host: '127.0.0.1', port: 54420, user: 'supabase_admin', password: senhaErp, database: 'postgres', max: 2, options: '-c default_transaction_read_only=on' })
+const erpDb = new pg.Pool({ host: '127.0.0.1', port: 54420, user: 'supabase_admin', password: senhaErp, database: 'postgres', max: 3 })
 const vendas = await conectar(RAIZ, true)
 const q = async (db: pg.Pool, sql: string, p: unknown[] = []) => (await db.query(sql, p)).rows
+const pontoErp = async (lojaId: number) => ({
+  mov: Number((await q(erpDb, `select coalesce(max(id),0) m from public.estoque_movimentos where loja_id = $1`, [lojaId]))[0].m),
+  op: Number((await q(erpDb, `select coalesce(max(id),0) m from public.ordens_producao_proprio where loja_id = $1`, [lojaId]))[0].m),
+})
 
-try {
-  // simulador e apps de pé
-  const est0 = await (await fetch(`${SIM}/__estado`).catch(() => sair('simulador de SEFAZ desligado (npm run robo:sefaz)'))).json() as any
-  const notas0 = est0.notas.length
-  if ((await fetch(`${ERP}/`, { redirect: 'manual' }).catch(() => null)) === null) sair('ERP local (3107) desligado')
-
-  const zz = (await q(vendas, `select id, config from public.stores where slug like 'zz-%'`))[0]
-  const lojaErp = (await q(erpDb, `select local_estoque_cozinha_codigo c, local_estoque_bar_codigo b, local_estoque_por_setor s, local_estoque_por_produto p from public.lojas where id = $1`, [LOJA_ERP]))[0]
-  const lojaGab: LojaGab = { padrao: 8000000000019, cozinha: Number(lojaErp.c), bar: Number(lojaErp.b), porSetor: lojaErp.s, porProduto: lojaErp.p }
-
-  // produtos do cenário: codigo do Vendas (omie_codigo) -> ficha lida do ERP direto (gabarito independente do código da baixa)
-  const cenario: { codigo: string; qtd: number }[][] = [
-    [{ codigo: '90017', qtd: 3 }, { codigo: '90018', qtd: 2 }], // Aperol (ficha de 3 insumos) + água (revenda)
-    [{ codigo: '90020', qtd: 2 }, { codigo: '90027', qtd: 1 }], // batata (ficha) + caldo (ficha)
-  ]
-  const todosCodigos = [...new Set(cenario.flat().map((i) => i.codigo))]
-  const prods = await q(vendas, `select id, name, price, omie_codigo, destination from public.products where store_id = $1 and omie_codigo = any($2)`, [zz.id, todosCodigos])
-  const fichas = new Map<string, FichaGab | undefined>()
-  const codErp = new Map<string, string>() // codigo (texto) -> codigo_produto do ERP
-  for (const cod of todosCodigos) {
-    const pe = (await q(erpDb, `select codigo_produto from public.produtos where loja_id = $1 and codigo = $2`, [LOJA_ERP, cod]))[0]
-    if (!pe) { falhas.push(`produto ${cod} não existe no ERP local`); continue }
-    codErp.set(cod, String(pe.codigo_produto))
-    const f = (await q(erpDb, `select id, rendimento from public.fichas_tecnicas where loja_id = $1 and codigo_produto = $2 and ativa order by versao desc limit 1`, [LOJA_ERP, pe.codigo_produto]))[0]
-    if (!f) { fichas.set(cod, undefined); continue }
-    const its = await q(erpDb, `select p.codigo, i.quantidade_liquida l, i.fator_correcao f, i.perda_pct pc from public.ficha_tecnica_itens i join public.produtos p on p.loja_id = i.loja_id and p.codigo_produto = i.codigo_insumo where i.ficha_id = $1 order by i.ordem, i.id`, [f.id])
-    fichas.set(cod, { rendimento: String(f.rendimento), itens: its.map((i) => ({ insumo: i.codigo, liquida: String(i.l), fator: String(i.f), perda: String(i.pc) })) })
+// ---------- processos (só local) ----------
+const ouvinte = (porta: number) => sh('lsof', ['-ti', `tcp:${porta}`, '-sTCP:LISTEN']).split('\n').filter(Boolean)
+async function esperarHttp(url: string, ms: number) { return ate(async () => { try { await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(40000) }); return true } catch { return false } }, ms, 1000) }
+function envLocalComoObjeto(): Record<string, string> {
+  const o: Record<string, string> = {}
+  for (const l of (lerEnvLocal(RAIZ) ?? '').split('\n')) { const m = l.match(/^([A-Z0-9_]+)=(.*)$/); if (m) o[m[1]] = m[2].replace(/^["']|["']$/g, '') }
+  return o
+}
+/** Sobe o Vendas local como o `local.sh dev` (as duas travas forçadas), com variáveis extras só desta rodada. Recusa sem as duas travas no .env.local. */
+async function subirVendas(extra: Record<string, string> = {}) {
+  const env = envLocalComoObjeto()
+  if (env.NTB_FISCAL_BLOQUEADO !== '1' || env.NTB_OMIE_BLOQUEADO !== '1') sair('.env.local sem as duas travas: não subo o Vendas')
+  for (const pid of ouvinte(PORTA_VENDAS_LOCAL)) { try { process.kill(Number(pid), 'SIGTERM') } catch {} }
+  await ate(async () => ouvinte(PORTA_VENDAS_LOCAL).length === 0, 15000)
+  const logf = fs.openSync(path.join(RAIZ, '.local-data', 'dev.log'), 'w')
+  const filho = spawn('npx', ['next', 'dev', '-p', String(PORTA_VENDAS_LOCAL), '-H', '127.0.0.1'], {
+    cwd: RAIZ, detached: true, stdio: ['ignore', logf, logf],
+    env: { ...process.env, ...env, ...extra, NTB_FISCAL_BLOQUEADO: '1', NTB_OMIE_BLOQUEADO: '1', NEXT_TELEMETRY_DISABLED: '1' },
+  })
+  filho.unref()
+  if (!(await esperarHttp(`${ORIGEM}/`, 120000))) sair('o Vendas local não subiu')
+  await fetch(`${ORIGEM}/loja`).catch(() => {}) // aquece (o instrumentation sobe com o primeiro pedido)
+}
+async function subirErp() {
+  if (ouvinte(PORTA_ERP_LOCAL).length) return
+  // O `next dev` do ERP às vezes sai na 1a vez só para mostrar um aviso de atualização do Next; a 2a tentativa sobe. Até 3 tentativas.
+  for (let t = 1; t <= 3; t++) {
+    const logf = fs.openSync(path.join(SAIDA, `erp-dev-${t}.log`), 'w')
+    const filho = spawn('bash', ['scripts/local/local.sh', 'dev'], { cwd: RAIZ_ERP, detached: true, stdio: ['ignore', logf, logf] })
+    filho.unref()
+    if (await esperarHttp(`${ERP}/`, 60000)) return
   }
+  sair('o ERP local não subiu')
+}
 
-  const mesas = await q(vendas, `select t.id, t.number from public.tables t where t.store_id = $1 and t.status = 'available' and not exists (select 1 from public.orders o where o.table_id = t.id and o.status not in ('delivered','canceled')) order by t.number desc limit $2`, [zz.id, cenario.length])
-  if (mesas.length < cenario.length) sair('ZZ sem mesas livres')
-
-  const vendasFeitas: { movDe: number; movAte: number; opDe: number; opAte: number; pedidoId: string; mesa: number; total: number; itens: ItemVendaGab[]; notaId?: string; chave?: string }[] = []
-  for (let v = 0; v < cenario.length; v++) {
-    const mesa = mesas[v]
-    const movDe = Number((await q(erpDb, `select coalesce(max(id),0) m from public.estoque_movimentos where loja_id = $1`, [LOJA_ERP]))[0].m)
-    const opDe = Number((await q(erpDb, `select coalesce(max(id),0) m from public.ordens_producao_proprio where loja_id = $1`, [LOJA_ERP]))[0].m)
-    const itens = cenario[v].map((i) => ({ ...i, prod: prods.find((p) => p.omie_codigo === i.codigo)! }))
-    let total = 0
-    for (const i of itens) {
-      if (!i.prod) { falhas.push(`produto ${i.codigo} não existe na ZZ do Vendas`); continue }
-      total += Math.round(Number(i.prod.price) * 100) * i.qtd
+// ---------- preparo (refeito a cada resetar, sem passo manual) ----------
+async function prepararBancoErp() {
+  // Conserto SÓ do banco local do ERP (a cópia restaurada de um dump antigo veio sem permissão do service_role e sem PK/unique em tabelas
+  // usadas por ON CONFLICT). Idempotente; num restore sadio não muda nada. Não mexe no local.sh nem no repositório do ERP.
+  await erpDb.query(`grant usage on schema public to service_role; grant all on all tables in schema public to service_role; grant all on all sequences in schema public to service_role; grant execute on all functions in schema public to service_role;`)
+  await erpDb.query(`do $$
+    declare r record; ok boolean; cols text[]; n int := 0;
+    begin
+      for r in select distinct m[1] t, m[2] c from pg_proc p join pg_namespace n on n.oid=p.pronamespace, regexp_matches(prosrc, 'insert\\s+into\\s+(?:public\\.)?(\\w+)[^;]*?on\\s+conflict\\s*\\(([^)]*)\\)', 'gi') m where n.nspname='public' loop
+        cols := string_to_array(replace(r.c,' ',''),',');
+        select exists (select 1 from pg_index i where i.indrelid=('public.'||r.t)::regclass and i.indisunique and (select array_agg(a.attname::text order by a.attname) from pg_attribute a where a.attrelid=i.indrelid and a.attnum = any(i.indkey)) = (select array_agg(x order by x) from unnest(cols) x)) into ok;
+        if not ok then
+          begin execute format('create unique index if not exists %I on public.%I (%s)', 'uq_local_'||left(r.t,40)||'_'||left(md5(r.c),8), r.t, r.c); n := n + 1; exception when others then null; end;
+        end if;
+      end loop;
+    end $$;`)
+  nota('preparo: banco local do ERP conferido (permissão do service_role e unique usados por ON CONFLICT)')
+}
+function garantirCertificado() {
+  const dir = path.join(RAIZ, '.local-data', 'sefaz-sim'); const pfx = path.join(dir, 'zz.pfx')
+  if (fs.existsSync(pfx)) return
+  fs.mkdirSync(dir, { recursive: true })
+  const k = path.join(dir, 'k.pem'), c = path.join(dir, 'c.pem')
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', k, '-out', c, '-days', '30', '-subj', '/CN=NTB SEFAZ SIMULADA:11222333000181/O=teste local'], { stdio: 'ignore' })
+  execFileSync('openssl', ['pkcs12', '-export', '-inkey', k, '-in', c, '-out', pfx, '-passout', 'pass:sim-local-1', '-keypbe', 'PBE-SHA1-3DES', '-certpbe', 'PBE-SHA1-3DES', '-macalg', 'sha1'], { stdio: 'ignore' })
+  fs.rmSync(k); fs.rmSync(c); fs.chmodSync(pfx, 0o600)
+}
+const SIM_LINHAS = ['NTB_SEFAZ_SIMULADO=http://127.0.0.1:3109', 'NTB_SEFAZ_SIMULADO_PFX=.local-data/sefaz-sim/zz.pfx']
+async function prepararVendas(lojas: Cfg[]) {
+  await prepararBancoErp()
+  garantirCertificado()
+  const w = vendas
+  for (const l of lojas) {
+    const lj = (await q(vendas, `select id from public.stores where slug = $1`, [l.slug]))[0]
+    let chave = (await q(erpDb, `select integracao_api_key k from public.lojas where id = $1`, [l.erpId]))[0]?.k as string | null
+    if (!chave) { chave = crypto.randomBytes(32).toString('hex'); await erpDb.query(`update public.lojas set integracao_api_key = $2 where id = $1`, [l.erpId, chave]) }
+    await w.query(`insert into public.store_ntb_estoque_secrets (store_id, ntb_estoque_url, ntb_estoque_api_key, ativo) values ($1,$2,$3,true) on conflict (store_id) do update set ntb_estoque_url=$2, ntb_estoque_api_key=$3, ativo=true`, [lj.id, ERP, chave])
+    if (l.nota) {
+      await w.query(`insert into public.store_fiscal_config (store_id, ambiente, modelo_emissao_automatica, nfce_serie) values ($1,'homologacao','nfce',1) on conflict (store_id) do update set ambiente='homologacao', modelo_emissao_automatica='nfce', nfce_serie=1`, [lj.id])
+      await w.query(`insert into public.store_fiscal_config_secrets (store_id, csc_homologacao, cscid_homologacao, csc_producao, cscid_producao) values ($1,'CSC-LOCAL-SIM','1','CSC-LOCAL-SIM','1') on conflict (store_id) do update set csc_homologacao='CSC-LOCAL-SIM', cscid_homologacao='1', csc_producao='CSC-LOCAL-SIM', cscid_producao='1'`, [lj.id])
+      await w.query(`insert into public.store_fiscal_certificates (store_id, file_path, original_filename) values ($1,'sim/zz.pfx','zz.pfx') on conflict (store_id) do update set file_path='sim/zz.pfx'`, [lj.id])
+      await w.query(`insert into public.store_fiscal_certificate_secrets (store_id, password) values ($1,'sim-local-1') on conflict (store_id) do update set password='sim-local-1'`, [lj.id])
     }
-    const payloadItens = itens.map((i) => ({ product_id: i.prod.id, quantity: i.qtd, notes: '', option_ids: [] as string[] }))
-    const c = await rpc('create_order_secure', { p_table_id: mesa.id, p_store_id: zz.id, p_order_type: 'table', p_customer_name: null, p_items: payloadItens, p_added_by_role: 'garcom', p_added_by_name: 'Robô ERP ao vivo' })
-    if (c.status >= 300) { falhas.push(`venda ${v + 1}: create_order_secure HTTP ${c.status}`); continue }
-    // com a taxa de serviço da ZZ (10%) o total pago é o das contas; o RPC devolve o valor: paga o que o banco calculou
-    const ped = (await q(vendas, `select id, total from public.orders where table_id = $1 and status = 'pending' order by created_at desc limit 1`, [mesa.id]))[0]
-    const totalPago = Number(ped.total)
-    const pg_ = await rpc('close_table_orders_secure', { p_table_id: mesa.id, p_payment_method: 'PIX', p_payment_details: { total: totalPago, methods: [{ method: 'PIX', amount: totalPago }], payment_id: crypto.randomUUID(), operador_nome: 'Robô ERP ao vivo', emitir_nota: true } })
-    conferir(`venda ${v + 1} (mesa ${mesa.number}): fechamento`, '204', String(pg_.status))
-    // o navegador do app chamaria as duas rotas ao fechar; o robô as chama como ele chamaria
-    const emi = await post(`${ORIGEM}/api/fiscal/emitir`, { storeId: zz.id, orderId: ped.id })
-    nota(`venda ${v + 1}: /api/fiscal/emitir HTTP ${emi.status} ${JSON.stringify(emi.corpo).slice(0, 220)}`)
-    const op = await post(`${ORIGEM}/api/integracao/ordem-producao`, { orderId: ped.id })
-    nota(`venda ${v + 1}: /api/integracao/ordem-producao HTTP ${op.status} ${JSON.stringify(op.corpo).slice(0, 300)}`)
-    const movAte = Number((await q(erpDb, `select coalesce(max(id),0) m from public.estoque_movimentos where loja_id = $1`, [LOJA_ERP]))[0].m)
-    const opAte = Number((await q(erpDb, `select coalesce(max(id),0) m from public.ordens_producao_proprio where loja_id = $1`, [LOJA_ERP]))[0].m)
-    vendasFeitas.push({
-      movDe, movAte, opDe, opAte, pedidoId: ped.id, mesa: mesa.number, total: totalPago,
-      itens: itens.map((i) => ({ codigo: i.codigo, quantidade: String(i.qtd), local: resolverLocal(lojaGab, { codigo: i.codigo, destination: i.prod.destination }) ?? lojaGab.padrao!, ficha: fichas.get(i.codigo) })),
-    })
   }
+  nota(`preparo: chave de teste gravada nos dois lados e vínculo ao ERP local em ${lojas.map((l) => l.rotulo).join(', ')}`)
+}
+async function garantirApps(extra: Record<string, string> = {}, forcar = false) {
+  const env = lerEnvLocal(RAIZ) ?? ''
+  const faltam = SIM_LINHAS.filter((l) => !env.includes(l))
+  if (faltam.length) fs.appendFileSync(path.join(RAIZ, '.env.local'), `\n# Ticket 21 (robô robo:erp): simulador local de SEFAZ e certificado descartável. Só valem com as duas travas acima.\n${faltam.join('\n')}\n`)
+  if (faltam.length || forcar || !ouvinte(PORTA_VENDAS_LOCAL).length) await subirVendas(extra)
+  await subirErp()
+}
 
-  // ---- 1) NFC-e: Vendas x simulador ----
-  const est1 = await (await fetch(`${SIM}/__estado`)).json() as any
-  conferir('simulador: notas autorizadas novas', String(vendasFeitas.length), String(est1.notas.length - notas0))
-  for (const [i, vf] of vendasFeitas.entries()) {
-    const n = (await q(vendas, `select id, status, chave_acesso, valor_total, motivo_erro, omie_status, omie_erro from public.fiscal_notas where order_id = $1 order by created_at desc limit 1`, [vf.pedidoId]))[0]
-    conferir(`venda ${i + 1}: nota no Vendas`, 'autorizada', String(n?.status))
-    if (n?.status !== 'autorizada') { nota(`   motivo: ${n?.motivo_erro ?? '(sem nota)'}`); continue }
-    vf.notaId = n.id; vf.chave = n.chave_acesso
-    const s = est1.notas.find((x: any) => x.chave === n.chave_acesso)
-    conferir(`venda ${i + 1}: o simulador recebeu a mesma chave`, 'sim', s ? 'sim' : 'não')
-    if (s) conferir(`venda ${i + 1}: vNF no simulador x total pago`, vf.total.toFixed(2), Number(s.vNF).toFixed(2))
-    nota(`venda ${i + 1}: envio da nota ao ERP (omie_status=${n.omie_status}${n.omie_erro ? `, ${String(n.omie_erro).slice(0, 120)}` : ''})`)
+// ---------- cenário ----------
+type Prod = { id: string; name: string; price: string; omie_codigo: string; destination: string | null }
+type Item = { prod: Prod; qtd: number; ficha?: FichaGab }
+async function fichaDoErp(lojaId: number, codigo: string): Promise<FichaGab | undefined> {
+  const f = (await q(erpDb, `select f.id, f.rendimento from public.fichas_tecnicas f join public.produtos p on p.loja_id = f.loja_id and p.codigo_produto = f.codigo_produto where f.loja_id = $1 and p.codigo = $2 and f.ativa order by f.versao desc limit 1`, [lojaId, codigo]))[0]
+  if (!f) return undefined
+  const its = await q(erpDb, `select p.codigo, i.quantidade_liquida l, i.fator_correcao f, i.perda_pct pc from public.ficha_tecnica_itens i join public.produtos p on p.loja_id = i.loja_id and p.codigo_produto = i.codigo_insumo where i.ficha_id = $1 order by i.ordem, i.id`, [f.id])
+  return { rendimento: String(f.rendimento), itens: its.map((i) => ({ insumo: i.codigo, liquida: String(i.l), fator: String(i.f), perda: String(i.pc) })) }
+}
+/** Escolhe produtos vendáveis da loja que existem no ERP: com ficha (se a loja tem fichas) e sem ficha. */
+async function escolherProdutos(l: Cfg, comFicha: number, semFicha: number, pular: Set<string> = new Set()): Promise<Item[]> {
+  const loja = (await q(vendas, `select id from public.stores where slug = $1`, [l.slug]))[0]
+  const cands: Prod[] = await q(vendas, `select p.id, p.name, p.price, p.omie_codigo, p.destination from public.products p where p.store_id = $1 and p.available and not p.sold_out and p.price > 0 and p.fee_type is null and p.promo_price is null and p.omie_codigo is not null
+    and not exists (select 1 from public.product_option_groups g where g.product_id = p.id and g.required) and not exists (select 1 from public.price_schedules s where s.store_id = p.store_id and (s.product_id = p.id or s.category_id = p.category_id))
+    and p.category_id in (select c.id from public.categories c where c.available_from is null and c.available_until is null and c.available_days is null) order by p.price limit 400`, [loja.id])
+  const com: Item[] = [], sem: Item[] = []
+  for (const p of cands) {
+    if (pular.has(p.omie_codigo)) continue
+    const e = (await q(erpDb, `select tipo_item from public.produtos where loja_id = $1 and codigo = $2`, [l.erpId, p.omie_codigo]))[0]
+    if (!e || ['09', '99'].includes(String(e.tipo_item))) continue
+    const ficha = l.modo === 'proprio' ? await fichaDoErp(l.erpId, p.omie_codigo) : undefined
+    if (ficha && ficha.itens.length && com.length < comFicha) com.push({ prod: p, qtd: com.length + 2, ficha })
+    else if (!ficha && sem.length < semFicha) sem.push({ prod: p, qtd: sem.length + 1 })
+    if (com.length >= comFicha && sem.length >= semFicha) break
   }
+  return [...com, ...sem]
+}
+type VendaFeita = { loja: Cfg; mesa: number; pedidoId: string; mesaId: string; total: number; itens: Item[]; antes: { mov: number; op: number }; depois: { mov: number; op: number }; notaId?: string; chave?: string; baixa?: any }
+async function vender(l: Cfg, itens: Item[], opc: { nota?: boolean; baixaTimeoutOk?: boolean; esperarFechamento?: boolean } = {}): Promise<VendaFeita | null> {
+  const loja = (await q(vendas, `select id from public.stores where slug = $1`, [l.slug]))[0]
+  const mesa = (await q(vendas, `select t.id, t.number from public.tables t where t.store_id = $1 and not exists (select 1 from public.orders o where o.table_id = t.id and o.status not in ('delivered','canceled')) order by (select max(o.created_at) from public.orders o where o.table_id = t.id) asc nulls first, t.number desc limit 1`, [loja.id]))[0]
+  if (!mesa) { falhas.push({ tipo: 'tela-vazia', gravidade: 2, loja: l.rotulo, cargo: 'robô', tamanho: '-', tela: 'Vendas › Mesas', passo: 'achar mesa sem conta aberta', esperado: 'uma mesa livre', mostrado: 'nenhuma', print: '' }); nota(`FALHA [${l.rotulo}] sem mesa livre`); return null }
+  const antes = await pontoErp(l.erpId)
+  const c = await rpc('create_order_secure', { p_table_id: mesa.id, p_store_id: loja.id, p_order_type: 'table', p_customer_name: null, p_items: itens.map((i) => ({ product_id: i.prod.id, quantity: i.qtd, notes: '', option_ids: [] })), p_added_by_role: 'garcom', p_added_by_name: 'Robô ERP ao vivo' })
+  if (c.status >= 300) { nota(`[${l.rotulo}] create_order_secure HTTP ${c.status} ${JSON.stringify(c.corpo).slice(0, 160)}`); return null }
+  const ped = (await q(vendas, `select id, total from public.orders where table_id = $1 and status = 'pending' order by created_at desc limit 1`, [mesa.id]))[0]
+  const total = Number(ped.total)
+  const emitir = opc.nota ?? l.nota
+  const pg_ = await rpc('close_table_orders_secure', { p_table_id: mesa.id, p_payment_method: 'PIX', p_payment_details: { total, methods: [{ method: 'PIX', amount: total }], payment_id: crypto.randomUUID(), operador_nome: 'Robô ERP ao vivo', emitir_nota: emitir } })
+  conferir(l.rotulo, 'Vendas', `venda na mesa ${mesa.number}: fechamento da conta`, '204', String(pg_.status))
+  const v: VendaFeita = { loja: l, mesa: mesa.number, pedidoId: ped.id, mesaId: mesa.id, total, itens, antes, depois: antes }
+  if (emitir) {
+    const emi = await post(`${ORIGEM}/api/fiscal/emitir`, { storeId: loja.id, orderId: ped.id })
+    nota(`[${l.rotulo}] /api/fiscal/emitir HTTP ${emi.status} ${JSON.stringify(emi.corpo).slice(0, 140)}`)
+  }
+  const op = await post(`${ORIGEM}/api/integracao/ordem-producao`, { orderId: ped.id }).catch((e) => ({ status: 0, corpo: { erro: String(e).slice(0, 80) } }))
+  nota(`[${l.rotulo}] /api/integracao/ordem-producao HTTP ${op.status} ${JSON.stringify(op.corpo).slice(0, 200)}`)
+  v.baixa = op.corpo
+  v.depois = await pontoErp(l.erpId)
+  return v
+}
+const baixaDoVendas = async (pedidoId: string) => (await q(vendas, `select status, tentativas, ultimo_erro, resultado, payload from public.integracao_baixas where order_id = $1 order by created_at desc limit 1`, [pedidoId]))[0]
 
-  // ---- 2) Baixa e OP no ERP: gabarito x ledger ----
-  const esperadoTodos: { codigo: string; local: number; quantidade: string }[] = []
-  for (const [i, vf] of vendasFeitas.entries()) {
-    const ops = await q(erpDb, `select ref, codigo_produto, quantidade, local_consumo, local_destino from public.ordens_producao_proprio where loja_id = $1 and id > $2 and id <= $3`, [LOJA_ERP, vf.opDe, vf.opAte])
-    const movs = await q(erpDb, `select m.tipo, m.origem, m.ref, p.codigo, m.codigo_local_estoque l, m.quantidade from public.estoque_movimentos m join public.produtos p on p.loja_id = m.loja_id and p.codigo_produto = m.codigo_produto where m.loja_id = $1 and m.id > $2 and m.id <= $3 order by m.id`, [LOJA_ERP, vf.movDe, vf.movAte])
-    const esperado = movimentosEsperados(vf.itens)
-    const esperadoSaldo = saldoLiquido(esperado.map((e) => ({ codigo: e.codigo, local: e.local, quantidade: e.quantidade })))
-    const obtidoSaldo = saldoLiquido(movs.map((m) => ({ codigo: String(m.codigo), local: Number(m.l), quantidade: String(Number(m.quantidade)) })))
-    conferir(`venda ${i + 1}: movimentos no ERP (quantidade)`, String(esperado.length), String(movs.length))
-    conferir(`venda ${i + 1}: OPs no ERP (uma por prato com ficha)`, String(vf.itens.filter((x) => x.ficha).length), String(ops.length))
-    for (const [k, v] of esperadoSaldo) conferir(`venda ${i + 1}: saldo líquido ${k}`, v, obtidoSaldo.get(k) ?? 'ausente')
-    for (const k of obtidoSaldo.keys()) if (!esperadoSaldo.has(k)) conferir(`venda ${i + 1}: movimento inesperado ${k}`, 'nenhum', obtidoSaldo.get(k)!)
-    esperadoTodos.push(...esperado)
+/** O que o Vendas mandou (payload da outbox) vira a entrada do gabarito: local resolvido pela regra em palavras, ficha lida do ERP. */
+async function entradaDoGabarito(v: VendaFeita, lojaGab: LojaGab): Promise<ItemVendaGab[]> {
+  const b = await baixaDoVendas(v.pedidoId)
+  const itens = (b?.payload?.itens ?? []) as { codigo: string; quantidade: number; destination?: 'kitchen' | 'bar' | null; setor?: string | null; localEstoque?: number | null }[]
+  const out: ItemVendaGab[] = []
+  for (const it of itens) {
+    // serviço (tipo_item 09 no cadastro do ERP, ex.: Taxa de Serviço lançada pelo Vendas) não mexe no estoque
+    const tipo = (await q(erpDb, `select tipo_item from public.produtos where loja_id = $1 and codigo = $2`, [v.loja.erpId, it.codigo]))[0]?.tipo_item
+    out.push({ codigo: it.codigo, quantidade: String(it.quantidade), local: resolverLocal(lojaGab, { codigo: it.codigo, localEstoque: it.localEstoque, setor: it.setor, destination: it.destination }) ?? lojaGab.padrao!, ficha: await fichaDoErp(v.loja.erpId, it.codigo), servico: String(tipo) === '09' })
   }
-  nota(`resumo dos movimentos esperados: ${esperadoTodos.length}`)
+  return out
+}
+async function lojaGabDoErp(erpId: number): Promise<LojaGab> {
+  const l = (await q(erpDb, `select local_estoque_cozinha_codigo c, local_estoque_bar_codigo b, local_estoque_por_setor s, local_estoque_por_produto p from public.lojas where id = $1`, [erpId]))[0]
+  const pad = (await q(erpDb, `select codigo_local_estoque c from public.local_estoques where loja_id = $1 and padrao = 'S' limit 1`, [erpId]))[0]
+  return { padrao: pad ? Number(pad.c) : null, cozinha: l.c ? Number(l.c) : null, bar: l.b ? Number(l.b) : null, porSetor: l.s, porProduto: l.p }
+}
+async function movimentosNoIntervalo(erpId: number, de: number, ate_: number) {
+  return q(erpDb, `select m.tipo, m.origem, m.ref, p.codigo, m.codigo_local_estoque l, m.quantidade from public.estoque_movimentos m join public.produtos p on p.loja_id = m.loja_id and p.codigo_produto = m.codigo_produto where m.loja_id = $1 and m.id > $2 and m.id <= $3 order by m.id`, [erpId, de, ate_])
+}
+/** Confere baixa + OP de uma venda do estoque próprio contra o gabarito. `rotulo` identifica o passo. */
+async function conferirBaixaProprio(v: VendaFeita, rotulo: string, opc: { vezes?: number } = {}) {
+  const l = v.loja
+  const gab = await entradaDoGabarito(v, await lojaGabDoErp(l.erpId))
+  const esperado = movimentosEsperados(gab)
+  const ops = await q(erpDb, `select 1 from public.ordens_producao_proprio where loja_id = $1 and id > $2 and id <= $3`, [l.erpId, v.antes.op, v.depois.op])
+  const movs = await movimentosNoIntervalo(l.erpId, v.antes.mov, v.depois.mov)
+  const vezes = opc.vezes ?? 1
+  const esp = saldoLiquido(esperado.map((e) => ({ codigo: e.codigo, local: e.local, quantidade: e.quantidade })))
+  const obt = saldoLiquido(movs.map((m) => ({ codigo: String(m.codigo), local: Number(m.l), quantidade: String(Number(m.quantidade)) })))
+  conferir(l.rotulo, 'ERP › Movimentações', `${rotulo}: movimentos gravados`, String(esperado.length * vezes), String(movs.length))
+  conferir(l.rotulo, 'ERP › Ordens de produção', `${rotulo}: OPs (uma por prato com ficha)`, String(gab.filter((x) => x.ficha).length * vezes), String(ops.length))
+  for (const [k, val] of esp) conferir(l.rotulo, 'ERP › Movimentações', `${rotulo}: saldo líquido ${k}`, vezes === 1 ? val : saldoLiquido([{ codigo: k.split(':')[0], local: Number(k.split(':')[1]), quantidade: val }]).get(k)!, obt.get(k) ?? 'ausente')
+  for (const k of obt.keys()) if (!esp.has(k)) conferir(l.rotulo, 'ERP › Movimentações', `${rotulo}: movimento inesperado ${k}`, 'nenhum', obt.get(k)!)
+}
 
-  // ---- 3) Cancelamento da 1a nota: Vendas x simulador x estorno no ERP ----
-  const v1 = vendasFeitas[0]
-  if (v1?.notaId) {
-    const canc = await post(`${ORIGEM}/api/fiscal/cancelar`, { storeId: zz.id, notaId: v1.notaId, justificativa: 'Cancelamento de teste do robo local, nota de simulador' })
-    nota(`cancelamento: HTTP ${canc.status} ${JSON.stringify(canc.corpo).slice(0, 260)}`)
-    const n = (await q(vendas, `select status from public.fiscal_notas where id = $1`, [v1.notaId]))[0]
-    conferir('cancelamento: status da nota no Vendas', 'cancelada', String(n?.status))
-    const est2 = await (await fetch(`${SIM}/__estado`)).json() as any
-    conferir('cancelamento: o simulador registrou o evento 110111 (cStat 135)', 'sim', est2.eventos.some((e: any) => e.chave === v1.chave && e.tpEvento === '110111' && e.cStat === '135') ? 'sim' : 'não')
-    conferir('cancelamento: a nota consta cancelada no simulador (consulta)', 'sim', est2.notas.find((x: any) => x.chave === v1.chave)?.cancelada ? 'sim' : 'não')
+// ---------- fase lojas ----------
+async function faseLojas(sim: Awaited<ReturnType<typeof iniciarSefazSimulada>>, alvo: Cfg[]) {
+  for (const l of alvo) {
+    nota(`--- ${l.rotulo} (${l.modo}) ---`)
+    const itens = await escolherProdutos(l, l.modo === 'proprio' ? 2 : 0, l.modo === 'proprio' ? 1 : 2)
+    if (!itens.length) { falhas.push({ tipo: 'tela-vazia', gravidade: 2, loja: l.rotulo, cargo: 'robô', tamanho: '-', tela: 'Vendas', passo: 'escolher produtos do cenário', esperado: 'produtos vendáveis ligados ao ERP', mostrado: 'nenhum', print: '' }); continue }
+    const notas0 = sim.estado.notas.size
+    const v = await vender(l, itens)
+    if (!v) continue
+    // espera a outbox terminar
+    await ate(async () => { const b = await baixaDoVendas(v.pedidoId); return b && b.status !== 'pending' }, 20000)
+    const b = await baixaDoVendas(v.pedidoId)
+    if (l.modo === 'proprio') {
+      conferir(l.rotulo, 'Vendas › Integrações › Baixas', 'outbox da baixa', 'ok', String(b?.status), b?.ultimo_erro ?? undefined)
+      v.depois = await pontoErp(l.erpId)
+      await conferirBaixaProprio(v, `venda ${v.mesa}`)
+      // faturamento: vendas_proprio com o valor pago (o gabarito do ticket 16 conta a conta pelo total do pedido)
+      const f = await ate(async () => (await q(erpDb, `select valor, taxa, desconto, cancelado from public.vendas_proprio where loja_id = $1 and pedido_ref = $2`, [l.erpId, v.pedidoId]))[0] ?? null, 30000)
+      conferir(l.rotulo, 'ERP › Faturamento', 'venda no faturamento (vendas_proprio)', 'sim', f ? 'sim' : 'não')
+      if (f) conferir(l.rotulo, 'ERP › Faturamento', 'valor da venda no ERP x total pago no Vendas', v.total.toFixed(2), (Number(f.valor)).toFixed(2), `valor=${f.valor} taxa=${f.taxa} desconto=${f.desconto}`)
+    } else {
+      // Sertão: loja de Omie, Omie bloqueado. Regra em palavras: item de serviço (tipo 09) não faz nada; todo outro item grava 1 saída no espelho do ERP
+      // (tabela movimentos) que fica com status Erro (não foi ao Omie) para o reenvio; item COM estrutura ainda vai para a fila de OP (Pendente); nada entra no ledger próprio.
+      const gab = await entradaDoGabarito(v, await lojaGabDoErp(l.erpId))
+      const movsLedger = await movimentosNoIntervalo(l.erpId, v.antes.mov, v.depois.mov)
+      conferir(l.rotulo, 'ERP › Movimentações', 'Omie bloqueado: nada no ledger próprio do ERP', '0', String(movsLedger.length))
+      const espSaidas = new Map<string, number>(), espFila: string[] = []
+      for (const g of gab) {
+        if (g.servico) continue
+        espSaidas.set(`${g.codigo}:${g.local}`, -Number(g.quantidade))
+        const pe = (await q(erpDb, `select codigo_produto from public.produtos where loja_id = $1 and codigo = $2`, [l.erpId, g.codigo]))[0]
+        const sem = pe ? (await q(erpDb, `select 1 from public.produto_sem_estrutura where loja_id = $1 and codigo_produto = $2`, [l.erpId, pe.codigo_produto]))[0] : null
+        if (!sem) espFila.push(g.codigo)
+      }
+      const saidas = await q(erpDb, `select p.codigo, m.codigo_local_estoque l, m.quan, m.status from public.movimentos m join public.produtos p on p.loja_id = m.loja_id and p.codigo_produto = m.id_prod where m.loja_id = $1 and m.obs like $2`, [l.erpId, `%${v.pedidoId}%`])
+      const obtSaidas = new Map<string, number>(saidas.map((x) => [`${x.codigo}:${x.l}`, Number(x.quan)]))
+      conferir(l.rotulo, 'ERP › Movimentações (espelho do Omie)', 'saídas da venda (item x local x quantidade)', [...espSaidas].sort().map(([k, x]) => `${k}=${x}`).join(', '), [...obtSaidas].sort().map(([k, x]) => `${k}=${x}`).join(', '))
+      conferir(l.rotulo, 'ERP › Movimentações (espelho do Omie)', 'nenhuma saída marcada Concluido com o Omie bloqueado', '0', String(saidas.filter((x) => x.status === 'Concluido').length))
+      const fila = await q(erpDb, `select tipo, status from public.vendas_integracao_fila where loja_id = $1 and ref = $2`, [l.erpId, v.pedidoId])
+      conferir(l.rotulo, 'ERP › Fila do Omie', 'OPs na fila (itens com estrutura), todas Pendente', `${espFila.length} Pendente`, `${fila.length} ${[...new Set(fila.map((x) => x.status))].join('/') || 'Pendente'}`)
+      conferir(l.rotulo, 'Vendas › Integrações › Baixas', 'outbox da baixa (fila do ERP conta como ok, o Estoque reenvia sozinho)', 'ok', String(b?.status))
+    }
+    if (l.nota) {
+      const est = sim.estado
+      conferir(l.rotulo, 'Simulador de SEFAZ', 'NFC-e autorizada no simulador', '1', String(est.notas.size - notas0))
+      const n = (await q(vendas, `select id, status, chave_acesso from public.fiscal_notas where order_id = $1 order by created_at desc limit 1`, [v.pedidoId]))[0]
+      conferir(l.rotulo, 'Vendas › Notas fiscais', 'nota no Vendas', 'autorizada', String(n?.status))
+      const s = n ? est.notas.get(n.chave_acesso) : undefined
+      conferir(l.rotulo, 'Simulador de SEFAZ', 'o simulador recebeu a mesma chave', 'sim', s ? 'sim' : 'não')
+      if (s) conferir(l.rotulo, 'Simulador de SEFAZ', 'vNF no simulador x total pago', v.total.toFixed(2), Number(s.vNF).toFixed(2))
+      const fr = (await q(erpDb, `select nota_status, nota_chave from public.vendas_proprio where loja_id = $1 and pedido_ref = $2`, [l.erpId, v.pedidoId]))[0]
+      if (fr) conferir(l.rotulo, 'ERP › Faturamento', 'nota ligada à venda no ERP (chave)', String(n?.chave_acesso), String(fr.nota_chave ?? 'ausente'), `nota_status=${fr.nota_status}`)
+    }
   }
+}
+
+// ---------- fase queda ----------
+async function faseQueda(zz: Cfg) {
+  nota('--- queda do ERP (ZZ) ---')
+  const lojaId = (await q(vendas, `select id from public.stores where slug = $1`, [zz.slug]))[0].id
+  const itens = await escolherProdutos(zz, 1, 1)
+  const gabLoja = await lojaGabDoErp(zz.erpId)
+  // (a) ERP derrubado: conexão recusada = nada chegou = `erro` (retentável), nunca `incerto`
+  for (const pid of ouvinte(PORTA_ERP_LOCAL)) { try { process.kill(Number(pid), 'SIGKILL') } catch {} }
+  await ate(async () => ouvinte(PORTA_ERP_LOCAL).length === 0, 10000)
+  const va = await vender(zz, itens, { nota: false })
+  if (va) {
+    const b = await baixaDoVendas(va.pedidoId)
+    conferir(zz.rotulo, 'Vendas › Integrações › Baixas', 'ERP derrubado: outbox da venda', 'erro', String(b?.status), b?.ultimo_erro ?? undefined)
+    const retentavel = ((b?.resultado ?? []) as any[]).every((r) => r?.retentavel === true)
+    conferir(zz.rotulo, 'Vendas › Integrações › Baixas', 'ERP derrubado: todos os itens retentáveis (nada chegou ao ERP)', 'sim', retentavel ? 'sim' : 'não')
+    await subirErp()
+    nota('ERP religado; esperando o job de reenvio (intervalo curto)')
+    const ok = await ate(async () => { const x = await baixaDoVendas(va.pedidoId); return x?.status === 'ok' ? x : null }, 90000, 2000)
+    conferir(zz.rotulo, 'Vendas › Integrações › Baixas', 'job reenviou o que era seguro: outbox da venda', 'ok', ok ? 'ok' : String((await baixaDoVendas(va.pedidoId))?.status))
+    await dormir(25000) // mais de dois ciclos do job: nada pode ser reenviado de novo
+    va.antes = { mov: va.antes.mov, op: va.antes.op }; va.depois = await pontoErp(zz.erpId)
+    await conferirBaixaProprio(va, 'queda (erro, reenviada pelo job)')
+    void gabLoja
+  }
+  // (b) ERP congelado no meio (SIGSTOP): sem resposta = `incerto` (pode ter gravado). O job NÃO reenvia; ao descongelar a baixa existe UMA vez só.
+  const pids = ouvinte(PORTA_ERP_LOCAL)
+  for (const pid of pids) { try { process.kill(Number(pid), 'SIGSTOP') } catch {} }
+  const vb = await vender(zz, await escolherProdutos(zz, 1, 1, new Set(itens.map((i) => i.prod.omie_codigo))), { nota: false })
+  for (const pid of pids) { try { process.kill(Number(pid), 'SIGCONT') } catch {} }
+  if (vb) {
+    const b = await baixaDoVendas(vb.pedidoId)
+    conferir(zz.rotulo, 'Vendas › Integrações › Baixas', 'ERP congelado no meio: outbox da venda', 'incerto', String(b?.status), b?.ultimo_erro ?? undefined)
+    await dormir(30000)
+    const b2 = await baixaDoVendas(vb.pedidoId)
+    conferir(zz.rotulo, 'Vendas › Integrações › Baixas', 'o job não reenviou o incerto (tentativas iguais)', String(b?.tentativas), String(b2?.tentativas))
+    vb.depois = await pontoErp(zz.erpId)
+    // Incerto = pode ter gravado ou não. Aceitável: nada gravado (a conexão abortada do Vendas derruba o pedido no ERP; o gerente confere e reenvia à mão)
+    // ou gravado UMA vez só, certo. Nunca parcial nem em dobro.
+    const gravados = (await movimentosNoIntervalo(zz.erpId, vb.antes.mov, vb.depois.mov)).length
+    if (gravados === 0) nota('[ZZ] incerto: o ERP não gravou nada (pedido abortado com a conexão); fica para o gerente conferir/reenviar')
+    else await conferirBaixaProprio(vb, 'queda (incerto: a baixa chegou depois, uma vez só)')
+  }
+  void lojaId
+}
+
+// ---------- fase estorno ----------
+const saldoDe = async (erpId: number, codigos: string[]) => {
+  const r = await q(erpDb, `select p.codigo, m.codigo_local_estoque l, sum(m.quantidade) s from public.estoque_movimentos m join public.produtos p on p.loja_id = m.loja_id and p.codigo_produto = m.codigo_produto where m.loja_id = $1 and p.codigo = any($2) group by 1,2 order by 1,2`, [erpId, codigos])
+  return new Map<string, number>(r.map((x) => [`${x.codigo}:${x.l}`, Number(x.s)] as [string, number]))
+}
+const mapaTexto = (m: Map<string, number>) => [...m].map(([k, v]) => `${k}=${v}`).join(', ')
+async function faseEstorno(zz: Cfg) {
+  nota('--- cancelamento e estorno (ZZ) ---')
+  const lojaId = (await q(vendas, `select id from public.stores where slug = $1`, [zz.slug]))[0].id
+  const itens = await escolherProdutos(zz, 1, 1)
+  const cods = [...new Set(itens.flatMap((i) => [i.prod.omie_codigo, ...(i.ficha?.itens.map((x) => x.insumo) ?? [])]))]
+  // (a) homologação: o código só cancela a nota (app/api/fiscal/cancelar: "homologação só cancela a nota"). Registrado como regra, com o saldo.
+  const s0h = await saldoDe(zz.erpId, cods)
+  const vh = await vender(zz, itens, { nota: true })
+  if (vh) {
+    await ate(async () => (await baixaDoVendas(vh.pedidoId))?.status === 'ok', 20000)
+    const s1h = await saldoDe(zz.erpId, cods)
+    const n = (await q(vendas, `select id from public.fiscal_notas where order_id = $1 and status = 'autorizada' limit 1`, [vh.pedidoId]))[0]
+    if (n) {
+      const c = await post(`${ORIGEM}/api/fiscal/cancelar`, { storeId: lojaId, notaId: n.id, justificativa: 'Cancelamento de teste do robo local, nota de simulador' })
+      const s2h = await saldoDe(zz.erpId, cods)
+      const voltou = mapaTexto(s0h) === mapaTexto(s2h)
+      regras.push(`[ZZ] homologação: nota cancelada (cStat ${c.corpo?.cStat}), estorno=${JSON.stringify(c.corpo?.estorno)}; saldo antes ${mapaTexto(s0h)} | depois da venda ${mapaTexto(s1h)} | depois do cancelamento ${mapaTexto(s2h)}; saldo voltou: ${voltou ? 'sim' : 'NÃO'}. Regra do código (app/api/fiscal/cancelar/route.ts): só nota de PRODUÇÃO estorna a venda; em homologação só a nota é cancelada e a baixa fica no ERP.`)
+      nota(`[ZZ] homologação: cancelou a nota; estorno=${JSON.stringify(c.corpo?.estorno)}; saldo voltou=${voltou}`)
+    }
+  }
+  // (b) "produção" (só no simulador local): o estorno vai ao ERP e o saldo volta
+  await vendas.query(`update public.store_fiscal_config set ambiente='producao', nfce_serie_producao=1 where store_id = $1`, [lojaId])
+  try {
+    const itensB = await escolherProdutos(zz, 1, 1, new Set(itens.map((i) => i.prod.omie_codigo)))
+    const cods2 = [...new Set(itensB.flatMap((i) => [i.prod.omie_codigo, ...(i.ficha?.itens.map((x) => x.insumo) ?? [])]))]
+    const sB0 = await saldoDe(zz.erpId, cods2)
+    const v = await vender(zz, itensB, { nota: true })
+    if (!v) return
+    await ate(async () => (await baixaDoVendas(v.pedidoId))?.status === 'ok', 20000)
+    const n = await ate(async () => (await q(vendas, `select id, ambiente from public.fiscal_notas where order_id = $1 and status = 'autorizada' limit 1`, [v.pedidoId]))[0] ?? null, 20000)
+    conferir(zz.rotulo, 'Vendas › Notas fiscais', 'nota autorizada em ambiente "produção" (simulador local)', 'producao', String(n?.ambiente))
+    const sB1 = await saldoDe(zz.erpId, cods2)
+    await ate(async () => (await q(erpDb, `select 1 from public.vendas_proprio where loja_id = $1 and pedido_ref = $2`, [zz.erpId, v.pedidoId]))[0] ?? null, 30000)
+    if (!n) return
+    const c = await post(`${ORIGEM}/api/fiscal/cancelar`, { storeId: lojaId, notaId: n.id, justificativa: 'Cancelamento de teste do robo local, nota de simulador' })
+    nota(`[ZZ] cancelar (produção): HTTP ${c.status} ${JSON.stringify(c.corpo).slice(0, 300)}`)
+    conferir(zz.rotulo, 'Vendas › Notas fiscais', 'cancelamento da nota estornou a venda', 'sim', c.corpo?.estorno?.estornada ? 'sim' : 'não', JSON.stringify(c.corpo?.estorno ?? null))
+    await dormir(3000)
+    const sB2 = await saldoDe(zz.erpId, cods2)
+    const iguais = mapaTexto(sB0) === mapaTexto(sB2)
+    const dif = [...new Set([...sB0.keys(), ...sB2.keys()])].filter((k) => (sB0.get(k) ?? 0) !== (sB2.get(k) ?? 0)).map((k) => `${k}: antes ${sB0.get(k) ?? 0}, depois da venda ${sB1.get(k) ?? 0}, depois do cancelamento ${sB2.get(k) ?? 0}`)
+    conferir(zz.rotulo, 'ERP › Movimentações', 'saldo volta ao de antes da venda depois do estorno', 'igual', iguais ? 'igual' : 'diferente', dif.join('; '))
+    const f = (await q(erpDb, `select cancelado from public.vendas_proprio where loja_id = $1 and pedido_ref = $2`, [zz.erpId, v.pedidoId]))[0]
+    conferir(zz.rotulo, 'ERP › Faturamento', 'venda cancelada sai do faturamento do ERP (cancelado=true)', 'true', String(f?.cancelado))
+    const ped = (await q(vendas, `select status from public.orders where id = $1`, [v.pedidoId]))[0]
+    conferir(zz.rotulo, 'Vendas › Histórico', 'pedido cancelado no Vendas', 'canceled', String(ped?.status))
+  } finally {
+    await vendas.query(`update public.store_fiscal_config set ambiente='homologacao' where store_id = $1`, [lojaId])
+  }
+  // (c) item cancelado: depois de pago, o item pode ser cancelado? e o ERP fica sabendo?
+  const itensI = await escolherProdutos(zz, 1, 1, new Set(itens.map((i) => i.prod.omie_codigo)))
+  const codsI = [...new Set(itensI.flatMap((i) => [i.prod.omie_codigo, ...(i.ficha?.itens.map((x) => x.insumo) ?? [])]))]
+  const antesVenda = await saldoDe(zz.erpId, codsI)
+  const vi = await vender(zz, itensI, { nota: false })
+  if (vi) {
+    await ate(async () => (await baixaDoVendas(vi.pedidoId))?.status === 'ok', 20000)
+    const dono = (await q(vendas, `select id from public.store_users where store_id = $1 and role = 'owner' limit 1`, [lojaId]))[0] ?? (await q(vendas, `select id from public.store_users where store_id = $1 limit 1`, [lojaId]))[0]
+    const item = (await q(vendas, `select id from public.order_items where order_id = $1 limit 1`, [vi.pedidoId]))[0]
+    const antesI = await saldoDe(zz.erpId, codsI)
+    const r = await rpc('cancel_order_item_v2', { p_item_id: item.id, p_operator_user_id: dono?.id ?? null, p_operator_name: 'Robô ERP ao vivo', p_reason: 'teste do robô', p_action: 'cancelar_item' })
+    const st = (await q(vendas, `select status from public.order_items where id = $1`, [item.id]))[0]
+    await dormir(4000)
+    const depoisI = await saldoDe(zz.erpId, codsI)
+    nota(`[ZZ] item cancelado depois de pago: RPC ${JSON.stringify(r.corpo)}; item=${st?.status}; saldo ERP antes ${mapaTexto(antesI)} | depois ${mapaTexto(depoisI)}`)
+    if (st?.status === 'canceled') conferir(zz.rotulo, 'ERP › Movimentações', 'item cancelado depois da baixa: o saldo do ERP volta ao de antes da venda', 'igual', mapaTexto(antesVenda) === mapaTexto(depoisI) ? 'igual' : 'diferente', `o Vendas cancelou o item (cancel_order_item_v2 success) mas nenhuma chamada ao ERP existe para item cancelado (só /venda/estornar, da nota de produção cancelada): saldo antes da venda ${mapaTexto(antesVenda)}; depois da venda ${mapaTexto(antesI)}; depois de cancelar o item ${mapaTexto(depoisI)}`)
+    else regras.push(`[ZZ] item cancelado depois de pago: o Vendas recusou (${JSON.stringify(r.corpo)}); nada a estornar no ERP.`)
+  }
+}
+
+// ---------- execução ----------
+let sim: Awaited<ReturnType<typeof iniciarSefazSimulada>> | null = null
+try {
+  const alvo = LOJAS.filter((l) => LOJAS_ALVO.has(l.chave))
+  sim = await iniciarSefazSimulada()
+  await prepararVendas(alvo)
+  const precisaQueda = FASES.has('queda')
+  await garantirApps(precisaQueda ? { DISABLE_BAIXA_RETRY: '0', DISABLE_FISCAL_RETRANSMISSAO: '0', BAIXA_RETRY_SO_LOJA: (await q(vendas, `select id from public.stores where slug = $1`, [LOJAS[0].slug]))[0].id, BAIXA_RETRY_INTERVALO_MS: '10000', BAIXA_ESTOQUE_TIMEOUT_MS: '8000' } : {}, true)
+  if (FASES.has('lojas')) await faseLojas(sim, alvo)
+  if (FASES.has('estorno') && LOJAS_ALVO.has('zz')) await faseEstorno(LOJAS[0])
+  if (precisaQueda && LOJAS_ALVO.has('zz')) await faseQueda(LOJAS[0])
 } catch (e) {
-  falhas.push(`erro do robô: ${(e as Error).message.split('\n')[0]}`)
+  falhas.push({ tipo: 'erro-http-requisicao', gravidade: 2, loja: '-', cargo: 'robô', tamanho: '-', tela: '-', passo: 'execução do robô', esperado: 'rodar até o fim', mostrado: (e as Error).message.split('\n')[0], print: '' })
 } finally {
-  const md = `# Ticket 21: Vendas x simulador de SEFAZ x ERP local (${ID_RODADA})\n\n${falhas.length ? `## Falhas (${falhas.length})\n${falhas.map((f) => `- ${f}`).join('\n')}\n\n` : '## Sem falhas\n\n'}## Passos\n${log.map((l) => `- ${l}`).join('\n')}\n`
+  const o = ordenarFalhas(falhas)
+  const md = `# Ticket 21: Vendas x simulador de SEFAZ x ERP local (${ID_RODADA})\n\n${o.length ? `## Falhas (${o.length})\n${o.map((f) => `- [gravidade ${f.gravidade}, ${f.tipo}] ${f.loja} › ${f.tela} › ${f.passo}: esperado ${f.esperado}; mostrado ${f.mostrado}`).join('\n')}\n\n` : '## Sem falhas\n\n'}${regras.length ? `## Regras do código observadas (não são falha)\n${regras.map((r) => `- ${r}`).join('\n')}\n\n` : ''}## Passos\n${log.map((l) => `- ${l}`).join('\n')}\n`
   fs.writeFileSync(path.join(SAIDA, 'erp-ao-vivo.md'), md)
+  await sim?.parar().catch(() => {})
   await vendas.end().catch(() => {}); await erpDb.end().catch(() => {})
-  console.log(`\n${falhas.length ? `${falhas.length} falha(s)` : 'sem falhas'}; relatório em ${path.relative(RAIZ, path.join(SAIDA, 'erp-ao-vivo.md'))}`)
-  process.exit(falhas.length ? 1 : 0)
+  console.log(`\n${o.length ? `${o.length} falha(s)` : 'sem falhas'}; relatório em ${path.relative(RAIZ, path.join(SAIDA, 'erp-ao-vivo.md'))}`)
+  process.exit(o.length ? 1 : 0)
 }

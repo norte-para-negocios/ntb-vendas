@@ -3163,3 +3163,27 @@ Em cada loja (Sertão, ODARA, ZZ): `dono`, `gerente`, `caixa`, `garcom` (`<cargo
 - O Cloudinary (upload de foto) e a Google Fonts são chamados do navegador: upload de foto de produto na cópia escreveria no Cloudinary real; não faça.
 - Next infere a raiz do workspace pelo `package-lock.json` do `norte-vendas` quando o worktree fica dentro dele (aviso inofensivo no `dev`).
 - O Realtime local usa o schema `_realtime`; a versão fixada é `supabase/realtime:v2.34.47` (a da produção não foi consultada, para não tocar no servidor).
+
+### Simulador de SEFAZ e Vendas ligado ao ERP local (ticket 21, 21/11/2026)
+
+- **Simulador de SEFAZ** (`e2e/robo/sefaz-simulada.ts`, ligado por `npm run robo:sefaz` ou pelo próprio robô): HTTP puro em `127.0.0.1:3109`, sem mTLS e sem internet. Autoriza a NFC-e
+  (cStat 100, confere chave com DV, UF 29, modelo 65, CNPJ, assinatura, QR Code, total e pagamento), consulta a chave e registra o cancelamento (110111, cStat 135; o 2º dá 573).
+  O Vendas só o usa com `NTB_SEFAZ_SIMULADO=http://127.0.0.1:3109` no `.env.local` **e** as duas travas do ticket 14 em 1 (`sefazSimulada()` em `lib/bloqueioAmbiente.ts`);
+  sem a variável a NFC-e segue bloqueada e em produção nada disso existe. O certificado é descartável (`.local-data/sefaz-sim/zz.pfx`, autoassinado, só aceito dali).
+  O kit de contingência e a inutilização continuam bloqueados mesmo com o simulador (`mensagemBloqueioFiscalEstrito`).
+- **`npm run robo:erp`** (`e2e/robo/erp-ao-vivo.mts`) faz tudo sozinho a cada `resetar`, sem passo manual: confere/conserta o banco local do ERP (abaixo), grava a chave de teste dos dois lados
+  (ERP `lojas.integracao_api_key` e `store_ntb_estoque_secrets` no Vendas, URL `http://127.0.0.1:3107`), gera o certificado, acrescenta as 2 variáveis do simulador ao `.env.local`
+  e sobe o Vendas como o `local.sh dev` (recusa sem as duas travas). Fases: `lojas` (ZZ e ODARA: ledger próprio; Sertão: fila do Omie com o Omie bloqueado; faturamento e NFC-e),
+  `estorno` (cancelamento da nota e do item) e `queda` (ERP derrubado e congelado). `ROBO_FASE=` e `ROBO_LOJA=` filtram. Relatório em `.local-data/robo/<rodada>/erp-ao-vivo.md`.
+- **Fase `queda`**: o robô sobe o Vendas com `DISABLE_BAIXA_RETRY=0`, `DISABLE_FISCAL_RETRANSMISSAO=0`, `BAIXA_RETRY_SO_LOJA=<ZZ>`, `BAIXA_RETRY_INTERVALO_MS=10000` e `BAIXA_ESTOQUE_TIMEOUT_MS=8000`
+  (só nesta rodada e só no processo filho; o `.env.local` não muda; o job fiscal liga junto porque o de baixa exige os dois). ERP derrubado = conexão recusada = outbox `erro` retentável,
+  reenviada pelo job quando o ERP volta, sem baixa em dobro. ERP congelado no meio (SIGSTOP) = `incerto`, que o job NÃO reenvia; o pedido abortado não grava nada no ERP (o gerente confere e reenvia).
+- **Banco local do ERP (a cópia, nunca a produção)**: o robô aplica, só no banco local e idempotente, `grant ... to service_role` no schema `public` e um índice único para cada
+  `ON CONFLICT (...)` usado pelas funções do ERP. Numa cópia restaurada de um dump antigo faltavam esses grants e 61 tabelas estavam sem PK/unique (a baixa do Vendas falhava com
+  "permission denied for schema public" e "no unique or exclusion constraint matching the ON CONFLICT"); com o dump atual o restore vem sadio e o ajuste não muda nada. A causa provável é
+  o restore de um dump antigo (e `--no-owner --no-acl` no restore do banco `frio`); fica como achado para o ticket 25. O `local.sh` e o repositório do ERP não foram tocados.
+- **Regras do código vistas ao vivo**: (1) só nota de PRODUÇÃO cancelada estorna a venda no ERP (`app/api/fiscal/cancelar`); em homologação só a nota é cancelada e a baixa fica; o robô prova o estorno
+  pondo a ZZ em "produção" só contra o simulador local. (2) Loja de Omie (Sertão) com Omie bloqueado: nada no ledger próprio; cada item que não é serviço (tipo 09) grava 1 saída em `movimentos`
+  com status Erro e item com estrutura vai para `vendas_integracao_fila` (Pendente); o Vendas marca a baixa `ok` ("o Estoque reenvia sozinho"). (3) Taxa de Serviço lançada pelo Vendas é item de serviço no ERP (sem estoque).
+- **Limites**: o PDF do cupom falha na cópia (sem Storage); o job de conferir incertos (`DISABLE_BAIXA_CONFERE_INCERTO`) continua desligado; o `next dev` do ERP às vezes sai na 1ª vez só para mostrar um aviso de
+  atualização do Next (o robô tenta de novo, até 3 vezes).
