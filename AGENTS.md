@@ -3074,6 +3074,31 @@ scripts/local/local.sh resetar && scripts/local/local.sh foto   # a cópia volta
   nos testes do gabarito. Cupom não tem tela (CUPOM_LIGADO=false) e o salão não tem desconto. As mesas 3 e 4 da semente da ZZ têm pedido `delivered` e aparecem como "Sem pedidos".
   A semente da ZZ guarda `service_fee_rate = 10` (o app trata valor acima de 1 como inválido e cai nos 10% de sempre; o gabarito faz o mesmo).
 
+### Robô dos relatórios e do faturamento (ticket 20, `e2e/robo/fat-*.ts` + `faturamento.mts`, `npm run robo:faturamento`)
+
+Entra como dono em cada loja (Sertão, ODARA, ZZ), lê Resumo, Histórico, Relatórios, Exceções e Notas fiscais, baixa o Excel (lido com `exceljs`) e o PDF (texto extraído com
+`pdftotext -layout`) e compara tudo com o **gabarito**. Só LÊ as telas; as únicas escritas são o cenário da fase `cenario` (cópia local, trava do ticket 14): pedido `pending` antigo
+pago hoje, pedido normal pago hoje e, na ZZ, uma emissão de nota pedida à rota real com a trava ligada (a nota nasce "não emitida"). Rode com o fuso do Brasil.
+
+```bash
+scripts/local/local.sh foto > .local-data/foto-antes.txt
+TZ=America/Sao_Paulo npm run robo:faturamento              # ROBO_LOJA=zz|odara|sertao, ROBO_FASE=cenario,hist,rel,dias,resumo,exc,arq,notas, ROBO_MARCA=<ISO>
+scripts/local/local.sh resetar && scripts/local/local.sh foto   # a cópia volta ao dump + semente; comparar com a foto de antes
+```
+
+- **Gabarito** (`fat-gabarito.ts`, testes `fat-gabarito.test.ts` com casos pequenos feitos à mão; `fat-dados.ts` lê SÓ as tabelas, sem RPC nem lib do Vendas): em centavos, conta = chave do
+  pagamento, valor = soma das formas sem cortesia, taxa de serviço separada (o que passou dos itens, até a % da loja + 1 centavo, mais itens-taxa), item cancelado fora, dia e mês em
+  America/Sao_Paulo. O dia da venda é o dia do PAGAMENTO (`pago_em`; senão o pedido mais antigo da conta; o que o robô da conta pagou depois da `ROBO_MARCA` vale a hora da última atualização).
+  Entrega por dia/mês, por forma, por produto, por garçom e por operador, e o que o app mostra no mesmo recorte.
+- **Telas** (`fat-telas.ts`, testes `fat-telas.test.ts` com amostras reais): funções puras que leem o texto de cada tela/PDF. O robô confere cada dia, cada mês, cada venda do Histórico,
+  cada produto, cada pessoa do filtro "Quem lançou", as Exceções por operador e tipo, as contagens das Notas fiscais e o Excel (abas Painel, Formas de pagamento, Vendas, Itens).
+- **Saída** em `.local-data/robo/<rodada>/`: `falhas-faturamento.md` (loja, tela, esperado, mostrado + decomposição: qual dia, conta ou produto puxa a diferença; ticket 25), `passos-faturamento.md/json`
+  (todas as conferências, as que bateram também), `gabarito-<loja>.json`, `arquivos/` (Excel e PDF baixados) e `prints/`. Divergência NÃO é corrigida aqui. Diferença com explicação de regra
+  (ex.: ticket com meio centavo, hora da venda com vários pedidos) é anotada como "REGRA" e não entra como falha.
+- **Regras que o gabarito precisou conhecer** (não são erro do robô): a tela de um dia busca por `created_at` do dia e uma conta com pedidos em dias diferentes aparece inteira nos dois dias;
+  o filtro Mês do Histórico compara o texto de `created_at` em UTC; "Pedidos de mesa" do Resumo conta também as contas zeradas; o bloco "Mesas × balcão" só aparece com mesa E balcão no período;
+  o app agrupa produto com as mesmas opções em qualquer ordem; o ticket em reais arredonda meio centavo para baixo (ponto flutuante).
+
 ### Logins de teste (`.local-data/logins.txt`, senhas aleatórias, nunca no git nem no terminal)
 
 Em cada loja (Sertão, ODARA, ZZ): `dono`, `gerente`, `caixa`, `garcom` (`<cargo>.<loja>@ntb-teste.local`), mais `master.teste` (Master Admin, entra em `/painel`) e
