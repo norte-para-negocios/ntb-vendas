@@ -47,6 +47,12 @@ export function pfxDoSimulador(env: Env = process.env, raiz: string = process.cw
   if (!sefazSimulada(env) || !env.NTB_SEFAZ_SIMULADO_PFX) return null;
   const permitido = path.join(raiz, '.local-data', 'sefaz-sim') + path.sep;
   const arq = path.resolve(env.NTB_SEFAZ_SIMULADO_PFX);
-  if (!arq.startsWith(permitido) || !arq.endsWith('.pfx')) throw new Error('Simulador de SEFAZ: o .pfx precisa estar em .local-data/sefaz-sim/ (certificado real é recusado).');
-  return fs.readFileSync(arq);
+  const recusa = () => new Error('Simulador de SEFAZ: o .pfx precisa estar em .local-data/sefaz-sim/ (certificado real é recusado).');
+  if (!arq.startsWith(permitido) || !arq.endsWith('.pfx')) throw recusa();
+  // Symlink dentro da pasta apontando para fora (ex.: documentos/certificados/*.pfx) não vale: compara os caminhos REAIS.
+  let real: string, pastaReal: string;
+  try { real = fs.realpathSync(arq); pastaReal = path.join(fs.realpathSync(path.join(raiz, '.local-data')), 'sefaz-sim') + path.sep; }
+  catch { throw new Error('Simulador de SEFAZ: o .pfx do simulador não existe em .local-data/sefaz-sim/ (rode o robô robo:erp para gerar).'); }
+  if (!real.startsWith(pastaReal) || !real.endsWith('.pfx')) throw recusa();
+  return fs.readFileSync(real);
 }
