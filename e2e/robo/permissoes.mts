@@ -97,7 +97,7 @@ const senhaAleatoria = () => crypto.randomBytes(9).toString('base64url')
 
 // ---- 5) Pessoas de teste por loja ----
 type Cargo = 'garcom' | 'caixa-puro' | 'caixa' | 'gerente' | 'dono'
-type Pes = { cargo: Cargo; rotulo: string; nome: string; id: string; email: string; senha: string; pessoa: P.Pessoa }
+type Pes = { cargo: Cargo; rotulo: string; nome: string; id: string; email: string; senha: string; pessoa: P.Pessoa; token: string | null }
 const ORDEM: Cargo[] = ['garcom', 'caixa-puro', 'caixa', 'gerente', 'dono']
 const ROTULO: Record<Cargo, string> = { garcom: 'garçom', 'caixa-puro': 'caixa (sem trocas)', caixa: 'caixa (com trocas)', gerente: 'gerente', dono: 'dono' }
 const CURTO: Record<string, string> = { 'odara-beach': 'odara', 'sertao-vai-virar-mar': 'sertao', 'zz-norte-erp-lab-nao-e-cliente': 'zz' }
@@ -106,7 +106,7 @@ const ROLE_DE: Record<Cargo, string> = { garcom: 'waiter', 'caixa-puro': 'cashie
 async function loginRpc(email: string, senha: string, lojaId: string) {
   const r = await rpc('authenticate_store_user_secure', { p_email: email, p_password: senha, p_store_id: lojaId })
   const u = r.corpo?.user
-  return u ? { id: u.id as string, nome: u.name as string, role: u.role as string, perm: (u.permissions ?? {}) as Record<string, any> } : null
+  return u ? { id: u.id as string, nome: u.name as string, role: u.role as string, perm: (u.permissions ?? {}) as Record<string, any>, token: (r.corpo?.token ?? null) as string | null } : null
 }
 
 /** Fixtures (declarado): 2 pessoas só da cópia, criadas por SQL na loja: caixa SEM "trocas" (o padrão real de um caixa) e um garçom-alvo para as provas de promoção/troca de senha. */
@@ -201,7 +201,7 @@ async function preparar(loja: { slug: string; rotulo: string }) {
   for (const d of defs) {
     const u = await loginRpc(d.email, d.senha, lojaDb.id)
     if (!u) throw new Error(`login de teste não entrou: ${L}/${d.cargo}`)
-    pessoas.push({ cargo: d.cargo, rotulo: ROTULO[d.cargo], nome: u.nome, id: u.id, email: d.email, senha: d.senha, pessoa: { role: u.role, permissions: u.perm } })
+    pessoas.push({ cargo: d.cargo, rotulo: ROTULO[d.cargo], nome: u.nome, id: u.id, email: d.email, senha: d.senha, pessoa: { role: u.role, permissions: u.perm }, token: u.token })
   }
   contexto[loja.slug] = { pessoas, salva, lojaDb, moduloCaixa, fixt }
   infos.push(`${L}: matriz salva da loja = ${salva ? JSON.stringify(salva) : '(nenhuma: padrões)'}; módulo Caixa ${moduloCaixa ? 'ligado' : 'desligado'}; pedido_pede_senha=${cfg.pedido_pede_senha === true}; cancel_free_minutes=${cfg.cancel_free_minutes ?? 0}`)
@@ -456,8 +456,8 @@ async function faseRpc(loja: { slug: string; rotulo: string }, outrasSenhas: { g
     const original = (await db.query('select config from public.stores where id = $1', [lojaDb.id])).rows[0].config
     const nova = { ...(original ?? {}), role_permissions: { cashier: { cancelar_item: false, esgotar: true }, waiter: { cancelar_item: true } } }
     try {
-      const u = await rpc('update_store_config_secure', { p_store_id: lojaDb.id, p_config: nova, p_token: null })
-      conferir(L, 'matriz da loja', 'RPC update_store_config_secure', 'gravar a matriz de teste (como o app faz)', 'success=true', `success=${u.corpo?.success}`)
+      const u = await rpc('update_store_config_secure', { p_store_id: lojaDb.id, p_config: nova, p_token: por('dono').token })
+      conferir(L, 'matriz da loja', 'RPC update_store_config_secure', 'gravar a matriz de teste (como o app faz: com o login do dono)', 'success=true', `success=${u.corpo?.success}`)
       const salva2 = nova.role_permissions
       for (const c of ['caixa-puro', 'garcom'] as Cargo[]) {
         const p = por(c)
@@ -472,7 +472,7 @@ async function faseRpc(loja: { slug: string; rotulo: string }, outrasSenhas: { g
       celula(L, cx.rotulo, 'esgotar produto (matriz da loja liga para caixa)', 'RPC', true, aceitou(so), 'RPC set_product_sold_out_v2', 'a matriz liga "esgotar" para o caixa; o servidor só aceita dono/gerente')
       await rpc('set_product_sold_out_v2', { p_store_id: lojaDb.id, p_product_id: A.id, p_sold_out: false, p_operator_user_id: ger.id })
     } finally {
-      await rpc('update_store_config_secure', { p_store_id: lojaDb.id, p_config: original ?? {}, p_token: null })
+      await rpc('update_store_config_secure', { p_store_id: lojaDb.id, p_config: original ?? {}, p_token: por('dono').token })
       const volta = (await db.query('select config from public.stores where id = $1', [lojaDb.id])).rows[0].config
       conferir(L, 'matriz da loja', 'stores.config', 'config da loja restaurada igual ao original', JSON.stringify(original), JSON.stringify(volta))
     }
@@ -606,6 +606,34 @@ async function curioso(L: string, db: D.Banco, lojaDb: D.LojaTeste, fab: Fabrica
       const ru = await rpc('update_store_user_secure', { p_user_id: alvo.id, p_updates: { role: 'manager' }, p_token: null })
       const papel = (await db.query('select role from public.store_users where id = $1', [alvo.id])).rows[0].role
       furo('promover um garçom a GERENTE sem login', 'RPC update_store_user_secure', papel === 'manager' && aceitou(ru), 'garçom virou gerente')
+    }
+    // ticket 28: com o login certo continua funcionando (dono grava configuração, cria gente, troca senha; garçom não)
+    {
+      const dono = por('dono'), gar = por('garcom'), gerP = por('gerente')
+      const orig2 = (await db.query('select config from public.stores where id = $1', [lojaDb.id])).rows[0].config
+      const marcaDono = { ...(orig2 ?? {}), robo28_marca: 'dono' }
+      const rd = await rpc('update_store_config_secure', { p_store_id: lojaDb.id, p_config: marcaDono, p_token: dono.token })
+      conferir(L, 'dono (com login)', 'RPC update_store_config_secure', 'o dono grava a configuração da loja', 'success=true', `success=${rd.corpo?.success}`, 'furo-de-acesso')
+      const rg = await rpc('update_store_config_secure', { p_store_id: lojaDb.id, p_config: { ...(orig2 ?? {}), robo28_marca: 'garcom' }, p_token: gar.token })
+      const cg = (await db.query('select config from public.stores where id = $1', [lojaDb.id])).rows[0].config
+      conferir(L, 'garçom (com login)', 'RPC update_store_config_secure', 'o garçom NÃO grava a configuração da loja', 'recusado', cg?.robo28_marca === 'garcom' ? 'gravou' : 'recusado', 'furo-de-acesso')
+      const rgr = await rpc('update_store_config_secure', { p_store_id: lojaDb.id, p_config: { ...(orig2 ?? {}), robo28_marca: 'gerente' }, p_token: gerP.token })
+      conferir(L, 'gerente (com login)', 'RPC update_store_config_secure', 'o gerente grava a configuração da loja (como a tela deixa)', 'success=true', `success=${rgr.corpo?.success}`, 'furo-de-acesso')
+      const w3 = await D.conectar(RAIZ, true); try { await w3.query('update public.stores set config = $2::jsonb where id = $1', [lojaDb.id, JSON.stringify(orig2 ?? {})]) } finally { await w3.end() }
+      const rgc = await rpc('create_store_team_member_secure', { p_store_id: lojaDb.id, p_name: 'Robo28 garcom cria', p_email: `robo17-gcria.${CURTO[lojaDb.slug]}@ntb-teste.local`, p_password: senhaAleatoria(), p_role: 'manager', p_permissions: { tables: true }, p_assigned_table_ids: null, p_token: gar.token })
+      conferir(L, 'garçom (com login)', 'RPC create_store_team_member_secure', 'o garçom NÃO cria gerente', 'recusado', aceitou(rgc) ? 'gerente criado' : 'recusado', 'furo-de-acesso')
+      const rdc = await rpc('create_store_team_member_secure', { p_store_id: lojaDb.id, p_name: 'Robo28 dono cria', p_email: `robo17-dcria.${CURTO[lojaDb.slug]}@ntb-teste.local`, p_password: senhaAleatoria(), p_role: 'waiter', p_permissions: { tables: true }, p_assigned_table_ids: null, p_token: dono.token })
+      conferir(L, 'dono (com login)', 'RPC create_store_team_member_secure', 'o dono cria um garçom', 'success=true', `success=${rdc.corpo?.success}`, 'furo-de-acesso')
+      if (alvo) {
+        const rps = await rpc('update_store_user_password_secure', { p_user_id: alvo.id, p_new_password: senhaAleatoria(), p_token: dono.token })
+        conferir(L, 'dono (com login)', 'RPC update_store_user_password_secure', 'o dono troca a senha de um garçom', 'trocou', rps.ok ? 'trocou' : `recusou (${rps.status})`, 'furo-de-acesso')
+        const rup = await rpc('update_store_user_secure', { p_user_id: alvo.id, p_updates: { permissions: { tables: true, trocas: false } }, p_token: dono.token })
+        conferir(L, 'dono (com login)', 'RPC update_store_user_secure', 'o dono edita a permissão de um garçom', 'success=true', `success=${rup.corpo?.success}`, 'furo-de-acesso')
+        const rpg = await rpc('update_store_user_secure', { p_user_id: alvo.id, p_updates: { role: 'manager' }, p_token: gar.token })
+        const pg2 = (await db.query('select role from public.store_users where id = $1', [alvo.id])).rows[0].role
+        conferir(L, 'garçom (com login)', 'RPC update_store_user_secure', 'o garçom NÃO promove ninguém a gerente', 'recusado', pg2 === 'manager' && aceitou(rpg) ? 'promoveu' : 'recusado', 'furo-de-acesso')
+      }
+      const w4 = await D.conectar(RAIZ, true); try { await w4.query(`delete from public.store_users where email like 'robo17-_cria.${CURTO[lojaDb.slug]}@ntb-teste.local'`) } finally { await w4.end() }
     }
     // lançar pedido no nome de outra pessoa, sem senha, em loja que exige a senha de quem lança
     if (cfg.pedido_pede_senha === true) {
