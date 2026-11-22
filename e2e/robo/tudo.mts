@@ -41,12 +41,13 @@ const TIMEOUT_FASE_MS = 110 * 60_000
 const temChromiumPlaywright = fs.existsSync(path.join(process.env.HOME ?? '', 'Library/Caches/ms-playwright')) || fs.existsSync(path.join(process.env.HOME ?? '', '.cache/ms-playwright'))
 const CANAL = process.env.ROBO_CANAL ?? (temChromiumPlaywright ? '' : 'chrome')
 
-type Fase = { robo: string; script: string; env?: Record<string, string>; relatorio: string; ler: (md: string) => FalhaLida[]; grava: boolean }
+type Fase = { robo: string; script: string; env?: Record<string, string>; relatorio: string; ler: (md: string) => FalhaLida[]; grava: boolean; porLoja?: string[] }
 const FASES: Fase[] = [
   { robo: 'passeio', script: 'robo.mts', env: { ROBO_PARALELO: '2' }, relatorio: 'falhas.md', ler: lerTabelaDeFalhas, grava: false },
   { robo: 'conta', script: 'conta.mts', relatorio: 'falhas-conta.md', ler: lerTabelaDeFalhas, grava: true },
   { robo: 'permissoes', script: 'permissoes.mts', relatorio: 'falhas-permissoes.md', ler: lerTabelaDeFalhas, grava: true },
-  { robo: 'faturamento', script: 'faturamento.mts', relatorio: 'falhas-faturamento.md', ler: lerTabelaDeFalhas, grava: true },
+  // Uma loja por vez: com as 3 juntas o Histórico do Sertão (10 MB, 1.355 contas) estoura o limite de 3 s do `anon` (57014) sob a carga do próprio robô e a tela mostra R$ 0,00; sozinha ele carrega.
+  { robo: 'faturamento', script: 'faturamento.mts', relatorio: 'falhas-faturamento.md', ler: lerTabelaDeFalhas, grava: true, porLoja: ['zz', 'odara', 'sertao'] },
   { robo: 'impressao', script: 'impressao.mts', relatorio: 'falhas-impressao.md', ler: lerTabelaDeFalhas, grava: true },
   { robo: 'caixa', script: 'caixa.mts', relatorio: 'falhas-caixa.md', ler: lerTabelaDeFalhas, grava: true },
   { robo: 'erp', script: 'erp-ao-vivo.mts', relatorio: 'erp-ao-vivo.md', ler: lerFalhasErpAoVivo, grava: true },
@@ -90,6 +91,10 @@ async function resetarEConferir(motivo: string) {
   const r = localSh('resetar')
   if (r.status !== 0) { problemasDeAmbiente.push(`resetar (${motivo}) falhou: ${(r.stderr || r.stdout).slice(-300)}`); return false }
   if (!(await esperarTempoReal())) problemasDeAmbiente.push(`tempo real não respondeu depois do resetar (${motivo})`)
+  // pg_restore não deixa estatísticas do planejador: sem elas o Histórico do Sertão estoura o tempo (57014) e a tela mostra R$ 0,00. A produção tem estatísticas (autovacuum), então a cópia também precisa.
+  const senhaPg = fs.readFileSync(path.join(DADOS, 'env'), 'utf8').match(/^POSTGRES_PASSWORD=(.*)$/m)?.[1]?.trim() ?? ''
+  const an = spawnSync('docker', ['exec', '-e', `PGPASSWORD=${senhaPg}`, 'ntb-vendas-local-db', 'psql', '-h', '127.0.0.1', '-U', 'supabase_admin', '-d', 'ntb_vendas', '-q', '-c', 'analyze'], { encoding: 'utf8' })
+  if (an.status !== 0) problemasDeAmbiente.push(`analyze depois do resetar (${motivo}) falhou`)
   const f = foto()
   if (!fotoInicial) { fotoInicial = f; fs.writeFileSync(path.join(PASTA, 'foto-inicial.txt'), f + '\n'); return true }
   const igual = f === fotoInicial
@@ -97,14 +102,14 @@ async function resetarEConferir(motivo: string) {
   return igual
 }
 
-function rodarFilho(fase: Fase): Promise<{ codigo: number | null; segundos: number; rodada: string }> {
-  const rodada = `tudo-${ID}-${fase.robo}`
-  const logf = fs.openSync(path.join(PASTA, `${fase.robo}.log`), 'w')
+function rodarFilho(fase: Fase, loja?: string): Promise<{ codigo: number | null; segundos: number; rodada: string }> {
+  const rodada = `tudo-${ID}-${fase.robo}${loja ? `-${loja}` : ''}`
+  const logf = fs.openSync(path.join(PASTA, `${fase.robo}${loja ? `-${loja}` : ''}.log`), 'w')
   const t0 = Date.now()
   return new Promise((resolve) => {
     const filho = spawn('npx', ['tsx', path.join('e2e/robo', fase.script)], {
       cwd: RAIZ, stdio: ['ignore', logf, logf],
-      env: { ...process.env, TZ: 'America/Sao_Paulo', ...(CANAL ? { ROBO_CANAL: CANAL } : {}), ...fase.env, ROBO_RODADA: rodada },
+      env: { ...process.env, TZ: 'America/Sao_Paulo', ...(CANAL ? { ROBO_CANAL: CANAL } : {}), ...fase.env, ...(loja ? { ROBO_LOJA: loja } : {}), ROBO_RODADA: rodada },
     })
     const t = setTimeout(() => { try { filho.kill('SIGTERM') } catch {} }, TIMEOUT_FASE_MS)
     filho.on('close', (codigo) => { clearTimeout(t); resolve({ codigo, segundos: Math.round((Date.now() - t0) / 1000), rodada }) })
@@ -207,14 +212,23 @@ async function main() {
     }
     if (fase.grava || fase.robo === 'passeio') await resetarEConferir(`antes de ${fase.robo}`)
     log(`==> ${fase.robo}`)
-    const r = await rodarFilho(fase)
+    let falhas: FalhaLida[] = []
+    let terminou = true, codigoFinal: number | null = 0, segundos = 0
+    const rodadas: string[] = []
+    const partes = fase.porLoja ?? ['']
+    for (const [i, loja] of partes.entries()) {
+      if (i > 0) await resetarEConferir(`antes de ${fase.robo} ${loja}`)
+      const r = await rodarFilho(fase, loja || undefined)
+      segundos += r.segundos; rodadas.push(r.rodada)
+      const arq = path.join(DADOS, 'robo', r.rodada, fase.relatorio)
+      const existe = fs.existsSync(arq)
+      if (existe) falhas = falhas.concat(fase.ler(fs.readFileSync(arq, 'utf8')))
+      // código 0 = sem falhas, 1 = com falhas (convenção dos robôs); outro código, ou sem relatório, = o robô NÃO terminou
+      if (!(existe && (r.codigo === 0 || r.codigo === 1))) { terminou = false; codigoFinal = r.codigo }
+    }
     if (fase.robo === 'erp') rodouErp = true
-    const arq = path.join(DADOS, 'robo', r.rodada, fase.relatorio)
-    const existe = fs.existsSync(arq)
-    const falhas = existe ? fase.ler(fs.readFileSync(arq, 'utf8')) : []
-    // código 0 = sem falhas, 1 = com falhas (convenção dos robôs); outro código, ou sem relatório, = o robô NÃO terminou
-    const terminou = existe && (r.codigo === 0 || r.codigo === 1)
-    resultados.push({ robo: fase.robo, rodou: terminou, codigo: r.codigo, segundos: r.segundos, falhas, rodada: r.rodada, observacao: terminou ? '' : `NÃO TERMINOU (código ${r.codigo}, relatório ${existe ? 'existe' : 'ausente'}; ver ${fase.robo}.log)` })
+    const r = { codigo: codigoFinal, segundos, rodada: rodadas.join('+') }
+    resultados.push({ robo: fase.robo, rodou: terminou, codigo: r.codigo, segundos: r.segundos, falhas, rodada: r.rodada, observacao: terminou ? '' : `NÃO TERMINOU (código ${r.codigo}; ver ${fase.robo}*.log)` })
     log(`    ${fase.robo}: ${terminou ? `${falhas.length} falha(s)` : 'NÃO TERMINOU'} em ${Math.round(r.segundos / 60)} min`)
   }
 
