@@ -16,7 +16,7 @@ import crypto from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import { verificarTravaLocal } from './trava.ts'
 import { PORTA_VENDAS_LOCAL } from './base.ts'
-import { lerTabelaDeFalhas, lerFalhasErpAoVivo, lerPerdidas, assinatura, compararListas, type FalhaLida } from './tudo-lista.ts'
+import { lerTabelaDeFalhas, lerFalhasErpAoVivo, lerPerdidas, assinatura, compararListas, normalizar, type FalhaLida } from './tudo-lista.ts'
 
 const RAIZ = path.resolve(import.meta.dirname, '..', '..')
 const DADOS = path.join(RAIZ, '.local-data')
@@ -191,13 +191,13 @@ async function fotoErp(): Promise<string | null> {
 async function main() {
   log(`robo:tudo ${ID} (${SO.size ? [...SO].join(',') : 'suíte inteira'})`)
   if (spawnSync('docker', ['info'], { encoding: 'utf8' }).status !== 0) sair('Docker parado: rode "colima start --cpu 4 --memory 8 --disk 60"')
+  // Sempre reinicia o Vendas como o `local.sh dev` (um servidor deixado por outra rodada pode ter variáveis do simulador ou jobs de reenvio ligados).
+  log('subindo o Vendas local como o local.sh dev (sem simulador, sem jobs de reenvio)')
+  await subirVendasPadrao()
   const conf = localSh('conferir')
   fs.writeFileSync(path.join(PASTA, 'conferir-isolamento.txt'), (conf.stdout + conf.stderr).replace(/(senha|password|key)=\S+/gi, '$1=***'))
   if (conf.status !== 0) sair('local.sh conferir (isolamento da cópia) reprovou; veja conferir-isolamento.txt')
 
-  // Sempre reinicia o Vendas como o `local.sh dev` (um servidor deixado por outra rodada pode ter variáveis do simulador ou jobs de reenvio ligados).
-  log('subindo o Vendas local como o local.sh dev (sem simulador, sem jobs de reenvio)')
-  await subirVendasPadrao()
   const fotoErpAntes = await fotoErp()
   if (!(await resetarEConferir('baseline inicial'))) sair('não consegui deixar a cópia no estado inicial; veja o relatório')
 
@@ -262,7 +262,7 @@ async function main() {
     if (!fs.existsSync(arq)) comparacao = `Comparação pedida com a rodada ${ANTERIOR}, mas ${arq} não existe.`
     else {
       const ant = JSON.parse(fs.readFileSync(arq, 'utf8')) as { assinaturas: string[] }
-      const c = compararListas(ant.assinaturas, assinaturas)
+      const c = compararListas(ant.assinaturas.map(normalizar), assinaturas.map(normalizar))
       determinismo = c.iguais
       comparacao = `Comparação com a rodada ${ANTERIOR}: ${c.iguais ? 'MESMA LISTA' : 'LISTAS DIFERENTES'} (${c.total[0]} contra ${c.total[1]} falhas).` +
         (c.iguais ? '' : `\n\nSó na rodada anterior (${c.soNaPrimeira.length}):\n${c.soNaPrimeira.slice(0, 40).map((s) => `- ${s}`).join('\n')}\n\nSó nesta (${c.soNaSegunda.length}):\n${c.soNaSegunda.slice(0, 40).map((s) => `- ${s}`).join('\n')}`)

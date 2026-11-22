@@ -63,6 +63,7 @@ export function normalizar(s: string): string {
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g, 'UUID')
     .replace(/\(pedido [0-9a-f]{8}\)/g, '(pedido X)')
     .replace(/há \d+ dia/g, 'há N dia')
+    .replace(/\b\d{2}\/\d{2}\/\d{4}\b/g, 'DD/MM/AAAA') // rodadas em dias diferentes (o robô de faturamento fala do "hoje" e de dias do dump)
     .replace(/\s+/g, ' ')
     .trim()
 }

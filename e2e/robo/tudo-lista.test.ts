@@ -45,6 +45,10 @@ test('normalizar tira número de mesa e uuid; assinatura de perdidas guarda o pe
   assert.ok(assinatura('conta', { ...f, tela: 'Mesa 31' }).includes('Mesa N'))
 })
 
+test('normalizar troca datas dd/mm/aaaa', () => {
+  assert.equal(normalizar('Dia 21/11/2026: faturamento'), 'Dia DD/MM/AAAA: faturamento')
+})
+
 test('compararListas: iguais ignora a ordem; diferença aponta de que lado', () => {
   assert.equal(compararListas(['a', 'b', 'a'], ['a', 'a', 'b']).iguais, true)
   const c = compararListas(['a', 'b'], ['a', 'c'])
