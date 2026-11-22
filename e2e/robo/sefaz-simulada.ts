@@ -79,7 +79,8 @@ export function validarNota(n: ReturnType<typeof lerNota> & object, estado: Esta
   const igual = estado.notas.get(n.chave)
   if (igual) return ['204', `Rejeicao: Duplicidade de NF-e [nProt:${igual.protocolo}]`]
   for (const o of estado.notas.values()) {
-    if (o.cnpj === n.cnpj && o.modelo === n.modelo && o.serie === n.serie && o.numero === n.numero) return ['539', `Rejeicao: Duplicidade de NF-e, com diferença na Chave de Acesso [chNFe:${o.chave}]`]
+    // A SEFAZ real numera cada ambiente à parte (tpAmb 1 produção, 2 homologação): sem isso a 1ª nota de produção colidia com a nota 1 da homologação e o Vendas travava no retry de 539 (ticket 26).
+    if (o.cnpj === n.cnpj && o.modelo === n.modelo && o.serie === n.serie && o.numero === n.numero && o.tpAmb === n.tpAmb) return ['539', `Rejeicao: Duplicidade de NF-e, com diferença na Chave de Acesso [chNFe:${o.chave}]`]
   }
   return null
 }
