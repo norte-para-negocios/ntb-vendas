@@ -188,7 +188,7 @@ async function aquecerErp() {
     try {
       const r = await fetch(`${ERP}/api/integracao/ordem-producao`, { method: 'POST', headers: { Authorization: 'Bearer sondagem-do-robo', 'Content-Type': 'application/json' }, body: JSON.stringify({ itens: [{ codigo: 'x', quantidade: 1 }] }), signal: AbortSignal.timeout(90000) })
       if (r.status === 401) return
-    } catch {}
+    } catch { /* ERP ainda subindo: religa e tenta de novo */ }
     await matarErp()
     await subirErp()
   }

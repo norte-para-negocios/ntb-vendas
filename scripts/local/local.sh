@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cópia local do Norte Vendas. Uso: scripts/local/local.sh <subir|baixar|restaurar|resetar|usuarios|dev|conferir|foto|parar|status>
+# Cópia local do Norte Vendas. Uso: scripts/local/local.sh <subir|baixar|restaurar|resetar|usuarios|dev|conferir|foto|doctor|parar|status>
 # Portas: Postgres 54430, API (PostgREST + Realtime) 54431, Vendas (next dev) 3108. A cópia do ERP usa 54420-54422 e 3107.
 # NUNCA fala com a produção, exceto `baixar`, que só lista (ls) e copia (scp) o backup noturno já pronto no servidor.
 set -euo pipefail
@@ -45,7 +45,7 @@ case "$cmd" in
     mkdir -p "$DADOS/dump"
     ULTIMO="$(ssh -i "$CHAVE" -o BatchMode=yes "$SERVIDOR" 'ls -t /root/backups-diarios/vendas-2*.dump | head -1')"
     [ -n "$ULTIMO" ] || { echo "Sem backup vendas-2*.dump no servidor. PARE e pergunte ao Joaquim: nenhum pg_dump novo sem OK."; exit 1; }
-    echo "Copiando $ULTIMO"
+    echo "Copiando $ULTIMO (dump de $(basename "$ULTIMO" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}'): o ERP e o Vendas têm de ser da MESMA noite para o robô de perdidas)"
     scp -i "$CHAVE" -o BatchMode=yes "$SERVIDOR:$ULTIMO" "$DADOS/dump/"
     ARQ="$DADOS/dump/$(basename "$ULTIMO")"
     # Confere que é mesmo o ntb_vendas (e não outro banco) olhando só o índice do dump.
@@ -105,12 +105,25 @@ case "$cmd" in
     set -a; . ./.env.local; set +a
     # Variável exportada no terminal não pode desligar a trava: forçadas depois do .env.local.
     export NTB_FISCAL_BLOQUEADO=1 NTB_OMIE_BLOQUEADO=1 NEXT_TELEMETRY_DISABLED=1
-    exec npx next dev -p 3108 -H 127.0.0.1
+    # O log do servidor também vai para .local-data/dev.log (o agente lê o log sem pedir ao Joaquim).
+    mkdir -p "$DADOS"; npx next dev -p 3108 -H 127.0.0.1 2>&1 | tee -a "$DADOS/dev.log"
     ;;
   conferir)
     exec node "$RAIZ/scripts/local/conferir-isolamento.mjs" "${2:-http://127.0.0.1:3108}"
     ;;
+  doctor)
+    # Confere o ambiente ANTES de uma rodada longa (robô de caixa leva ~60 min): disco, Docker e contêineres.
+    ok=1
+    LIVRE_GB=$(df -g "$HOME" | awk 'NR==2 {print $4}')
+    if [ "${LIVRE_GB:-0}" -lt 5 ]; then echo "FALHA: só ${LIVRE_GB} GB livres em $HOME (mínimo 5 GB; o Colima corrompe com disco cheio)."; ok=0; else echo "ok: ${LIVRE_GB} GB livres"; fi
+    if docker info >/dev/null 2>&1; then echo "ok: Docker responde"; else echo "FALHA: Docker não responde (rode 'colima restart')."; ok=0; fi
+    if [ "$ok" = 1 ]; then
+      "${DC[@]}" ps --format '{{.Name}} {{.State}}' 2>/dev/null | sed 's/^/contêiner: /' || true
+      docker exec -e PGPASSWORD="${POSTGRES_PASSWORD:-}" $DB psql -h 127.0.0.1 -U supabase_admin -d "$BANCO" -tAc "select 1" >/dev/null 2>&1 && echo "ok: banco responde" || { echo "FALHA: banco não responde (rode 'scripts/local/local.sh subir')."; ok=0; }
+    fi
+    [ "$ok" = 1 ] && echo "doctor: ambiente pronto" || { echo "doctor: NÃO rode o robô antes de resolver."; exit 1; }
+    ;;
   parar) docker_ok; "${DC[@]}" stop ;;
   status) docker_ok; "${DC[@]}" ps ;;
-  *) echo "Uso: $0 <subir|baixar|restaurar|resetar|usuarios|dev|conferir|foto|parar|status>"; exit 1 ;;
+  *) echo "Uso: $0 <subir|baixar|restaurar|resetar|usuarios|dev|conferir|foto|doctor|parar|status>"; exit 1 ;;
 esac

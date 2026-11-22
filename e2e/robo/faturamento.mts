@@ -806,4 +806,5 @@ try {
   await db.end()
   const r = gravarSaidas()
   console.log(JSON.stringify(r))
+  process.exitCode = falhas.length || erros.length ? 1 : 0
 }

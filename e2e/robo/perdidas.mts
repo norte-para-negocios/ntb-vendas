@@ -164,6 +164,7 @@ async function main() {
   fs.writeFileSync(path.join(saidaDir, 'perdidas.json'), JSON.stringify({ janela: { desde, fim: fim.toISOString() }, meta, totais, meses, resultados: resultados.filter((r) => r.categoria !== 'ok' || ehFalha(r)) }, null, 1))
   fs.writeFileSync(path.join(saidaDir, 'perdidas.md'), relatorio({ dataDump, desde, fim: fim.toISOString(), meta, totais, meses, resultados, falhasPorId, avisoNoite: noite.ok ? '' : noite.aviso }))
   console.log(`Relatório: ${path.relative(RAIZ, path.join(saidaDir, 'perdidas.md'))}`)
+  process.exitCode = resultados.some(ehFalha) ? 1 : 0
   for (const t of totais) console.log(`${t.loja}: ${t.vendas} pedidos | ok ${t.porCategoria.ok} perdidas ${t.porCategoria.perdida} parciais ${t.porCategoria.parcial} dobro ${t.porCategoria.dobro} mistas ${t.porCategoria.mista} fora do marco ${t.porCategoria.fora_do_marco} sem ERP ${t.porCategoria.sem_erp} canceladas c/ baixa ${t.porCategoria.cancelada_com_baixa}`)
   await V.end(); await E.end()
 }
