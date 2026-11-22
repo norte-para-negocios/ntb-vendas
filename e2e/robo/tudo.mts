@@ -134,7 +134,7 @@ async function faseperdidas(): Promise<Resultado> {
     psql('postgres', 'create database vendas'); psql('postgres', 'create database erp')
     for (const r of ['supabase_admin superuser', 'anon', 'authenticated', 'service_role', 'authenticator', 'supabase_auth_admin', 'supabase_storage_admin', 'dashboard_user', 'pgbouncer', 'supabase_realtime_admin', 'supabase_functions_admin', 'norte_admin_svc']) psql('postgres', `create role ${r.split(' ')[0]} ${r.split(' ').slice(1).join(' ')}`)
     log('perdidas: restaurando o dump do Vendas no Postgres descartável')
-    const rv = spawnSync('bash', ['-c', `docker exec -i ${NOME} pg_restore -U postgres -d vendas --no-owner --no-acl --exit-on-error=false < "${path.join(DADOS, 'dump', dv)}" > /dev/null 2>&1; true`], { encoding: 'utf8' })
+    const rv = spawnSync('bash', ['-c', `docker exec -i ${NOME} pg_restore -U postgres -d vendas --no-owner --no-acl < "${path.join(DADOS, 'dump', dv)}" > /dev/null 2>&1; true`], { encoding: 'utf8' })
     void rv
     log('perdidas: restaurando o dump do ERP (grande, alguns minutos)')
     spawnSync('bash', ['-c', `gzip -dc "${path.join(DADOS, 'dump-erp', de)}" | docker exec -i ${NOME} psql -U postgres -d erp -q > /dev/null 2>&1; true`], { encoding: 'utf8', maxBuffer: 50_000_000 })
