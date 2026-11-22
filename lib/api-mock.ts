@@ -454,15 +454,6 @@ export const requestTableBill = async (tableId: string) => {
   if (t) t.status = TableStatus.WAITING_BILL;
 };
 
-export const cancelPendingTableItems = async (tableId: string) => {
-  await delay();
-  const tableOrders = orders.filter(o => o.table_id === tableId);
-  tableOrders.forEach(o => {
-    orderItems.filter(i => i.order_id === o.id && i.status === OrderStatus.PENDING)
-      .forEach(i => i.status = OrderStatus.CANCELED);
-  });
-};
-
 export const closeTableSession = async (
   tableId: string,
   paymentData?: { total: number; methods: { method: string; amount: number }[] },

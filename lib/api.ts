@@ -120,6 +120,19 @@ const tokenDaLoja = () => tokenLoja() || tokenAdmin();
 const tokenDoMaster = () => tokenAdmin() || tokenLoja();
 // Servidor ainda sem a 191 (PGRST202): cai no caminho antigo, para o deploy do app não depender da ordem da migration.
 const semFuncaoNova = (error: unknown) => (error as { code?: string } | null)?.code === 'PGRST202';
+// Migration 195: leituras e edições sensíveis conferem a sessão no servidor (sempre, sem depender de exigir_sessao).
+// Tenta o token do lojista e depois o do Master (o servidor aceita o que vale para a loja). Servidor sem a 195 (PGRST202
+// porque a função ainda não tem p_token): chama sem o token, como antes, para o deploy do app não depender da ordem.
+export const rpcComSessao = async (nome: string, args: Record<string, unknown>, nomeAntigo?: string) => {
+  const tokens = Array.from(new Set([tokenLoja(), tokenAdmin()].filter((t): t is string => !!t)));
+  let ultimo: { data: any; error: any } = { data: null, error: null };
+  for (const t of tokens.length ? tokens : [null]) {
+    ultimo = await supabase.rpc(nome, { ...args, p_token: t });
+    if (!ultimo.error) return ultimo;
+    if (semFuncaoNova(ultimo.error)) return supabase.rpc(nomeAntigo ?? nome, args);
+  }
+  return ultimo;
+};
 type RespostaRpc = { success?: boolean; message?: string; id?: string; code?: string } | null;
 export const authenticateAdmin = async (username: string, password: string): Promise<{ success: boolean; mustChangePass?: boolean; userId?: string }> => {
   const { data, error } = await supabase.rpc('authenticate_admin_secure', {
@@ -337,7 +350,7 @@ export const fetchStoreUserById = async (userId: string): Promise<(StoreUser & {
 // 014_fecha_vazamento_senhas.sql (era de onde vazava a senha em texto
 // puro de todas as lojas reais).
 export const fetchStoreTeamMembers = async (storeId: string): Promise<StoreUser[]> => {
-  const { data, error } = await supabase.rpc('fetch_store_team_members_secure', { p_store_id: storeId });
+  const { data, error } = await rpcComSessao('fetch_store_team_members_secure', { p_store_id: storeId });
   if (error) { console.error('Error fetching store team:', error); return []; }
   return data || [];
 };
@@ -923,7 +936,7 @@ export const updateProduct = async (id: string, storeId: string, updates: Partia
   const clearingPromoPrice = 'promo_price' in updates && updates.promo_price == null;
   const clearingCostPrice = 'cost_price' in updates && updates.cost_price == null;
   const clearingStockThreshold = 'stock_alert_threshold' in updates && updates.stock_alert_threshold == null;
-  const { error } = await supabase.rpc('update_product_secure', {
+  const { error } = await rpcComSessao('update_product_v2', {
     p_product_id: id,
     p_store_id: storeId,
     p_name: updates.name,
@@ -943,7 +956,7 @@ export const updateProduct = async (id: string, storeId: string, updates: Partia
     p_clear_cost_price: clearingCostPrice,
     p_stock_alert_threshold: clearingStockThreshold ? null : updates.stock_alert_threshold,
     p_clear_stock_alert_threshold: clearingStockThreshold,
-  });
+  }, 'update_product_secure');
   if (error) throw error;
 };
 
@@ -1241,6 +1254,10 @@ export const transferItems = async (storeId: string, itemIds: string[], targetTa
 export const setProductSoldOut = async (storeId: string, productId: string, soldOut: boolean, operatorUserId?: string | null): Promise<boolean> => {
   // Só gerente/dono (migration 165): com o operador conhecido usa a função que valida o papel no servidor.
   // Servidor sem a 165 (PGRST202) cai na antiga; conta universal manda null e usa a antiga (já é equipe interna).
+  // Migration 195: pela sessão (cobre também a conta universal, que não tem uuid na tela).
+  const v3 = await rpcComSessao('set_product_sold_out_v3', { p_store_id: storeId, p_product_id: productId, p_sold_out: soldOut });
+  if (!v3.error) return v3.data === true;
+  if (v3.error.code !== 'PGRST202') { console.error('setProductSoldOut falhou:', v3.error); return false; }
   if (operatorUserId) {
     const v2 = await supabase.rpc('set_product_sold_out_v2', { p_store_id: storeId, p_product_id: productId, p_sold_out: soldOut, p_operator_user_id: operatorUserId });
     if (!v2.error) return v2.data === true;
@@ -1476,8 +1493,8 @@ export const fetchCanceledSales = async (storeId: string, startDate?: string, en
 
 // Migration 193: um registro por cancelamento de item (hora do pedido e do cancelamento, local, setor, quem pediu e autorizou).
 export const fetchCancelamentos = async (storeId: string, inicio?: string, fim?: string): Promise<Cancelamento[] | null> => {
-  const { data, error } = await supabase.rpc('fetch_cancelamentos_secure', {
-    p_store_id: storeId, p_inicio: inicio || null, p_fim: fim || null, p_token: tokenLoja(),
+  const { data, error } = await rpcComSessao('fetch_cancelamentos_secure', {
+    p_store_id: storeId, p_inicio: inicio || null, p_fim: fim || null,
   });
   if (error) { console.error('Fetch Cancelamentos Error', error); return null; }
   return (data as Cancelamento[]) ?? [];
@@ -2063,10 +2080,6 @@ export const reabrirContaAguardando = async (standbyTableId: string): Promise<{ 
   return { success: !!r.success, message: r.message };
 };
 
-export const cancelPendingTableItems = async (tableId: string) => {
-  await supabase.rpc('cancel_pending_table_items_secure', { p_table_id: tableId });
-};
-
 // Fecha os pedidos abertos da mesa (migration 191, close_table_orders_v2: confere sessão e valor pago). Banco sem a 191
 // (PGRST202): a antiga. Recusa de negócio (valor menor, sessão vencida) vira Error com a mensagem para a tela.
 // Exportada para a fila offline (lib/offline/sync.ts) usar o mesmo caminho.
@@ -2445,7 +2458,7 @@ export interface CashShiftHistoryRow {
 }
 
 export const fetchCashShiftsHistory = async (storeId: string, limit = 30): Promise<CashShiftHistoryRow[]> => {
-  const { data, error } = await supabase.rpc('fetch_cash_shifts_history_secure', { p_store_id: storeId, p_limit: limit });
+  const { data, error } = await rpcComSessao('fetch_cash_shifts_history_secure', { p_store_id: storeId, p_limit: limit });
   if (error || !data) return [];
   return data as CashShiftHistoryRow[];
 };
