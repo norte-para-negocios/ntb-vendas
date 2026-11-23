@@ -4,12 +4,14 @@
 //   fase queda : ERP fora do ar (derrubado) = outbox `erro` e reenvio pelo job; ERP travado no meio = outbox `incerto` que o job NÃO reenvia; sem baixa em dobro
 //   fase estorno: cancelamento da nota em "produção" (só no simulador local) estorna a baixa e o saldo volta; em homologação só a nota é cancelada (regra do código);
 //                 ticket 33: item cancelado depois da baixa (F-07) e pedido cancelado na ODARA (F-10) estornam no ERP, e estorno repetido não duplica
+//   fase incerto: ticket 34 (F-08, F-09): ERP responde 502, demora além do prazo ou responde sem a saída concluída = a baixa NUNCA fica `ok` na hora; o job confere no ERP e reenvia só com prova, sem duplicar
 // Diferenças NÃO são corrigidas: viram falha (tipo conta-divergente, gravidade 1) com decomposição no relatório. Tudo só local, atrás da trava do ticket 14; o resetar desfaz.
 // O robô prepara sozinho o que o resetar apaga (chave de teste dos dois lados, certificado descartável, variáveis do simulador, conserto do banco do ERP se faltar).
 // Uso: npm run robo:erp   (ROBO_FASE=lojas,queda,estorno ; ROBO_LOJA=zz,odara,sertao). Saída: .local-data/robo/<rodada>/erp-ao-vivo.md
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import http from 'node:http'
 import { execFileSync, spawn } from 'node:child_process'
 import pg from 'pg'
 import { verificarTravaLocal } from './trava.ts'
@@ -32,7 +34,7 @@ const ERP = `http://127.0.0.1:${PORTA_ERP_LOCAL}`
 const ID_RODADA = process.env.ROBO_RODADA ?? new Date().toISOString().replace(/[:.]/g, '-')
 const SAIDA = path.join(RAIZ, '.local-data', 'robo', ID_RODADA)
 fs.mkdirSync(SAIDA, { recursive: true })
-const FASES = new Set((process.env.ROBO_FASE ?? 'lojas,queda,estorno').split(','))
+const FASES = new Set((process.env.ROBO_FASE ?? 'lojas,queda,estorno,incerto').split(','))
 const LOJAS_ALVO = new Set((process.env.ROBO_LOJA ?? 'zz,odara,sertao').split(','))
 
 type Cfg = { chave: string; slug: string; rotulo: string; erpId: number; modo: 'proprio' | 'omie'; nota: boolean }
@@ -333,7 +335,8 @@ async function faseLojas(sim: Awaited<ReturnType<typeof iniciarSefazSimulada>>, 
       conferir(l.rotulo, 'ERP › Movimentações (espelho do Omie)', 'nenhuma saída marcada Concluido com o Omie bloqueado', '0', String(saidas.filter((x) => x.status === 'Concluido').length))
       const fila = await q(erpDb, `select tipo, status from public.vendas_integracao_fila where loja_id = $1 and ref = $2`, [l.erpId, v.pedidoId])
       conferir(l.rotulo, 'ERP › Fila do Omie', 'OPs na fila (itens com estrutura), todas Pendente', `${espFila.length} Pendente`, `${fila.length} ${[...new Set(fila.map((x) => x.status))].join('/') || 'Pendente'}`)
-      conferir(l.rotulo, 'Vendas › Integrações › Baixas', 'outbox da baixa (fila do ERP conta como ok, o Estoque reenvia sozinho)', 'ok', String(b?.status))
+      // ticket 34 (F-09): com o Omie bloqueado a saída fica `Erro` e a OP na fila no ERP: o Vendas NÃO pode dizer `ok` (antes dizia, e a venda sumia do ERP). Fica `incerto` até o ERP concluir.
+      conferir(l.rotulo, 'Vendas › Integrações › Baixas', 'outbox da baixa com a saída/OP ainda pendentes no ERP: nunca ok', 'incerto', String(b?.status), b?.ultimo_erro ?? undefined)
     }
     if (l.nota) {
       const est = sim.estado
@@ -393,6 +396,130 @@ async function faseQueda(zz: Cfg) {
     else await conferirBaixaProprio(vb, 'queda (incerto: a baixa chegou depois, uma vez só)')
   }
   void lojaId
+}
+
+
+// ---------- fase incerto (ticket 34: F-08 e F-09) ----------
+// Um "ERP de mentirinha" (proxy local, só nesta fase) fica entre o Vendas e o ERP local e reproduz o que aconteceu no Sertão. A trava de saída do Vendas só aceita o ERP em 127.0.0.1:3107,
+// então o proxy ocupa a 3107 e o ERP de verdade sobe em 127.0.0.1:3111 só durante a fase (no fim o robô desfaz e religa o ERP na 3107):
+//   gateway502       : o ERP PROCESSA o pedido, mas o Vendas recebe HTTP 502 (as 2 vendas de 05/11)
+//   gateway502-nada  : o 502 vem sem o pedido ter chegado ao ERP
+//   demora           : o ERP processa, mas a resposta passa do prazo do Vendas (a venda de 01/11)
+//   demora-nada      : a conexão fica pendurada e o pedido nunca chega ao ERP
+//   sem-saida        : o ERP responde 200 com a OP feita mas a saída NÃO concluída (as vendas de 17/11 e 21/11: o Vendas dizia ok)
+// Regra em palavras: (1) na hora a baixa NUNCA fica `ok`; (2) depois o job confere no ERP: o que o ERP processou vira ok, o que provadamente não chegou é reenviado UMA vez;
+// (3) o ERP nunca fica com a venda em dobro (um registro do pedido e a saída líquida uma vez só).
+const PORTA_ERP_REAL_INCERTO = 3111
+type ModoProxy = 'passa' | 'gateway502' | 'gateway502-nada' | 'demora' | 'demora-nada' | 'sem-saida'
+let modoProxy: ModoProxy = 'passa'
+async function subirErpRealNaPortaAlternativa() {
+  const pidsAlt = () => ouvinte(PORTA_ERP_REAL_INCERTO)
+  if (!pidsAlt().length) {
+    const logf = fs.openSync(path.join(SAIDA, 'erp-dev-incerto.log'), 'w')
+    spawn('npx', ['next', 'dev', '-p', String(PORTA_ERP_REAL_INCERTO), '-H', '127.0.0.1'], { cwd: RAIZ_ERP, detached: true, stdio: ['ignore', logf, logf] }).unref()
+  }
+  if (!(await esperarHttp(`http://127.0.0.1:${PORTA_ERP_REAL_INCERTO}/`, 120000))) sair('o ERP local não subiu na porta alternativa da fase incerto')
+  // compila as rotas antes de vender (a 1ª chamada do next dev é lenta): chave inválida = 401
+  for (const [metodo, rota] of [['POST', '/api/integracao/ordem-producao'], ['GET', '/api/integracao/ordem-producao/status?pedidoRef=x']] as const) {
+    const ok = await ate(async () => { try { const r = await fetch(`http://127.0.0.1:${PORTA_ERP_REAL_INCERTO}${rota}`, { method: metodo, headers: { Authorization: 'Bearer sondagem-do-robo', 'Content-Type': 'application/json' }, body: metodo === 'POST' ? JSON.stringify({ itens: [{ codigo: 'x', quantidade: 1 }] }) : undefined, signal: AbortSignal.timeout(90000) }); return r.status === 401 } catch { return false } }, 180000, 2000)
+    if (!ok) sair(`a rota ${rota} do ERP (porta alternativa) não respondeu 401 à sondagem`)
+  }
+}
+/** O `next dev` do ERP às vezes sai sozinho no meio (aviso de atualização do Next): religa antes de cada passo que precisa dele. */
+async function garantirErpRealNaPortaAlternativa() {
+  if (ouvinte(PORTA_ERP_REAL_INCERTO).length) { try { await fetch(`http://127.0.0.1:${PORTA_ERP_REAL_INCERTO}/api/integracao/ordem-producao/status?pedidoRef=x`, { headers: { Authorization: 'Bearer sondagem-do-robo' }, signal: AbortSignal.timeout(20000) }); return } catch { /* travado: derruba e religa */ } }
+  nota('AVISO: o ERP local da porta alternativa saiu durante a fase incerto; religando')
+  await derrubarErpRealDaPortaAlternativa()
+  await subirErpRealNaPortaAlternativa()
+}
+async function derrubarErpRealDaPortaAlternativa() {
+  sh('pkill', ['-f', `next dev -p ${PORTA_ERP_REAL_INCERTO}`])
+  for (const pid of ouvinte(PORTA_ERP_REAL_INCERTO)) { try { process.kill(Number(pid), 'SIGKILL') } catch {} }
+  await ate(async () => ouvinte(PORTA_ERP_REAL_INCERTO).length === 0, 15000)
+}
+async function iniciarProxyErp() {
+  const srv = http.createServer(async (req, res) => {
+    try {
+      const partes: Buffer[] = []; for await (const c of req) partes.push(c as Buffer)
+      const corpo = Buffer.concat(partes)
+      const ehEnvio = req.method === 'POST' && (req.url ?? '').split('?')[0].endsWith('/ordem-producao')
+      const modo: ModoProxy = ehEnvio ? modoProxy : 'passa'
+      const encaminhar = () => fetch(`http://127.0.0.1:${PORTA_ERP_REAL_INCERTO}${req.url}`, { method: req.method, headers: { 'content-type': String(req.headers['content-type'] ?? 'application/json'), authorization: String(req.headers.authorization ?? '') }, body: req.method === 'GET' ? undefined : corpo, signal: AbortSignal.timeout(170000) })
+      if (modo === 'gateway502-nada') { res.writeHead(502, { 'content-type': 'text/html' }); res.end('<html>502 Bad Gateway</html>'); return }
+      if (modo === 'demora-nada') { await dormir(30000); res.destroy(); return }
+      const r = await encaminhar()
+      const txt = await r.text()
+      if (modo === 'gateway502') { res.writeHead(502, { 'content-type': 'text/html' }); res.end('<html>502 Bad Gateway</html>'); return }
+      if (modo === 'demora') { await dormir(30000); res.writeHead(r.status, { 'content-type': 'application/json' }); res.end(txt); return }
+      if (modo === 'sem-saida') {
+        const j = JSON.parse(txt)
+        j.resultados = (j.resultados ?? []).map((x: any) => ({ ...x, ok: true, op: 'criada', baixa: 'Erro' }))
+        res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(j)); return
+      }
+      res.writeHead(r.status, { 'content-type': r.headers.get('content-type') ?? 'application/json' }); res.end(txt)
+    } catch { try { res.destroy() } catch {} }
+  })
+  await new Promise<void>((ok) => srv.listen(PORTA_ERP_LOCAL, '127.0.0.1', ok))
+  return srv
+}
+/** Recua no tempo o envio da baixa (só na cópia local): o job só confere incerto com mais de 10 min e prova "não chegou" com margem de relógio de 5 min. */
+async function envelhecerBaixa(pedidoId: string, minutos: number) {
+  const iso = new Date(Date.now() - minutos * 60000).toISOString()
+  await vendas.query(`update public.integracao_baixas set updated_at = now() - make_interval(mins => $2), iniciada_em = now() - make_interval(mins => $2), proxima_tentativa = now() - interval '1 minute',
+    resultado = coalesce((select jsonb_agg(case when jsonb_typeof(e) = 'object' then e || jsonb_build_object('enviadoEm', $3::text) else e end order by o) from jsonb_array_elements(resultado) with ordinality t(e, o)), '[]'::jsonb) where order_id = $1`, [pedidoId, minutos, iso])
+}
+async function faseIncerto(zz: Cfg) {
+  nota('--- baixa incerta: 502, demora e resposta sem saída (ZZ) ---')
+  const lojaId = (await q(vendas, `select id from public.stores where slug = $1`, [zz.slug]))[0].id
+  // o ERP só prova "o envio não chegou" se registrava pedidos antes e depois do envio: um registro antigo (só na cópia local do ERP) faz o papel do "primeiro registro"
+  await erpDb.query(`insert into public.venda_integracao_pedidos (loja_id, pedido_ref, itens, modo, recebido_em, concluido_em, resultados) select $1, 'robo-marco-antigo-incerto', '{}', 'proprio', now() - interval '2 days', now() - interval '2 days', '[]'::jsonb where not exists (select 1 from public.venda_integracao_pedidos where loja_id = $1 and pedido_ref = 'robo-marco-antigo-incerto')`, [zz.erpId])
+  await matarErp()
+  await subirErpRealNaPortaAlternativa()
+  const proxy = await iniciarProxyErp()
+  const usados = new Set<string>()
+  const cenarios: { modo: ModoProxy; rotulo: string }[] = [
+    { modo: 'passa', rotulo: 'controle (sem defeito)' },
+    { modo: 'gateway502', rotulo: 'HTTP 502 com o ERP tendo processado' },
+    { modo: 'gateway502-nada', rotulo: 'HTTP 502 sem o pedido chegar ao ERP' },
+    { modo: 'demora', rotulo: 'resposta demora além do prazo, ERP processou' },
+    { modo: 'demora-nada', rotulo: 'conexão pendurada, pedido nunca chegou ao ERP' },
+    { modo: 'sem-saida', rotulo: 'ERP responde 200 sem a saída concluída' },
+  ]
+  try {
+    for (const c of cenarios) {
+      const itens = await escolherProdutos(zz, 1, 1, usados)
+      if (itens.length < 2) { falhas.push({ tipo: 'tela-vazia', gravidade: 2, loja: zz.rotulo, cargo: 'robô', tamanho: '-', tela: 'Vendas', passo: `escolher produtos (${c.modo})`, esperado: '2 produtos novos', mostrado: String(itens.length), print: '' }); continue }
+      for (const i of itens) usados.add(i.prod.omie_codigo)
+      await garantirErpRealNaPortaAlternativa()
+      modoProxy = c.modo
+      const v = await vender(zz, itens, { nota: false })
+      modoProxy = 'passa'
+      if (!v) continue
+      const rot = `${c.modo}`
+      await ate(async () => { const b = await baixaDoVendas(v.pedidoId); return b && b.status !== 'pending' }, 30000)
+      const b = await baixaDoVendas(v.pedidoId)
+      nota(`[ZZ] ${rot}: ${c.rotulo}; outbox na hora = ${b?.status} (${String(b?.ultimo_erro ?? '').slice(0, 110)})`)
+      if (c.modo === 'passa') { conferir(zz.rotulo, 'Vendas › Integrações › Baixas', `${rot}: ERP sadio = ok`, 'ok', String(b?.status)); }
+      else conferir(zz.rotulo, 'Vendas › Integrações › Baixas', `${rot}: na hora a baixa nunca é ok (${c.rotulo})`, 'incerto ou erro', ['incerto', 'erro'].includes(String(b?.status)) ? 'incerto ou erro' : String(b?.status), b?.ultimo_erro ?? undefined)
+      if (c.modo === 'passa') { v.depois = await pontoErp(zz.erpId); await conferirBaixaProprio(v, `${rot} (uma vez só)`); continue }
+      await dormir(15000) // o ERP termina o que estava em andamento (demora: o proxy segura a resposta 30 s)
+      await garantirErpRealNaPortaAlternativa()
+      await envelhecerBaixa(v.pedidoId, 40)
+      const fim = await ate(async () => { const x = await baixaDoVendas(v.pedidoId); return x?.status === 'ok' ? x : null }, 150000, 3000)
+      const x = await baixaDoVendas(v.pedidoId)
+      conferir(zz.rotulo, 'Vendas › Integrações › Baixas', `${rot}: o job conferiu no ERP e a baixa fechou ok`, 'ok', fim ? 'ok' : String(x?.status), x?.ultimo_erro ?? undefined)
+      const regs = await q(erpDb, `select count(*) n from public.venda_integracao_pedidos where loja_id = $1 and pedido_ref = $2`, [zz.erpId, v.pedidoId])
+      // gateway502/demora: o ERP recebeu UMA vez e o Vendas não reenviou; os "nada": chegou UMA vez só, no reenvio depois da prova
+      conferir(zz.rotulo, 'ERP › Registro de pedidos', `${rot}: o ERP recebeu o pedido uma vez só (sem reenvio em dobro)`, '1', String(regs[0].n))
+      v.depois = await pontoErp(zz.erpId)
+      await conferirBaixaProprio(v, `${rot} (uma vez só)`)
+    }
+  } finally {
+    modoProxy = 'passa'
+    proxy.closeAllConnections(); await new Promise((ok) => proxy.close(() => ok(null)))
+    await derrubarErpRealDaPortaAlternativa()
+    await subirErp(); await aquecerErp()
+  }
 }
 
 // ---------- fase estorno ----------
@@ -564,14 +691,17 @@ try {
   await prepararVendas(alvo)
   const precisaQueda = FASES.has('queda')
   const precisaEstorno = FASES.has('estorno')
+  const precisaIncerto = FASES.has('incerto')
   // ciclo curto do job (a fila de estorno anda no mesmo ciclo da baixa); sem restringir a loja: o estorno cobre ZZ e ODARA
   const idZz = (await q(vendas, `select id from public.stores where slug = $1`, [LOJAS[0].slug]))[0].id
   const idsAlvo = (await q(vendas, `select id from public.stores where slug = any($1)`, [alvo.map((l) => l.slug)])).map((x) => x.id).join(',')
-  const retry = { DISABLE_BAIXA_RETRY: '0', DISABLE_FISCAL_RETRANSMISSAO: '0', BAIXA_RETRY_SO_LOJA: idZz, ESTORNO_SO_LOJAS: idsAlvo }
-  await garantirApps(precisaQueda ? { ...retry, BAIXA_RETRY_INTERVALO_MS: '10000', BAIXA_ESTOQUE_TIMEOUT_MS: '8000' } : precisaEstorno ? { ...retry, BAIXA_RETRY_INTERVALO_MS: '5000', BAIXA_ESTOQUE_TIMEOUT_MS: '60000' } : {}, true)
+  // DISABLE_BAIXA_CONFERE_INCERTO=0: o job que confere o incerto no ERP (ticket 34) fica ligado só nesta rodada
+  const retry = { DISABLE_BAIXA_RETRY: '0', DISABLE_FISCAL_RETRANSMISSAO: '0', DISABLE_BAIXA_CONFERE_INCERTO: '0', BAIXA_RETRY_SO_LOJA: idZz, ESTORNO_SO_LOJAS: idsAlvo }
+  await garantirApps(precisaQueda || precisaIncerto ? { ...retry, BAIXA_RETRY_INTERVALO_MS: '10000', BAIXA_ESTOQUE_TIMEOUT_MS: '8000' } : precisaEstorno ? { ...retry, BAIXA_RETRY_INTERVALO_MS: '5000', BAIXA_ESTOQUE_TIMEOUT_MS: '60000' } : {}, true)
   if (FASES.has('lojas')) await faseLojas(sim, alvo)
   if (FASES.has('estorno') && LOJAS_ALVO.has('zz')) await faseEstorno(LOJAS[0])
   if (FASES.has('estorno') && LOJAS_ALVO.has('zz')) await faseCancelamentos(LOJAS[0], LOJAS_ALVO.has('odara') ? LOJAS[1] : null)
+  if (precisaIncerto && LOJAS_ALVO.has('zz')) await faseIncerto(LOJAS[0])
   if (precisaQueda && LOJAS_ALVO.has('zz')) await faseQueda(LOJAS[0])
 } catch (e) {
   falhas.push({ tipo: 'erro-http-requisicao', gravidade: 2, loja: '-', cargo: 'robô', tamanho: '-', tela: '-', passo: 'execução do robô', esperado: 'rodar até o fim', mostrado: (e as Error).message.split('\n')[0], print: '' })
