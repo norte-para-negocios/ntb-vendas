@@ -1,5 +1,5 @@
 // lib/reports/painelDia.ts — análise do dia (pura, sem I/O): alimenta o Excel e o relatório impresso.
-import { agruparPorConta, chaveContaPaga, decomporVenda, valorFaturado, CORTESIA } from '../faturamento';
+import { agruparPorConta, chaveContaPaga, contaComoPaga, decomporVenda, valorFaturado, CORTESIA } from '../faturamento';
 import type { Order } from '@/types';
 import type { FechamentoData } from './fechamentoXlsx';
 import { groupSales, type GroupRow } from './groupSales';
@@ -81,6 +81,17 @@ export function montarPainel(d: FechamentoData, nomeCategoria: (id: string) => s
     taxa += Number(t.resumo.service_fee_total ?? 0);
   });
 
+  // Contas pagas sem turno de caixa (sem cash_shift_id no pagamento) não estão em nenhum resumo de turno: entram pelas próprias vendas,
+  // o mesmo conjunto da aba Vendas do arquivo. Conta de OUTRO turno continua só no resumo desse turno.
+  const foraDeTurno = d.vendas.filter((o) => !(o.payment_details as { cash_shift_id?: string } | null)?.cash_shift_id);
+  if (foraDeTurno.length) {
+    const pg = somarPagamentos(foraDeTurno);
+    Object.entries(pg.formas).forEach(([k, v]) => { formasTot[k] = (formasTot[k] ?? 0) + v; });
+    Object.entries(pg.cartoes).forEach(([k, v]) => { cartoesTot[k] = (cartoesTot[k] ?? 0) + v; });
+    contas += pg.contas; recebido += pg.recebido;
+    taxa += taxaDasVendas(foraDeTurno);
+  }
+
   const credito = Object.entries(cartoesTot).filter(([k]) => k.startsWith('CREDIT|')).reduce((s, [, v]) => s + Number(v), 0);
   const debito = Object.entries(cartoesTot).filter(([k]) => k.startsWith('DEBIT|')).reduce((s, [, v]) => s + Number(v), 0);
   const { itens, ...analise } = analiseDeVendas(d.vendas, nomeCategoria);
@@ -113,13 +124,19 @@ function somarPagamentos(vendas: Order[]) {
   const vistas = new Set<string>();
   let contas = 0, recebido = 0;
   vendas.filter((o) => o.status !== 'canceled').forEach((o) => {
-    const methods = (o.payment_details as Pd)?.methods;
-    if (!Array.isArray(methods) || methods.length === 0) return;
-    const conta = chaveContaPaga(o as never);
-    if (vistas.has(conta)) return;
-    vistas.add(conta);
+    const chave = chaveContaPaga(o as never);
+    if (vistas.has(chave)) return;
+    vistas.add(chave);
+    const rawMethods = (o.payment_details as Pd)?.methods;
+    // Conta sem forma de pagamento gravada (venda antiga): conta e soma pelo valor faturado, como a tela (lib/faturamento.ts), sem inventar forma.
+    if (!Array.isArray(rawMethods) || rawMethods.length === 0) {
+      const sem = contaComoPaga(o as never);
+      if (sem.conta) { contas += 1; recebido += sem.recebido; }
+      return;
+    }
+    const methods = rawMethods;
     // Cortesia não é faturamento: aparece na forma "Cortesia", mas fora do recebido e da contagem de contas.
-    if (valorFaturado(o as never) > 0) contas += 1;
+    if (contaComoPaga(o as never).conta) contas += 1;
     methods.forEach((m) => {
       const v = Number(m.amount) || 0;
       if (m.method !== CORTESIA) recebido += v;

@@ -55,6 +55,15 @@ export function valorFaturado(o: VendaLike): number {
   return arred(somaItens(ativos(o)));
 }
 
+/**
+ * Regra única de contagem (ticket 32, F-05): a conta paga conta igual na tela, no Excel e no PDF. O valor é o faturado
+ * (venda sem forma de pagamento gravada vale o total gravado ou os itens) e só conta quando é maior que zero (cortesia e conta zerada não contam).
+ */
+export function contaComoPaga(o: VendaLike): { conta: boolean; recebido: number } {
+  const recebido = valorFaturado(o);
+  return { conta: recebido > 0, recebido };
+}
+
 const diaSP = (iso: string): string => new Date(iso).toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
 
 /**
