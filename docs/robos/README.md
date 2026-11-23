@@ -258,6 +258,7 @@ Em cada loja (Sertão, ODARA, ZZ): `dono`, `gerente`, `caixa`, `garcom` (`<cargo
 - **Fase `queda`**: o robô sobe o Vendas com `DISABLE_BAIXA_RETRY=0`, `DISABLE_FISCAL_RETRANSMISSAO=0`, `BAIXA_RETRY_SO_LOJA=<ZZ>`, `BAIXA_RETRY_INTERVALO_MS=10000` e `BAIXA_ESTOQUE_TIMEOUT_MS=8000`
   (só nesta rodada e só no processo filho; o `.env.local` não muda; o job fiscal liga junto porque o de baixa exige os dois). ERP derrubado = conexão recusada = outbox `erro` retentável,
   reenviada pelo job quando o ERP volta, sem baixa em dobro. ERP congelado no meio (SIGSTOP) = `incerto`, que o job NÃO reenvia; o pedido abortado não grava nada no ERP (o gerente confere e reenvia).
+- **Fase `incerto` (ticket 34)**: um proxy no lugar do ERP (porta 3107; o ERP de verdade sobe em 3111 só nesta fase) reproduz 502 com o ERP tendo processado, 502 sem chegar, demora além do prazo, conexão pendurada e resposta 200 sem a saída concluída. A baixa nunca fica `ok` na hora; depois de recuar o envio em 40 min na cópia local, o job confere no ERP (`GET .../status`) e fecha ok ou reenvia uma vez só. Sertão com Omie bloqueado: saída em Erro/OP na fila = `incerto`, não `ok`.
 - **Banco local do ERP (a cópia, nunca a produção)**: o robô aplica, só no banco local e idempotente, `grant ... to service_role` no schema `public` e um índice único para cada
   `ON CONFLICT (...)` usado pelas funções do ERP. Numa cópia restaurada de um dump antigo faltavam esses grants e 61 tabelas estavam sem PK/unique (a baixa do Vendas falhava com
   "permission denied for schema public" e "no unique or exclusion constraint matching the ON CONFLICT"); com o dump atual o restore vem sadio e o ajuste não muda nada. A causa provável é
@@ -265,7 +266,7 @@ Em cada loja (Sertão, ODARA, ZZ): `dono`, `gerente`, `caixa`, `garcom` (`<cargo
 - **Regras do código vistas ao vivo**: (1) só nota de PRODUÇÃO cancelada estorna a venda no ERP (`app/api/fiscal/cancelar`); em homologação só a nota é cancelada e a baixa fica; o robô prova o estorno
   pondo a ZZ em "produção" só contra o simulador local. (2) Loja de Omie (Sertão) com Omie bloqueado: nada no ledger próprio; cada item que não é serviço (tipo 09) grava 1 saída em `movimentos`
   com status Erro e item com estrutura vai para `vendas_integracao_fila` (Pendente); o Vendas marca a baixa `ok` ("o Estoque reenvia sozinho"). (3) Taxa de Serviço lançada pelo Vendas é item de serviço no ERP (sem estoque).
-- **Limites**: o PDF do cupom falha na cópia (sem Storage); o job de conferir incertos (`DISABLE_BAIXA_CONFERE_INCERTO`) continua desligado; o `next dev` do ERP às vezes sai na 1ª vez só para mostrar um aviso de
+- **Limites**: o PDF do cupom falha na cópia (sem Storage); o job de conferir incertos (`DISABLE_BAIXA_CONFERE_INCERTO`) fica desligado no `.env.local` e o robô o liga só na fase `incerto`; o `next dev` do ERP às vezes sai na 1ª vez só para mostrar um aviso de
   atualização do Next (o robô tenta de novo, até 3 vezes).
 - **Tipos dos robôs**: o `tsconfig.json` da raiz exclui `e2e`, então o `tsc --noEmit` dele não olha os robôs. Para isso existe `e2e/robo/tsconfig.json` (ES2020, `allowImportingTsExtensions`,
   strict, noEmit; `e2e/robo/tipos-minimos.d.ts` dá o mínimo do `pg`, que não tem `@types`). Rode `npm run typecheck:robo` (precisa passar com 0 erros) junto de `npx tsc --noEmit`.

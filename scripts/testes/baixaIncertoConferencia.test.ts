@@ -20,7 +20,7 @@ const envio = (recebidoEm: string, concluidoEm: string | null, itens: object[]) 
 // O incerto por timeout é reconhecido pela mensagem de classificarErroDeRede.
 assert.ok(ehIncertoPorTimeout(timeout()));
 assert.ok(timeout().erro!.startsWith(MSG_INCERTO_TIMEOUT));
-assert.equal(ehIncertoPorTimeout({ codigo: 'A', status: 'incerto', retentavel: false, tentativas: 1, erro: 'O Estoque respondeu HTTP 502' }), false);
+assert.equal(ehIncertoPorTimeout({ codigo: 'A', status: 'incerto', retentavel: false, tentativas: 1, erro: 'O Estoque respondeu HTTP 502' }), false); // (o 502 é conferido por ehIncertoConferivel)
 assert.equal(ehIncertoPorTimeout({ codigo: 'A', status: 'erro', retentavel: true, tentativas: 1, erro: MSG_INCERTO_TIMEOUT }), false);
 
 // 1. Estoque processou (OP criada e saída concluída) -> ok, sem reenvio.
@@ -78,8 +78,10 @@ for (const s of [null, {}, { versao: 2, envios: [] }, { versao: 1 }, { versao: 1
 assert.equal(decidirIncerto(timeout(), null, status([])).acao, 'manter');
 assert.equal(decidirIncerto(timeout(), 'lixo', status([])).acao, 'manter');
 
-// 10. Item que não é incerto por timeout nunca é mexido.
-assert.equal(decidirIncerto({ codigo: 'A', status: 'incerto', retentavel: false, tentativas: 1, erro: 'O Estoque respondeu HTTP 500' }, ENVIO, status([])).acao, 'manter');
+// 10. Só é conferido o incerto por falta de resposta (timeout, 5xx, rede) ou saída pendente; o resto (o Estoque respondeu com dúvida) nunca é mexido.
+// (ticket 34, F-08: o HTTP 5xx passou a ser conferido; o 502 do Sertão ficava incerto para sempre. Ver baixaConferenciaItem.test.ts)
+assert.equal(decidirIncerto({ codigo: 'A', status: 'incerto', retentavel: false, tentativas: 1, erro: 'OP criada, mas sem local de estoque para a saída' }, ENVIO, status([])).acao, 'manter');
+assert.equal(decidirIncerto({ codigo: 'A', status: 'incerto', retentavel: false, tentativas: 1, erro: 'Falha na ordem de produção' }, ENVIO, status([])).acao, 'manter');
 assert.equal(decidirIncerto({ codigo: 'A', status: 'ok', retentavel: false, tentativas: 1 }, ENVIO, status([])).acao, 'manter');
 
 // 11. aplicarDecisoesIncerto: com algum 'manter', só os ok entram (nenhum reenvio).

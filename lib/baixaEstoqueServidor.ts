@@ -5,7 +5,7 @@ import { setorDoItem, localEstoqueDoItem } from '@/lib/setores';
 import {
   indicesParaReenviar, interpretarResposta, resultadoDeFalhaDeRede, mesclarResultados, statusDaBaixa, proximaTentativa,
   resumoDoErro, marcarIncertosComoConferidos, marcarEnvioInterrompido, MAX_TENTATIVAS,
-  ehIncertoPorTimeout, decidirIncerto, aplicarDecisoesIncerto, IDADE_MINIMA_CONFERENCIA_MS,
+  ehIncertoConferivel, decidirIncerto, aplicarDecisoesIncerto, IDADE_MINIMA_CONFERENCIA_MS,
   type ItemBaixa, type ResultadoItem, type StatusBaixa, type DecisaoIncerto,
 } from '@/lib/baixaEstoque';
 
@@ -261,7 +261,7 @@ export async function consultarStatusEstoque(url: string, chave: string, pedidoR
 export interface ResumoConferencia { conferidas: number; resolvidasOk: number; reabertas: number }
 
 /**
- * Baixas 'incerto' POR TIMEOUT com mais de 10 min: pergunta ao Estoque o que aconteceu com o pedido e, item a item,
+ * Baixas 'incerto' sem resposta do Estoque (timeout, 502/5xx, rede, interrompido) ou com a saída/OP ainda pendentes lá, com mais de 10 min: pergunta ao Estoque o que aconteceu com o pedido e, item a item,
  * marca ok (o Estoque processou) ou volta a erro retentável (provado que nada foi gravado: o reenvio normal do job
  * cuida). Sem resposta do Estoque ou com qualquer dúvida, continua incerto e só volta a perguntar mais tarde
  * (proxima_tentativa, que a linha incerta não usava). Nunca reenvia nada aqui.
@@ -289,8 +289,8 @@ export async function conferirIncertosPorTimeout(admin: SupabaseClient, soLoja: 
     };
     try {
       const resultadoAtual = (linha.resultado ?? []) as (ResultadoItem | null)[];
-      const indices = resultadoAtual.map((r, i) => (ehIncertoPorTimeout(r) ? i : -1)).filter((i) => i >= 0);
-      if (!indices.length) { await adiar(60 * 24 * 30); continue; } // incerto por outro motivo: é do gerente
+      const indices = resultadoAtual.map((r, i) => (ehIncertoConferivel(r) ? i : -1)).filter((i) => i >= 0);
+      if (!indices.length) { await adiar(60 * 24 * 30); continue; } // incerto por outro motivo (o Estoque respondeu com dúvida): é do gerente
 
       if (!segredos.has(linha.store_id)) {
         const { data: sec } = await admin.from('store_ntb_estoque_secrets').select('ntb_estoque_url, ntb_estoque_api_key, ativo').eq('store_id', linha.store_id).maybeSingle();

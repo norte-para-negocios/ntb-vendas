@@ -457,7 +457,7 @@ async function iniciarProxyErp() {
         res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(j)); return
       }
       res.writeHead(r.status, { 'content-type': r.headers.get('content-type') ?? 'application/json' }); res.end(txt)
-    } catch { try { res.destroy() } catch {} }
+    } catch { res.destroy() /* o proxy do robô só simula a falha: conexão derrubada = o Vendas vê erro de rede */ }
   })
   await new Promise<void>((ok) => srv.listen(PORTA_ERP_LOCAL, '127.0.0.1', ok))
   return srv

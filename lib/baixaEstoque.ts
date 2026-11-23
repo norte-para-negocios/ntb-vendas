@@ -7,6 +7,9 @@
 //   - 'ok'      : o Estoque processou (a fila/cron DELE cuida do que ficou pendente). Nunca reenvia.
 //   - 'erro'    : comprovadamente NADA foi gravado (retentavel=true) -> pode reenviar sozinho, com backoff.
 //   - 'incerto' : pode ter gravado (timeout, 5xx, OP criada sem a saída...) -> NUNCA reenvia sozinho; o gerente confere.
+// 'ok' só vale com a resposta do Estoque conferida item por item (ticket 34, F-09): OP feita E saída concluída. OP na fila ou saída em
+// Erro/Sem CMC/Na fila/Processando é `incerto` (causa 'pendente_no_estoque'): o Estoque conclui sozinho, o job do Vendas confere depois
+// (decidirIncerto) e só então vira ok. O incerto por falta de resposta (timeout, 5xx, rede) também é conferido, não só o de timeout (F-08).
 // Sem dependência de Supabase/Next: testado em scripts/testes/baixaEstoque.test.ts.
 
 export type StatusItem = 'ok' | 'erro' | 'incerto';
@@ -25,6 +28,14 @@ export interface ItemBaixa {
   comNota?: boolean;
 }
 
+/**
+ * Por que o item ficou `incerto` (campo novo, ticket 34; linhas antigas não têm e são reconhecidas pela mensagem):
+ *  - 'sem_resposta'         : o Estoque não respondeu direito (timeout, 5xx, rede no meio, envio interrompido, resposta incompleta);
+ *  - 'pendente_no_estoque'  : o Estoque respondeu, mas a OP está na fila ou a saída ainda não concluiu.
+ * Os dois são conferidos sozinhos no Estoque (GET status); qualquer outro incerto é do gerente.
+ */
+export type CausaIncerto = 'sem_resposta' | 'pendente_no_estoque';
+
 export interface ResultadoItem {
   codigo: string;
   status: StatusItem;
@@ -38,6 +49,7 @@ export interface ResultadoItem {
   baixa?: string;
   /** Início do envio que gerou este resultado (02/11/2026; resultados antigos não têm). */
   enviadoEm?: string;
+  causa?: CausaIncerto;
 }
 
 /** Item como o Estoque devolve (loja real: com op/baixa; loja de teste: só ok/nCodOP/erro). */
@@ -48,15 +60,24 @@ export interface RespostaItemEstoque {
   op?: 'criada' | 'sem_estrutura' | 'na_fila' | 'erro' | 'pulada';
   baixa?: string;
   erro?: string;
+  /** Situação do item no Estoque AGORA (GET status, ticket 34): o que o cron do Estoque concluiu depois da resposta. */
+  atual?: { baixa?: string; op?: 'criada' };
 }
 
-type Classificacao = Pick<ResultadoItem, 'status' | 'retentavel' | 'erro' | 'detalhe' | 'nCodOP' | 'op' | 'baixa'>;
+type Classificacao = Pick<ResultadoItem, 'status' | 'retentavel' | 'erro' | 'detalhe' | 'nCodOP' | 'op' | 'baixa' | 'causa'>;
 
 const SEM_ESTRUTURA = /n.o possui nenhum item na sua estrutura|estrutura preenchida|sem estrutura/i;
 const SEM_LOCAL = 'sem local de estoque';
 
-const incerto = (r: RespostaItemEstoque, erro: string, detalhe?: string): Classificacao =>
-  ({ status: 'incerto', retentavel: false, erro, detalhe, nCodOP: r.nCodOP, op: r.op, baixa: r.baixa });
+const incerto = (r: RespostaItemEstoque, erro: string, detalhe?: string, causa?: CausaIncerto): Classificacao =>
+  ({ status: 'incerto', retentavel: false, erro, detalhe, nCodOP: r.nCodOP, op: r.op, baixa: r.baixa, ...(causa ? { causa } : {}) });
+const semResposta = (r: RespostaItemEstoque, erro: string, detalhe?: string) => incerto(r, erro, detalhe, 'sem_resposta');
+/** Saída que o Estoque confirma como feita (serviço, tipo 09, não mexe em estoque). */
+const SAIDA_CONCLUIDA = new Set(['Concluido', 'Serviço (sem estoque)']);
+const pendenteNoEstoque = (r: RespostaItemEstoque): Classificacao => {
+  const motivo = r.op === 'na_fila' ? 'a ordem de produção ainda está na fila do Estoque' : `a saída de estoque ainda não concluiu (${r.baixa ?? 'sem informação'})`;
+  return incerto(r, `O Estoque ainda não confirmou o item: ${motivo}`, 'O Estoque tenta de novo sozinho; o Vendas confere depois. Não reenvie (duplicaria).', 'pendente_no_estoque');
+};
 const falhaRetentavel = (r: RespostaItemEstoque, erro: string): Classificacao =>
   ({ status: 'erro', retentavel: true, erro, nCodOP: r.nCodOP, op: r.op, baixa: r.baixa });
 const certo = (r: RespostaItemEstoque, detalhe?: string): Classificacao =>
@@ -85,12 +106,15 @@ export function classificarItemEstoque(r: RespostaItemEstoque): Classificacao {
     case 'sem_estrutura':
       // Sem OP (revenda) e sem local: nem OP nem saída foram gravadas.
       if (r.baixa === SEM_LOCAL) return falhaRetentavel(r, 'Sem local de estoque para a saída (configure em Locais de preparo ou no Estoque)');
-      return certo(r, 'Produto sem estrutura (revenda): só a saída.');
+      if (r.baixa !== undefined && SAIDA_CONCLUIDA.has(r.baixa)) return certo(r, 'Produto sem estrutura (revenda): só a saída.');
+      return pendenteNoEstoque(r);
     case 'criada':
     case 'na_fila':
       // OP criada (ou na fila do Estoque) mas a saída não saiu por falta de local: reenviar criaria outra OP.
       if (r.baixa === SEM_LOCAL) return incerto(r, 'OP criada, mas sem local de estoque para a saída', 'Faça a saída no Estoque ou configure o local; não reenvie (duplicaria a OP).');
-      return certo(r, r.op === 'na_fila' ? 'OP na fila do Estoque (ele reenvia sozinho).' : r.baixa && r.baixa !== 'Concluido' ? `Saída em ${r.baixa}: o Estoque tenta de novo sozinho.` : undefined);
+      // F-09: ok só com a OP feita e a saída concluída. OP na fila ou saída em Erro/Sem CMC/Na fila/Processando/sem informação ainda não é baixa.
+      if (r.op === 'criada' && r.baixa !== undefined && SAIDA_CONCLUIDA.has(r.baixa)) return certo(r);
+      return pendenteNoEstoque(r);
     default:
       return incerto(r, erro ?? 'Resposta desconhecida do Estoque');
   }
@@ -117,25 +141,27 @@ export function interpretarResposta(status: number, json: unknown, codigosEnviad
   if (status === 200 && Array.isArray(corpo?.resultados)) {
     return codigosEnviados.map((codigo, i) => {
       const r = corpo!.resultados![i];
-      if (!r) return comTentativa(incerto({}, 'O Estoque não devolveu o resultado deste item', 'Confira no Estoque antes de reenviar.'), codigo, tentativas);
+      if (!r) return comTentativa(semResposta({}, 'O Estoque não devolveu o resultado deste item', 'Confira no Estoque antes de reenviar.'), codigo, tentativas);
+      // Conferência item por item: o resultado da posição tem de ser do MESMO código enviado; senão não vale para este item.
+      if (r.codigo !== undefined && r.codigo !== codigo) return comTentativa(semResposta({}, 'O Estoque não devolveu o resultado deste item', 'O resultado da posição era de outro produto; confira no Estoque antes de reenviar.'), codigo, tentativas);
       return comTentativa(classificarItemEstoque(r), codigo, tentativas);
     });
   }
   const msg = corpo?.error || `O Estoque respondeu HTTP ${status}`;
   if (status === 200) {
-    return codigosEnviados.map((codigo) => comTentativa(incerto({}, 'Resposta do Estoque sem a lista de itens', 'Confira no Estoque antes de reenviar.'), codigo, tentativas));
+    return codigosEnviados.map((codigo) => comTentativa(semResposta({}, 'Resposta do Estoque sem a lista de itens', 'Confira no Estoque antes de reenviar.'), codigo, tentativas));
   }
   // 4xx: recusado antes de processar (chave inválida, rota/URL errada): reenviar depois é seguro.
   if (status >= 400 && status < 500) return codigosEnviados.map((codigo) => comTentativa(falhaRetentavel({}, msg), codigo, tentativas));
   // 5xx: a rota pode ter rodado parte dos itens antes de cair.
-  return codigosEnviados.map((codigo) => comTentativa(incerto({}, msg, 'O Estoque pode ter processado parte dos itens; confira antes de reenviar.'), codigo, tentativas));
+  return codigosEnviados.map((codigo) => comTentativa(semResposta({}, msg, 'O Estoque pode ter processado parte dos itens; confira antes de reenviar.'), codigo, tentativas));
 }
 
 /** Falha de transporte (sem resposta HTTP) -> resultado por item. */
 export function resultadoDeFalhaDeRede(err: unknown, codigosEnviados: string[], tentativas = 1): ResultadoItem[] {
   const { ambiguo, mensagem } = classificarErroDeRede(err);
   return codigosEnviados.map((codigo) => comTentativa(
-    ambiguo ? incerto({}, mensagem, 'Pode ter chegado ao Estoque; confira antes de reenviar.') : falhaRetentavel({}, mensagem),
+    ambiguo ? semResposta({}, mensagem, 'Pode ter chegado ao Estoque; confira antes de reenviar.') : falhaRetentavel({}, mensagem),
     codigo, tentativas,
   ));
 }
@@ -182,7 +208,7 @@ export function proximaTentativa(tentativas: number, agora: number = Date.now())
 /** O gerente conferiu no Estoque: o que estava incerto passa a ok (fica registrado quem). */
 export function marcarIncertosComoConferidos(resultado: (ResultadoItem | null)[], quem: string): (ResultadoItem | null)[] {
   return resultado.map((r) => (r && r.status === 'incerto'
-    ? { ...r, status: 'ok' as const, retentavel: false, detalhe: `Conferido no Estoque por ${quem}`, erro: undefined }
+    ? { ...r, status: 'ok' as const, retentavel: false, detalhe: `Conferido no Estoque por ${quem}`, erro: undefined, causa: undefined }
     : r));
 }
 
@@ -192,7 +218,7 @@ export function marcarEnvioInterrompido(resultado: (ResultadoItem | null)[], ind
   for (const i of indices) {
     out[i] = {
       codigo: itens[i]?.codigo ?? out[i]?.codigo ?? '?',
-      status: 'incerto', retentavel: false, tentativas: Math.max(1, out[i]?.tentativas ?? 0),
+      status: 'incerto', retentavel: false, tentativas: Math.max(1, out[i]?.tentativas ?? 0), causa: 'sem_resposta',
       erro: 'O envio foi interrompido (servidor reiniciou); o Estoque pode ter processado',
       detalhe: 'Confira no Estoque antes de reenviar.',
     };
@@ -227,6 +253,20 @@ export function ehIncertoPorTimeout(r: ResultadoItem | null | undefined): boolea
   return !!r && r.status === 'incerto' && (r.erro ?? '').startsWith(MSG_INCERTO_TIMEOUT);
 }
 
+// Mensagens gravadas ANTES do campo `causa` (as baixas incertas do Sertão de 01/11 e 05/11 só têm o texto).
+const MSG_SEM_RESPOSTA_ANTIGA = /^(O Estoque respondeu HTTP 5\d\d|Falha de rede no meio do envio|O envio foi interrompido|Resposta do Estoque sem a lista de itens|O Estoque não devolveu o resultado deste item)/;
+
+/**
+ * Incerto que o job confere sozinho no Estoque (F-08): faltou resposta (timeout, 5xx como o 502, rede no meio, envio interrompido,
+ * resposta incompleta) ou o Estoque respondeu mas a saída/OP ainda não estava concluída. O que o Estoque respondeu COM dúvida
+ * (OP criada sem local, OP com erro...) segue sendo do gerente.
+ */
+export function ehIncertoConferivel(r: ResultadoItem | null | undefined): boolean {
+  if (!r || r.status !== 'incerto') return false;
+  if (r.causa === 'sem_resposta' || r.causa === 'pendente_no_estoque') return true;
+  return ehIncertoPorTimeout(r) || MSG_SEM_RESPOSTA_ANTIGA.test(r.erro ?? '');
+}
+
 export interface EnvioNoEstoque { recebidoEm: string; concluidoEm: string | null; itens: (RespostaItemEstoque & { codigo: string })[] }
 export interface StatusPedidoNoEstoque {
   versao: number; primeiroRegistro: string | null; ultimoRegistro: string | null; envios: EnvioNoEstoque[];
@@ -253,7 +293,7 @@ function statusValido(s: unknown): s is StatusPedidoNoEstoque {
  *    loja antes E depois do envio (prova de que um envio que chegou estaria lá). Senão manter.
  */
 export function decidirIncerto(item: ResultadoItem, enviadoEm: string | null | undefined, status: unknown): DecisaoIncerto {
-  if (!ehIncertoPorTimeout(item)) return manter('Não é incerto por tempo esgotado', 60 * 24 * 30);
+  if (!ehIncertoConferivel(item)) return manter('Este incerto é do gerente (o Estoque respondeu com dúvida)', 60 * 24 * 30);
   if (!statusValido(status)) return manter('Resposta do Estoque sem o formato esperado', 60);
   const envio = enviadoEm ? Date.parse(enviadoEm) : NaN;
   if (Number.isNaN(envio)) return manter('Sem a hora do envio', 60 * 24 * 30);
@@ -264,17 +304,24 @@ export function decidirIncerto(item: ResultadoItem, enviadoEm: string | null | u
   if (comItem.some((e) => !e.concluidoEm)) return manter('O Estoque ainda está processando este envio (ou parou no meio)', 15);
 
   const ultimo = comItem[comItem.length - 1];
+  const pendente = item.causa === 'pendente_no_estoque';
+  if (pendente && !ultimo) return manter('O Estoque não tem o envio deste item', 60);
   if (ultimo) {
     const r = ultimo.itens.find((i) => i && i.codigo === item.codigo)!;
     if (typeof r.ok !== 'boolean') return manter('O Estoque registrou o envio mas não o resultado deste item', 60 * 24);
-    const c = classificarItemEstoque(r);
+    // O que o cron do Estoque concluiu depois da resposta (`atual`) vale por cima do que ficou gravado na hora.
+    const c = classificarItemEstoque({ ...r, ...(r.atual?.baixa !== undefined ? { baixa: r.atual.baixa } : {}), ...(r.atual?.op ? { op: r.atual.op } : {}) });
     if (c.status === 'ok') {
       return {
         acao: 'ok', motivo: 'O Estoque processou este item',
-        resultado: { ...item, ...c, status: 'ok', retentavel: false, erro: undefined, detalhe: `Conferido sozinho no Estoque${c.detalhe ? `: ${c.detalhe}` : ''}` },
+        resultado: { ...item, ...c, status: 'ok', retentavel: false, erro: undefined, causa: undefined, detalhe: `Conferido sozinho no Estoque${c.detalhe ? `: ${c.detalhe}` : ''}` },
       };
     }
+    // Saída/OP ainda pendentes no Estoque: pergunta de novo em 30 min (o cron dele conclui; o gerente vê o que sobrar).
+    if (c.causa === 'pendente_no_estoque') return manter(`O Estoque ainda não concluiu: ${c.erro ?? 'saída pendente'}`, 30);
     if (c.status === 'incerto') return manter(`O Estoque processou com dúvida: ${c.erro ?? 'confira no Estoque'}`, 60 * 24 * 30);
+    // Incerto por saída pendente NUNCA vira reenvio: o pedido chegou, só a conclusão falta.
+    if (pendente) return manter('O Estoque recebeu o pedido; só falta ele concluir', 30);
     // c.status === 'erro' (nada gravado naquele envio): cai na prova abaixo, porque pode ser um envio ANTERIOR.
   }
 
@@ -290,7 +337,7 @@ export function decidirIncerto(item: ResultadoItem, enviadoEm: string | null | u
   return {
     acao: 'erro', motivo: ultimo ? 'O Estoque não gravou este item' : 'O envio não chegou ao Estoque',
     resultado: {
-      ...item, status: 'erro', retentavel: true,
+      ...item, status: 'erro', retentavel: true, causa: undefined,
       erro: ultimo ? 'O Estoque confirmou que não baixou este item' : 'O envio não chegou ao Estoque (conferido)',
       detalhe: 'Conferido sozinho no Estoque: reenvio seguro',
     },
