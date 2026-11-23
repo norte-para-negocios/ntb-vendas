@@ -1966,7 +1966,8 @@ export const mensagemCancelarComSenha = (r: ResultadoCancelarComSenha & { succes
     case 'invalid': return 'Senha não confere.';
     case 'locked': return `Muitas senhas erradas. Espere ${r.seconds ?? 60} s.`;
     case 'ambiguous': return 'Essa senha está repetida na loja. Use outra pessoa para autorizar.';
-    case 'sem_permissao': return `${r.name ?? 'Essa pessoa'} não pode cancelar. Use a senha de um gerente ou caixa.`;
+    // 201 (F-25): o servidor não diz mais quem é o dono da senha; o aviso é o mesmo para qualquer pessoa.
+    case 'sem_permissao': return 'Essa pessoa não pode cancelar. Use a senha de um gerente ou caixa.';
     case 'motivo': return 'Escreva o motivo do cancelamento.';
     case 'itens': return 'Não achei esse item. Atualize a tela.';
     case 'precisa_senha': return 'Passou o tempo para cancelar sem senha. Digite a senha de quem autoriza.';
