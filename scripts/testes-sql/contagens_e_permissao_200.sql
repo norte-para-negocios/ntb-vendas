@@ -6,7 +6,7 @@ do $$
 declare
   s uuid := '00000000-0000-0000-0000-00000000a200'; s2 uuid := '00000000-0000-0000-0000-00000000b200';
   dono uuid; ger uuid; gar uuid; cx uuid; outro uuid;
-  mesa uuid; cat uuid; prod uuid; ped uuid; ped2 uuid; item uuid; item2 uuid; r jsonb; ok boolean; h jsonb; nota_ped uuid;
+  mesa uuid; cat uuid; prod uuid; ped uuid; ped2 uuid; ped_b uuid; item_b uuid; item uuid; item2 uuid; r jsonb; ok boolean; h jsonb; nota_ped uuid;
 begin
   insert into stores (id, name, slug, config) values (s, 'T200', 't200', '{}'), (s2, 'T200b', 't200b', '{}');
   insert into store_users (store_id, name, email, password, role, permissions) values (s, 'Dono200', 'dono@t200', 'pw-dono', 'owner', '{}') returning id into dono;
@@ -20,7 +20,7 @@ begin
   insert into categories (store_id, name) values (s, 'C200') returning id into cat;
   insert into products (store_id, category_id, name, price) values (s, cat, 'P200', 10) returning id into prod;
 
-  -- ---------- F-22: item de pedido pago não cancela; pedido aberto cancela como antes ----------
+  -- ---------- F-22: item de pedido de mesa pago não cancela; pedido aberto cancela como antes ----------
   insert into orders (store_id, table_id, order_type, status, payment_details) values
     (s, mesa, 'table', 'delivered', jsonb_build_object('payment_id', 'pg200', 'total', 10, 'methods', jsonb_build_array(jsonb_build_object('method', 'PIX', 'amount', 10)))) returning id into ped;
   insert into order_items (order_id, product_id, quantity, status, price_at_time, store_id) values (ped, prod, 1, 'delivered', 10, s) returning id into item;
@@ -32,6 +32,14 @@ begin
   -- o aviso de pago vem antes de qualquer conferência de senha (não gasta tentativa)
   r := cancelar_itens_v3(jsonb_build_array(jsonb_build_object('id', item)), 'senha-errada', 'teste pago', 'cancelar_item', null);
   assert r->>'error' = 'pago', 'pago antes de conferir a senha';
+
+  -- balcão pago: o KDS continua cancelando (decisão do Joaquim, opção c)
+  insert into orders (store_id, order_type, status, payment_details) values
+    (s, 'counter', 'preparing', jsonb_build_object('payment_id', 'pg200b', 'total', 10, 'methods', jsonb_build_array(jsonb_build_object('method', 'PIX', 'amount', 10)))) returning id into ped_b;
+  insert into order_items (order_id, product_id, quantity, status, price_at_time, store_id) values (ped_b, prod, 1, 'preparing', 10, s) returning id into item_b;
+  r := cancelar_itens_v3(jsonb_build_array(jsonb_build_object('id', item_b)), 'pw-ger', 'teste balcao pago', 'cancelar_item', null);
+  assert (r->>'success')::boolean, 'balcão pago: o KDS cancela como hoje: ' || r::text;
+  assert (select status from order_items where id = item_b) = 'canceled';
 
   insert into orders (store_id, table_id, order_type, status) values (s, mesa, 'table', 'pending') returning id into ped2;
   insert into order_items (order_id, product_id, quantity, status, price_at_time, store_id) values (ped2, prod, 1, 'pending', 10, s) returning id into item2;

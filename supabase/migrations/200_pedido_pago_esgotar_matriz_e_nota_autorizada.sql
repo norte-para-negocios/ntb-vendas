@@ -1,5 +1,5 @@
 -- 200 (ticket 36, 23/11/2026): três correções de contagem e permissão do Vendas. Aplicada SÓ na cópia local; NÃO aplicar na produção sem o OK do Joaquim.
---  F-22  cancelar_itens_v3 recusa item de pedido já PAGO (error = 'pago'). Antes aceitava: o item ficava cancelado numa conta paga e o
+--  F-22  cancelar_itens_v3 recusa item de pedido de MESA já PAGO (error = 'pago'; balcão pago continua cancelando pelo KDS, decisão do Joaquim). Antes aceitava: o item ficava cancelado numa conta paga e o
 --        pagamento não mudava. A tela nunca oferece esse cancelamento (venda paga: estornar o pagamento antes), então nada muda para quem
 --        usa só a tela. A recusa vem antes da conferência de senha.
 --  F-23  set_product_sold_out_v2 (por uuid) e set_product_sold_out_v3 (por token) obedecem a matriz de permissões da loja ("esgotar"),
@@ -104,10 +104,11 @@ begin
     return jsonb_build_object('success', false, 'error', 'faturado');
   end if;
 
-  -- 200 (F-22): item de pedido já PAGO não se cancela por aqui (a tela não oferece; o pagamento precisa ser estornado antes).
+  -- 200 (F-22): item de pedido de MESA já PAGO não se cancela por aqui (a tela não oferece; o pagamento precisa ser estornado antes).
+  -- Balcão pago segue como hoje (a Cozinha/Bar cancela item de balcão pago antes de a cozinha terminar; decisão do Joaquim).
   -- Vem antes da conferência de senha: não gasta tentativa nem mostra quem é o dono da senha.
   if exists (select 1 from order_items oi join orders po on po.id = oi.order_id
-              where oi.id = any(v_ids) and oi.status <> 'canceled' and po.payment_details is not null) then
+              where oi.id = any(v_ids) and oi.status <> 'canceled' and po.payment_details is not null and po.order_type = 'table') then
     return jsonb_build_object('success', false, 'error', 'pago');
   end if;
 
