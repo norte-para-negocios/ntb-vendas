@@ -1,7 +1,7 @@
 // Testes da conferência de venda perdida (ticket 22). Casos montados À MÃO a partir da regra em palavras (cabeçalho de perdidas-gabarito.ts).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { conferirVenda, totaisPorLoja, ehFalha, compararMeses, dataDoDump, conferirMesmaNoite, micro, mesSaoPaulo, type VendaVendas, type EncontradoErp, type Contexto } from './perdidas-gabarito.ts'
+import { conferirVenda, totaisPorLoja, ehFalha, compararMeses, dataDoDump, conferirMesmaNoite, micro, mesSaoPaulo, pagoSemCortesiaCent, chaveDaConta, type VendaVendas, type EncontradoErp, type Contexto } from './perdidas-gabarito.ts'
 
 const MARCO = '2026-10-04T14:51:36Z'
 const CTX: Contexto = { modo: 'omie', marco: MARCO, codigosTaxa: new Set(['90875']), custoCent: { A: 500, B: 200 } }
@@ -198,4 +198,39 @@ test('mesSaoPaulo: vira o mês pela hora de São Paulo, não por -3h fixo', () =
   assert.equal(mesSaoPaulo('2026-12-01T03:00:00Z'), '2026-12')
   assert.equal(mesSaoPaulo(new Date('2026-01-01T02:00:00Z')), '2025-12')
   assert.equal(mesSaoPaulo('2026-07-15T12:00:00Z'), '2026-07')
+})
+
+// ---------- ticket 35 (F-11): a cortesia e a taxa lançada não são "valor diferente" ----------
+test('F-11: venda 100% cortesia fica com R$ 0,00 no ERP de propósito (regra do dono de 08/10), não é falha', () => {
+  const v = venda({ loja: 'ODARA', totalCent: 138600, faturavelCent: 138600, cortesiaCent: 152460, pagoCent: 0 })
+  const r = conferirVenda(v, erp({ A: 2, B: 1 }, { faturamento: { linhas: 1, valorCent: 0 } }), CTX_PROPRIO)
+  assert.equal(r.faturamento, 'cortesia')
+  assert.equal(ehFalha(r), false)
+  // 100% cortesia com valor no ERP é falha de verdade
+  assert.equal(conferirVenda(v, erp({ A: 2, B: 1 }, { faturamento: { linhas: 1, valorCent: 5000 } }), CTX_PROPRIO).faturamento, 'valor_diferente')
+})
+
+test('F-11: cortesia parcial tira do valor do ERP, até o tamanho da cortesia; fora dessa faixa é falha', () => {
+  const v = venda({ loja: 'ODARA', totalCent: 16890, faturavelCent: 16890, cortesiaCent: 129, pagoCent: 18579 })
+  assert.equal(conferirVenda(v, erp({ A: 2, B: 1 }, { faturamento: { linhas: 1, valorCent: 16773 } }), CTX_PROPRIO).faturamento, 'cortesia')
+  assert.equal(conferirVenda(v, erp({ A: 2, B: 1 }, { faturamento: { linhas: 1, valorCent: 16890 } }), CTX_PROPRIO).faturamento, 'cortesia')
+  assert.equal(conferirVenda(v, erp({ A: 2, B: 1 }, { faturamento: { linhas: 1, valorCent: 9000 } }), CTX_PROPRIO).faturamento, 'valor_diferente')
+  assert.equal(conferirVenda(v, erp({ A: 2, B: 1 }, { faturamento: { linhas: 1, valorCent: 25000 } }), CTX_PROPRIO).faturamento, 'valor_diferente')
+})
+
+test('F-11: sem cortesia nada muda (o valor errado continua sendo falha)', () => {
+  const v = venda({ loja: 'ODARA', totalCent: 50860, faturavelCent: 50860 })
+  assert.equal(conferirVenda(v, erp({ A: 2, B: 1 }, { faturamento: { linhas: 1, valorCent: 0 } }), CTX_PROPRIO).faturamento, 'valor_diferente')
+})
+
+test('pagoSemCortesiaCent: soma das formas sem a cortesia; sem formas gravadas não dá para saber', () => {
+  assert.deepEqual(pagoSemCortesiaCent({ methods: [{ method: 'CASH', amount: 120 }, { method: 'COURTESY', amount: 0.78 }] }), { pagoCent: 12000, cortesiaCent: 78 })
+  assert.deepEqual(pagoSemCortesiaCent({ methods: [{ method: 'COURTESY', amount: '1524.6' }] }), { pagoCent: 0, cortesiaCent: 152460 })
+  assert.deepEqual(pagoSemCortesiaCent({}), { pagoCent: null, cortesiaCent: 0 })
+  assert.deepEqual(pagoSemCortesiaCent(null), { pagoCent: null, cortesiaCent: 0 })
+})
+
+test('chaveDaConta: pedidos da mesma conta (payment_id) viram uma venda só', () => {
+  assert.equal(chaveDaConta({ payment_id: 'abc' }, 'p1'), chaveDaConta({ payment_id: 'abc' }, 'p2'))
+  assert.notEqual(chaveDaConta({}, 'p1'), chaveDaConta({}, 'p2'))
 })

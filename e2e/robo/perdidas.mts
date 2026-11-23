@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import pg from 'pg'
 import {
-  conferirVenda, totaisPorLoja, ehFalha, compararMeses, conferirMesmaNoite, brl, mesSaoPaulo,
+  conferirVenda, totaisPorLoja, ehFalha, compararMeses, conferirMesmaNoite, brl, mesSaoPaulo, pagoSemCortesiaCent, chaveDaConta,
   type VendaVendas, type EncontradoErp, type Resultado, type ItemEsperado, type Contexto, type Modo,
 } from './perdidas-gabarito.ts'
 
@@ -71,7 +71,7 @@ async function main() {
     meta[lv.name] = { modo, lojaErp: le ? Number(le.id) : null, marco: marcoGlobal, semErp, motivoSemErp: !le ? 'nenhuma loja do ERP com o mesmo CNPJ' : nBaixas === 0 ? 'loja no ERP, mas o Vendas nunca enviou baixa' : '' }
 
     // ---------- Vendas: pedidos, itens, baixa, nota ----------
-    const pedidos = await q(V, `select id, status, total, created_at from public.orders where store_id=$1 and created_at>=$2 and status in ('delivered','canceled') order by created_at`, [lv.id, desde])
+    const pedidos = await q(V, `select id, status, total, created_at, payment_details from public.orders where store_id=$1 and created_at>=$2 and status in ('delivered','canceled') order by created_at`, [lv.id, desde])
     const itens = await q(V, `select oi.order_id, oi.quantity, oi.status, oi.price_at_time, oi.selected_options, p.name pname, p.omie_codigo, p.fee_type
         from public.order_items oi join public.orders o on o.id=oi.order_id left join public.products p on p.id=oi.product_id where o.store_id=$1 and o.created_at>=$2`, [lv.id, desde])
     const codigosTaxa = new Set<string>((await q(V, `select omie_codigo from public.products where store_id=$1 and fee_type is not null and omie_codigo is not null`, [lv.id])).map((r: any) => String(r.omie_codigo)))
@@ -114,6 +114,7 @@ async function main() {
     meta[lv.name].marco = marcoLoja
 
     // ---------- cruzamento ----------
+    const contasDoMes = new Map<string, { criado: string; pagoCent: number; instante: string }>()
     for (const p of pedidos) {
       const esperado: ItemEsperado[] = []
       const semCodigo: { nome: string; qtd: number; valorCent: number }[] = []
@@ -130,7 +131,9 @@ async function main() {
       const n = notas.get(p.id)
       const v: VendaVendas = {
         id: p.id, loja: lv.name, criadoEm: new Date(p.created_at).toISOString(), status: p.status, totalCent: cent(p.total), esperado, semCodigo,
-        faturavelCent: (itensDe.get(p.id) ?? []).filter((i) => i.status !== 'canceled').reduce((a, i) => a + cent(i.price_at_time) * Number(i.quantity), 0),
+        // sem produto de taxa (fee_type): o ERP guarda a taxa à parte (o robô compara valor menos taxa) (ticket 35, F-11)
+        faturavelCent: (itensDe.get(p.id) ?? []).filter((i) => i.status !== 'canceled' && !i.fee_type).reduce((a, i) => a + cent(i.price_at_time) * Number(i.quantity), 0),
+        ...(() => { const x = pagoSemCortesiaCent(p.payment_details); return x.cortesiaCent > 0 ? { cortesiaCent: x.cortesiaCent, pagoCent: x.pagoCent ?? undefined } : {} })(),
         todosCancelados: (itensDe.get(p.id) ?? []).length > 0 && (itensDe.get(p.id) ?? []).every((i) => i.status === 'canceled'),
         baixa: b ? { status: b.status, tentativas: Number(b.tentativas), erro: b.ultimo_erro } : null,
         nota: n ? { status: n.status, chave: n.chave_acesso ?? null, omieStatus: n.omie_status ?? null } : null,
@@ -141,10 +144,15 @@ async function main() {
       resultados.push(r)
       if (ehFalha(r)) falhasPorId.set(r.id, { itens: esperado.map((x) => `${x.codigo} x${x.qtd}`).join('; ') })
       if (p.status === 'delivered' && !semErp) {
-        const mes = mesSaoPaulo(p.created_at)
-        ;((mesesVendas[lv.name] ??= {})[mes] = ((mesesVendas[lv.name] ??= {})[mes] ?? 0) + cent(p.total))
+        // faturamento do Vendas no mês = valor pago por conta, uma vez, no dia do pagamento (regra da tela de Faturamento; ticket 35, F-13)
+        const pagoCent = pagoSemCortesiaCent(p.payment_details).pagoCent ?? cent(p.total)
+        const chave = chaveDaConta(p.payment_details, p.id)
+        const ant = contasDoMes.get(chave)
+        const criado = new Date(p.created_at).toISOString()
+        if (!ant || criado < ant.criado) contasDoMes.set(chave, { criado, pagoCent, instante: (p.payment_details as { pago_em?: string } | null)?.pago_em || criado })
       }
     }
+    for (const c of contasDoMes.values()) { const mes = mesSaoPaulo(c.instante); ;((mesesVendas[lv.name] ??= {})[mes] = ((mesesVendas[lv.name] ??= {})[mes] ?? 0) + c.pagoCent) }
   }
 
   // Sertão: faturamento só existe importado por mês (dimensão `tipo`); compara o mês cheio.
@@ -185,11 +193,11 @@ function relatorio(d: { dataDump: string; desde: string; fim: string; meta: any;
       if (t.porCategoria[k]) L.push(`| ${rot} | ${t.porCategoria[k]} | ${brl(t.valorPorCategoria[k])} |`)
     }
     L.push('', `Efeito no CMV: faltou baixar ${brl(t.cmvPerdidasCent)}; baixa a mais ${brl(t.cmvInfladoCent)}; códigos sem custo conhecido: ${t.semCusto}. Itens sem código (não dão baixa): ${t.semCodigoItens} itens, ${brl(t.semCodigoCent)}.`, '')
-    if (m.modo === 'proprio') L.push(`Faturamento por pedido (vendas_proprio): ok ${t.faturamento.ok}, faltou ${t.faturamento.faltou}, em dobro ${t.faturamento.dobro}, valor diferente ${t.faturamento.valor_diferente}, diferença pequena de arredondamento (até R$ 1,00 e 2%, não é falha) ${t.faturamento.diferenca_pequena}. Nota autorizada no Vendas: chegou ${t.nota.ok}, não chegou ${t.nota.nao_chegou}.`, '')
+    if (m.modo === 'proprio') L.push(`Faturamento por pedido (vendas_proprio): ok ${t.faturamento.ok}, faltou ${t.faturamento.faltou}, em dobro ${t.faturamento.dobro}, valor diferente ${t.faturamento.valor_diferente}, diferença pequena de arredondamento (até R$ 1,00 e 2%, não é falha) ${t.faturamento.diferenca_pequena}, com cortesia (não é faturamento; não é falha) ${t.faturamento.cortesia}. Nota autorizada no Vendas: chegou ${t.nota.ok}, não chegou ${t.nota.nao_chegou}.`, '')
     else if (m.modo === 'omie') L.push(`Faturamento: o ERP do Sertão só tem o mês importado do Omie. Nota autorizada no Vendas: enviada ao Omie ${t.nota.ok}, não enviada ${t.nota.nao_chegou}.`, '')
     const mm = d.meses[t.loja]
     if (mm?.length) {
-      L.push('', '| Mês | Vendas (total dos pedidos) | ERP (importado do Omie) | Diferença |', '|---|---:|---:|---:|')
+      L.push('', '| Mês | Vendas (valor pago por conta, regra da tela de Faturamento) | ERP (importado do Omie: soma das NFC-e enviadas) | Diferença |', '|---|---:|---:|---:|')
       for (const x of mm) L.push(`| ${x.mes}${x.mes <= m.marco.slice(0, 7) ? ' (mês do marco: o ERP traz também o que veio antes do Vendas, não comparável)' : ''} | ${brl(x.vendasCent)} | ${x.erpCent === null ? 'sem dado' : brl(x.erpCent)} | ${x.diferencaCent === null ? '-' : brl(x.diferencaCent)} |`)
     }
     L.push('')
@@ -199,7 +207,7 @@ function relatorio(d: { dataDump: string; desde: string; fim: string; meta: any;
   L.push('| Loja | Pedido | Data (UTC) | Valor | Situação | Itens do pedido | Esperado x encontrado | Motivo provável |', '|---|---|---|---:|---|---|---|---|')
   for (const r of falhas) {
     const dif = [...r.faltou.map((x) => `${x.codigo}: ${x.esperado} x ${x.encontrado}`), ...r.sobrou.map((x) => `${x.codigo}: ${x.esperado} x ${x.encontrado}`)].join('; ')
-    const extra = [!['ok', 'nao_se_aplica', 'diferenca_pequena'].includes(r.faturamento) ? `faturamento ${r.faturamento}: ${r.faturamentoMotivo}` : '', r.nota === 'nao_chegou' ? `nota: ${r.notaMotivo}` : ''].filter(Boolean).join(' | ')
+    const extra = [!['ok', 'nao_se_aplica', 'diferenca_pequena', 'cortesia'].includes(r.faturamento) ? `faturamento ${r.faturamento}: ${r.faturamentoMotivo}` : '', r.nota === 'nao_chegou' ? `nota: ${r.notaMotivo}` : ''].filter(Boolean).join(' | ')
     const sit = ['perdida', 'parcial', 'dobro', 'mista', 'cancelada_com_baixa'].includes(r.categoria) ? r.categoria : 'só faturamento/nota'
     L.push(`| ${esc(r.loja)} | ${r.id} | ${r.criadoEm.slice(0, 16).replace('T', ' ')} | ${brl(r.totalCent)} | ${sit} | ${esc(d.falhasPorId.get(r.id)?.itens ?? '')} | ${esc(dif)} | ${esc([r.motivo, extra].filter(Boolean).join(' | '))} |`)
   }

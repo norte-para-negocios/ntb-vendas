@@ -4,6 +4,7 @@
 //   fase queda : ERP fora do ar (derrubado) = outbox `erro` e reenvio pelo job; ERP travado no meio = outbox `incerto` que o job NÃO reenvia; sem baixa em dobro
 //   fase estorno: cancelamento da nota em "produção" (só no simulador local) estorna a baixa e o saldo volta; em homologação só a nota é cancelada (regra do código);
 //                 ticket 33: item cancelado depois da baixa (F-07) e pedido cancelado na ODARA (F-10) estornam no ERP, e estorno repetido não duplica
+//   fase nota   : ticket 35 (F-11, F-12): nota autorizada DEPOIS de o fechamento chegar ao ERP precisa acabar com a chave no faturamento; nota autorizada com o envio ao Omie vazio é reenviada pelo job
 //   fase incerto: ticket 34 (F-08, F-09): ERP responde 502, demora além do prazo ou responde sem a saída concluída = a baixa NUNCA fica `ok` na hora; o job confere no ERP e reenvia só com prova, sem duplicar
 // Diferenças NÃO são corrigidas: viram falha (tipo conta-divergente, gravidade 1) com decomposição no relatório. Tudo só local, atrás da trava do ticket 14; o resetar desfaz.
 // O robô prepara sozinho o que o resetar apaga (chave de teste dos dois lados, certificado descartável, variáveis do simulador, conserto do banco do ERP se faltar).
@@ -34,7 +35,7 @@ const ERP = `http://127.0.0.1:${PORTA_ERP_LOCAL}`
 const ID_RODADA = process.env.ROBO_RODADA ?? new Date().toISOString().replace(/[:.]/g, '-')
 const SAIDA = path.join(RAIZ, '.local-data', 'robo', ID_RODADA)
 fs.mkdirSync(SAIDA, { recursive: true })
-const FASES = new Set((process.env.ROBO_FASE ?? 'lojas,queda,estorno,incerto').split(','))
+const FASES = new Set((process.env.ROBO_FASE ?? 'lojas,queda,estorno,incerto,nota').split(','))
 const LOJAS_ALVO = new Set((process.env.ROBO_LOJA ?? 'zz,odara,sertao').split(','))
 
 type Cfg = { chave: string; slug: string; rotulo: string; erpId: number; modo: 'proprio' | 'omie'; nota: boolean }
@@ -227,7 +228,7 @@ async function escolherProdutos(l: Cfg, comFicha: number, semFicha: number, pula
   return [...com, ...sem]
 }
 type VendaFeita = { loja: Cfg; mesa: number; pedidoId: string; mesaId: string; total: number; itens: Item[]; antes: { mov: number; op: number }; depois: { mov: number; op: number }; notaId?: string; chave?: string; baixa?: any }
-async function vender(l: Cfg, itens: Item[], opc: { nota?: boolean; baixaTimeoutOk?: boolean; esperarFechamento?: boolean } = {}): Promise<VendaFeita | null> {
+async function vender(l: Cfg, itens: Item[], opc: { nota?: boolean; baixaTimeoutOk?: boolean; esperarFechamento?: boolean; notaDepois?: boolean } = {}): Promise<VendaFeita | null> {
   const loja = (await q(vendas, `select id from public.stores where slug = $1`, [l.slug]))[0]
   const mesa = (await q(vendas, `select t.id, t.number from public.tables t where t.store_id = $1 and not exists (select 1 from public.orders o where o.table_id = t.id and o.status not in ('delivered','canceled')) order by (select max(o.created_at) from public.orders o where o.table_id = t.id) asc nulls first, t.number desc limit 1`, [loja.id]))[0]
   if (!mesa) { falhas.push({ tipo: 'tela-vazia', gravidade: 2, loja: l.rotulo, cargo: 'robô', tamanho: '-', tela: 'Vendas › Mesas', passo: 'achar mesa sem conta aberta', esperado: 'uma mesa livre', mostrado: 'nenhuma', print: '' }); nota(`FALHA [${l.rotulo}] sem mesa livre`); return null }
@@ -247,12 +248,20 @@ async function vender(l: Cfg, itens: Item[], opc: { nota?: boolean; baixaTimeout
   const fechou = (pg_.status === 200 || pg_.status === 204) && !(pg_.corpo && pg_.corpo.success === false)
   conferir(l.rotulo, 'Vendas', `venda na mesa ${mesa.number}: fechamento da conta`, 'ok', fechou ? 'ok' : `HTTP ${pg_.status} ${JSON.stringify(pg_.corpo).slice(0, 120)}`)
   const v: VendaFeita = { loja: l, mesa: mesa.number, pedidoId: ped.id, mesaId: mesa.id, total, itens, antes, depois: antes }
-  if (emitir) {
+  const emitirNota = async () => {
     const emi = await post(`${ORIGEM}/api/fiscal/emitir`, { storeId: loja.id, orderId: ped.id })
     nota(`[${l.rotulo}] /api/fiscal/emitir HTTP ${emi.status} ${JSON.stringify(emi.corpo).slice(0, 140)}`)
   }
+  // notaDepois: o que acontece na loja (ticket 35, F-11): o navegador dispara a baixa/fechamento e a emissão da nota ao mesmo tempo, e a SEFAZ leva alguns
+  // segundos; o fechamento sai ao ERP ANTES de a nota autorizar. Aqui a ordem é forçada: fechamento no ERP primeiro, nota depois.
+  if (emitir && !opc.notaDepois) await emitirNota()
   const op = await post(`${ORIGEM}/api/integracao/ordem-producao`, { orderId: ped.id }).catch((e) => ({ status: 0, corpo: { erro: String(e).slice(0, 80) } }))
   nota(`[${l.rotulo}] /api/integracao/ordem-producao HTTP ${op.status} ${JSON.stringify(op.corpo).slice(0, 200)}`)
+  if (emitir && opc.notaDepois) {
+    const noErp = await ate(async () => (await q(erpDb, `select 1 from public.vendas_proprio where loja_id = $1 and pedido_ref = $2`, [l.erpId, ped.id]))[0] ?? null, 40000)
+    nota(`[${l.rotulo}] fechamento ${noErp ? 'já está' : 'NÃO chegou'} no ERP antes da nota`)
+    await emitirNota()
+  }
   v.baixa = op.corpo
   v.depois = await pontoErp(l.erpId)
   return v
@@ -683,6 +692,42 @@ async function faseCancelamentos(zz: Cfg, odara: Cfg | null) {
   void lojaO
 }
 
+
+// ---------- fase nota (ticket 35: F-11 chave da nota no faturamento e F-12 envio ao Omie que ficou vazio) ----------
+async function faseNota(zz: Cfg) {
+  nota('--- nota autorizada depois do fechamento e envio ao Omie vazio (ZZ) ---')
+  const itens = await escolherProdutos(zz, 1, 0)
+  if (!itens.length) { falhas.push({ tipo: 'tela-vazia', gravidade: 2, loja: zz.rotulo, cargo: 'robô', tamanho: '-', tela: 'Vendas', passo: 'escolher produtos do cenário da nota', esperado: 'produtos vendáveis ligados ao ERP', mostrado: 'nenhum', print: '' }); return }
+  // F-11: o fechamento chega ao ERP sem nota; a nota autoriza logo depois. O faturamento do ERP precisa acabar com a chave (o job do Vendas reenvia).
+  const v = await vender(zz, itens, { nota: true, notaDepois: true })
+  if (!v) return
+  const n = await ate(async () => (await q(vendas, `select id, chave_acesso, status from public.fiscal_notas where order_id = $1 and status = 'autorizada' limit 1`, [v.pedidoId]))[0] ?? null, 60000)
+  conferir(zz.rotulo, 'Vendas › Notas fiscais', 'nota autorizada depois do fechamento', 'autorizada', String(n?.status))
+  if (n) {
+    const fr = await ate(async () => { const r = (await q(erpDb, `select nota_chave, nota_status from public.vendas_proprio where loja_id = $1 and pedido_ref = $2`, [zz.erpId, v.pedidoId]))[0]; return r?.nota_chave ? r : null }, 90000, 3000)
+    const atual = (await q(erpDb, `select nota_chave, nota_status from public.vendas_proprio where loja_id = $1 and pedido_ref = $2`, [zz.erpId, v.pedidoId]))[0]
+    conferir(zz.rotulo, 'ERP › Faturamento', 'nota autorizada depois do fechamento chega ao faturamento (chave)', String(n.chave_acesso), String((fr ?? atual)?.nota_chave ?? 'ausente'), `nota_status=${(fr ?? atual)?.nota_status ?? 'vazio'}`)
+  }
+
+  // F-12: NFC-e autorizada com o envio ao Omie vazio (o envio roda depois da resposta e some se o servidor reinicia). O job tem de reenviar.
+  // Loja de estoque próprio nunca fala com o Omie, então a ZZ vira "omie" só durante este passo (volta no finally); o ERP local não tem Omie
+  // configurado e responde "ignorada": o que importa aqui é o status deixar de ser vazio, ou seja, o envio foi repetido.
+  const itens2 = await escolherProdutos(zz, 1, 0, new Set(itens.map((i) => i.prod.omie_codigo)))
+  const v2 = await vender(zz, itens2.length ? itens2 : itens, { nota: true })
+  if (!v2) return
+  const n2 = await ate(async () => (await q(vendas, `select id, omie_status from public.fiscal_notas where order_id = $1 and status = 'autorizada' limit 1`, [v2.pedidoId]))[0] ?? null, 60000)
+  if (!n2) { conferir(zz.rotulo, 'Vendas › Notas fiscais', 'nota autorizada para o teste do envio ao Omie', 'autorizada', 'sem nota'); return }
+  const loja = (await q(vendas, `select id, stock_mode from public.stores where slug = $1`, [zz.slug]))[0]
+  try {
+    await vendas.query(`update public.fiscal_notas set omie_status = null, omie_erro = null, omie_em = null, created_at = created_at - interval '30 minutes' where id = $1`, [n2.id])
+    await vendas.query(`update public.stores set stock_mode = 'omie' where id = $1`, [loja.id])
+    const r = await ate(async () => { const x = (await q(vendas, `select omie_status, omie_erro from public.fiscal_notas where id = $1`, [n2.id]))[0]; return x?.omie_status ? x : null }, 60000, 3000)
+    conferir(zz.rotulo, 'Vendas › Notas fiscais', 'nota autorizada com o envio ao Omie vazio é reenviada pelo job', 'enviada (status gravado)', r ? `enviada (${r.omie_status})` : 'continua vazia', r?.omie_erro ?? undefined)
+  } finally {
+    await vendas.query(`update public.stores set stock_mode = $2 where id = $1`, [loja.id, loja.stock_mode]).catch(() => {})
+  }
+}
+
 // ---------- execução ----------
 let sim: Awaited<ReturnType<typeof iniciarSefazSimulada>> | null = null
 try {
@@ -692,16 +737,18 @@ try {
   const precisaQueda = FASES.has('queda')
   const precisaEstorno = FASES.has('estorno')
   const precisaIncerto = FASES.has('incerto')
+  const precisaNota = FASES.has('nota')
   // ciclo curto do job (a fila de estorno anda no mesmo ciclo da baixa); sem restringir a loja: o estorno cobre ZZ e ODARA
   const idZz = (await q(vendas, `select id from public.stores where slug = $1`, [LOJAS[0].slug]))[0].id
   const idsAlvo = (await q(vendas, `select id from public.stores where slug = any($1)`, [alvo.map((l) => l.slug)])).map((x) => x.id).join(',')
   // DISABLE_BAIXA_CONFERE_INCERTO=0: o job que confere o incerto no ERP (ticket 34) fica ligado só nesta rodada
   const retry = { DISABLE_BAIXA_RETRY: '0', DISABLE_FISCAL_RETRANSMISSAO: '0', DISABLE_BAIXA_CONFERE_INCERTO: '0', BAIXA_RETRY_SO_LOJA: idZz, ESTORNO_SO_LOJAS: idsAlvo }
-  await garantirApps(precisaQueda || precisaIncerto ? { ...retry, BAIXA_RETRY_INTERVALO_MS: '10000', BAIXA_ESTOQUE_TIMEOUT_MS: '8000' } : precisaEstorno ? { ...retry, BAIXA_RETRY_INTERVALO_MS: '5000', BAIXA_ESTOQUE_TIMEOUT_MS: '60000' } : {}, true)
+  await garantirApps(precisaQueda || precisaIncerto ? { ...retry, BAIXA_RETRY_INTERVALO_MS: '10000', BAIXA_ESTOQUE_TIMEOUT_MS: '8000' } : precisaEstorno || precisaNota ? { ...retry, BAIXA_RETRY_INTERVALO_MS: '5000', BAIXA_ESTOQUE_TIMEOUT_MS: '60000' } : {}, true)
   if (FASES.has('lojas')) await faseLojas(sim, alvo)
   if (FASES.has('estorno') && LOJAS_ALVO.has('zz')) await faseEstorno(LOJAS[0])
   if (FASES.has('estorno') && LOJAS_ALVO.has('zz')) await faseCancelamentos(LOJAS[0], LOJAS_ALVO.has('odara') ? LOJAS[1] : null)
   if (precisaIncerto && LOJAS_ALVO.has('zz')) await faseIncerto(LOJAS[0])
+  if (precisaNota && LOJAS_ALVO.has('zz')) await faseNota(LOJAS[0])
   if (precisaQueda && LOJAS_ALVO.has('zz')) await faseQueda(LOJAS[0])
 } catch (e) {
   falhas.push({ tipo: 'erro-http-requisicao', gravidade: 2, loja: '-', cargo: 'robô', tamanho: '-', tela: '-', passo: 'execução do robô', esperado: 'rodar até o fim', mostrado: (e as Error).message.split('\n')[0], print: '' })

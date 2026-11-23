@@ -14,6 +14,11 @@
 //  5. Faturamento (só onde o ERP tem venda por pedido, a ODARA): uma linha em vendas_proprio por pedido, com o mesmo valor (o `valor` do ERP vem com a taxa de
 //     serviço somada: a comparação é valor menos taxa contra o total do pedido). Pedido fora do marco não entra em faturamento nem em nota. Zero linhas = faltou; duas ou mais = dobro.
 //     O Sertão não tem faturamento por pedido no ERP (só o importado do Omie por mês): compara-se o mês inteiro.
+//     Cortesia não é faturamento (regra do dono de 08/10): sai do valor do ERP e a venda 100% cortesia fica com R$ 0,00 de propósito (não é falha).
+//     Produto de taxa lançado como item (fee_type) é taxa no ERP (valor menos taxa), então não entra no valor esperado dos itens. (ticket 35, F-11)
+//     Mês do Sertão (ticket 35, F-13): o faturamento do Vendas é o que a tela de Faturamento dele mostra: o VALOR PAGO (soma das formas, sem cortesia), UMA vez por conta
+//     (payment_id), no dia do pagamento (pago_em, fuso de São Paulo). `orders.total` não serve: não desconta item cancelado, não traz a taxa de serviço e repete a conta
+//     quando ela tem mais de um pedido. O ERP importado do Omie é a soma das NFC-e (cupom fiscal) enviadas ao Omie, pelo dia de EMISSÃO.
 //  6. Nota: nota autorizada do Vendas precisa estar no destino. ODARA: a chave em vendas_proprio. Sertão: omie_status = ok (enviada ao Omie).
 //  7. Efeito no CMV = (quantidade que faltou ou sobrou) x custo unitário que o próprio ERP gravou para o código. Falta = CMV subestimado (negativo);
 //     sobra = CMV inflado (positivo). Código sem custo conhecido vira contagem à parte, nunca um valor inventado.
@@ -40,6 +45,10 @@ export type VendaVendas = {
   todosCancelados?: boolean
   /** soma dos itens não cancelados (preço gravado x quantidade); é o que o faturamento por pedido do ERP deve ter, sem a taxa de serviço. Ausente = total do pedido. */
   faturavelCent?: Cent
+  /** cortesia lançada no pagamento do pedido (soma das formas COURTESY). Não é faturamento: o ERP a tira do valor. */
+  cortesiaCent?: Cent
+  /** o que foi pago sem cortesia (soma das outras formas). Zero com cortesia = venda 100% cortesia, que o ERP grava com valor 0. */
+  pagoCent?: Cent
   baixa: BaixaVendas
   nota: NotaVendas
 }
@@ -68,7 +77,7 @@ export type Contexto = {
 export type Categoria =
   | 'ok' | 'perdida' | 'parcial' | 'dobro' | 'mista'
   | 'fora_do_marco' | 'sem_erp' | 'sem_itens_baixaveis' | 'cancelada_ok' | 'cancelada_com_baixa'
-export type SituacaoFat = 'ok' | 'faltou' | 'dobro' | 'valor_diferente' | 'diferenca_pequena' | 'nao_se_aplica'
+export type SituacaoFat = 'ok' | 'faltou' | 'dobro' | 'valor_diferente' | 'diferenca_pequena' | 'cortesia' | 'nao_se_aplica'
 export type SituacaoNota = 'ok' | 'nao_chegou' | 'sem_nota' | 'nao_se_aplica'
 export type Diferenca = { codigo: string; esperado: number; encontrado: number }
 
@@ -194,6 +203,16 @@ function conferirFaturamento(v: VendaVendas, e: EncontradoErp, ctx: Contexto): {
   if (!f || f.linhas === 0) return { situacao: 'faltou', motivo: 'nenhuma linha em vendas_proprio para o pedido' }
   if (f.linhas > 1) return { situacao: 'dobro', motivo: `${f.linhas} linhas em vendas_proprio para o mesmo pedido` }
   const alvo = v.faturavelCent ?? v.totalCent
+  // cortesia (regra do dono, 08/10): sai do valor. 100% cortesia = R$ 0,00 exato; cortesia parcial = o valor fica entre (itens - cortesia) e os itens (o ERP
+  // reparte a cortesia também sobre a taxa de serviço, então o líquido de taxa cai um pouco menos que a cortesia). Fora disso é diferença de verdade.
+  const cort = v.cortesiaCent ?? 0
+  if (cort > 0) {
+    const todaCortesia = v.pagoCent === 0
+    if (todaCortesia) return f.valorCent === 0 ? { situacao: 'cortesia', motivo: '' } : { situacao: 'valor_diferente', motivo: `venda 100% cortesia: vendas_proprio ${brl(f.valorCent)} x esperado R$ 0,00` }
+    const piso = Math.max(0, alvo - cort) - 100
+    if (f.valorCent >= piso && f.valorCent <= alvo + 100) return { situacao: 'cortesia', motivo: '' }
+    return { situacao: 'valor_diferente', motivo: `vendas_proprio ${brl(f.valorCent)} x Vendas ${brl(alvo)} com cortesia de ${brl(cort)}` }
+  }
   // até R$ 1,00 e 2%: arredondamento de taxa/desconto do ERP (o `valor` do ERP nem sempre fecha no centavo); fica contado, mas não é falha
   const dif = Math.abs(f.valorCent - alvo)
   if (dif > 0 && dif <= 100 && dif * 50 <= alvo) return { situacao: 'diferenca_pequena', motivo: `vendas_proprio ${brl(f.valorCent)} x Vendas ${brl(alvo)} (arredondamento)` }
@@ -236,7 +255,7 @@ export function totaisPorLoja(rs: Resultado[]): TotaisLoja[] {
     const doLoja = rs.filter((r) => r.loja === loja)
     const t: TotaisLoja = {
       loja, vendas: doLoja.length, porCategoria: zeroCat(0), valorPorCategoria: zeroCat(0), cmvPerdidasCent: 0, cmvInfladoCent: 0, semCusto: 0,
-      faturamento: { ok: 0, faltou: 0, dobro: 0, valor_diferente: 0, diferenca_pequena: 0, nao_se_aplica: 0 }, nota: { ok: 0, nao_chegou: 0, sem_nota: 0, nao_se_aplica: 0 },
+      faturamento: { ok: 0, faltou: 0, dobro: 0, valor_diferente: 0, diferenca_pequena: 0, cortesia: 0, nao_se_aplica: 0 }, nota: { ok: 0, nao_chegou: 0, sem_nota: 0, nao_se_aplica: 0 },
       semCodigoItens: 0, semCodigoCent: 0,
     }
     for (const r of doLoja) {
@@ -259,6 +278,21 @@ export function ehFalha(r: Resultado): boolean {
 }
 
 // ---------- mês a mês (Sertão: faturamento só importado por mês) ----------
+
+/** Valor que a conta paga conta no faturamento do Vendas (ticket 35, F-13): soma das formas sem cortesia. `methods` vazio ou ausente = não dá para saber (null). */
+export function pagoSemCortesiaCent(paymentDetails: unknown): { pagoCent: Cent | null; cortesiaCent: Cent } {
+  const ms = (paymentDetails as { methods?: { method?: string; amount?: number | string }[] } | null)?.methods
+  if (!Array.isArray(ms) || !ms.length) return { pagoCent: null, cortesiaCent: 0 }
+  let pago = 0, cort = 0
+  for (const m of ms) { const c = Math.round((Number(m?.amount) || 0) * 100); if (m?.method === 'COURTESY') cort += c; else pago += c }
+  return { pagoCent: pago, cortesiaCent: cort }
+}
+
+/** Chave da conta (mesma regra do app): payment_id, senão o próprio pedido. Pedidos da mesma conta somam UMA vez. */
+export const chaveDaConta = (paymentDetails: unknown, pedidoId: string): string => {
+  const id = (paymentDetails as { payment_id?: string } | null)?.payment_id
+  return id ? `pg|${id}` : `pedido|${pedidoId}`
+}
 
 export type LinhaMes = { mes: string; vendasCent: Cent; erpCent: Cent | null; diferencaCent: Cent | null }
 export function compararMeses(vendas: Record<string, Cent>, erp: Record<string, Cent>): LinhaMes[] {
