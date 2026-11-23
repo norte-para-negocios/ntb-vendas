@@ -23,9 +23,12 @@ export interface PainelDia {
 // Parte comum: tudo que sai direto das vendas (itens, hora, operador, categoria, produtos mais vendidos).
 function analiseDeVendas(vendas: Order[], nomeCategoria: (id: string) => string | undefined) {
   const ativas = vendas.filter((o) => o.status !== 'canceled');
+  // Itens vendidos e mais vendidos: só de conta com valor (regra única de lib/faturamento.ts), como a tela de Relatórios. A conta
+  // 100% cortesia ou fechada em zero não é venda (ticket 36, F-26).
+  const vendidas = ativas.filter((o) => contaComoPaga(o as never).conta);
   const prod = new Map<string, TopProduto>();
   let itens = 0;
-  ativas.forEach((o) => (o.order_items ?? []).filter((i) => i.status !== ('canceled' as never) && !i.product?.fee_type).forEach((i) => {
+  vendidas.forEach((o) => (o.order_items ?? []).filter((i) => i.status !== ('canceled' as never) && !i.product?.fee_type).forEach((i) => {
     const nome = i.product?.name ?? 'Produto';
     const cur = prod.get(nome) ?? { nome, qtd: 0, total: 0 };
     cur.qtd += i.quantity;

@@ -16,6 +16,7 @@ import { formatBRL, getOrderDisplayTotal, calculateMargin, filterLowStockProduct
 import { AnimatedNumber } from '@/components/AnimatedNumber';
 import { formatDuration } from '@/lib/formatDuration';
 import { instanteDoPagamento } from '@/lib/faturamento';
+import { estatisticasDoPeriodo } from '@/lib/reports/resumoVendas';
 import { fetchMenu, fetchCheckinsHistory, fetchOpenCashShifts, fetchTables, fetchActiveOrdersForTables, fetchLowStockAlerts, LowStockAlert, CashShift } from '@/lib/api';
 
 // 4 cores por token semântico (--ok/--warn/--info/--brand) + 2 literais extras,
@@ -199,18 +200,8 @@ export const StoreDashboardView: React.FC<{
         return null;
     }, [sales, dailySales, now]);
 
-    const calcStats = (orders: Order[]) => {
-        // Acumula em centavos inteiros para evitar erro de arredondamento de ponto flutuante somando muitos pedidos.
-        const totalCents = orders.reduce((sum, o) => {
-            return sum + Math.round(getOrderDisplayTotal(o) * 100);
-        }, 0);
-        const total = totalCents / 100;
-        // Conta fechada em zero (tudo cancelado) ou 100% cortesia não é venda (08/10/2026, lib/faturamento.ts).
-        const count = orders.filter(o => getOrderDisplayTotal(o) > 0).length;
-        const ticket = count > 0 ? Math.round(totalCents / count) / 100 : 0;
-        const tableOrders = orders.filter(o => o.order_type === 'table').length;
-        return { total, count, ticket, tableOrders };
-    };
+    // Mesma regra de contagem do Resumo em lib/reports/resumoVendas.ts (F-27: pedidos de mesa só com valor).
+    const calcStats = estatisticasDoPeriodo;
 
     const dailyStats = calcStats(dailySales);
     const weeklyStats = calcStats(weeklySales);

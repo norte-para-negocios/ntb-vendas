@@ -470,10 +470,18 @@ async function faseRpc(loja: { slug: string; rotulo: string }, outrasSenhas: { g
         const r = await v3([a.id], p.senha, 'cancelar_item', 'Teste garcom')
         celula(L, p.rotulo, 'cancelar item (matriz da loja alterada)', 'RPC', esp, aceitou(r), 'RPC cancelar_itens_v3', `matriz salva: caixa sem cancelar item / garçom com cancelar item`, 'só na ZZ, config restaurada depois')
       }
-      // esgotar: a matriz diz que o caixa pode; o servidor (set_product_sold_out_v2) só deixa dono/gerente, sem olhar a matriz
+      // esgotar: a matriz manda (decisão do Joaquim, ticket 36): o caixa com "esgotar" ligado consegue, pelo uuid (v2) e pelo token (v3);
+      // o garçom, que a matriz não liga, não consegue
       const cx = por('caixa-puro')
       const so = await rpc('set_product_sold_out_v2', { p_store_id: lojaDb.id, p_product_id: A.id, p_sold_out: true, p_operator_user_id: cx.id })
-      celula(L, cx.rotulo, 'esgotar produto (matriz da loja liga para caixa)', 'RPC', true, aceitou(so), 'RPC set_product_sold_out_v2', 'a matriz liga "esgotar" para o caixa; o servidor só aceita dono/gerente')
+      celula(L, cx.rotulo, 'esgotar produto (matriz da loja liga para caixa)', 'RPC', true, aceitou(so), 'RPC set_product_sold_out_v2', 'a matriz liga "esgotar" para o caixa; o servidor obedece a matriz')
+      await rpc('set_product_sold_out_v2', { p_store_id: lojaDb.id, p_product_id: A.id, p_sold_out: false, p_operator_user_id: ger.id })
+      const so3 = await rpc('set_product_sold_out_v3', { p_store_id: lojaDb.id, p_product_id: A.id, p_sold_out: true, p_token: cx.token })
+      celula(L, cx.rotulo, 'esgotar produto pelo token (matriz da loja liga para caixa)', 'RPC', true, aceitou(so3), 'RPC set_product_sold_out_v3', 'a matriz liga "esgotar" para o caixa; o servidor obedece a matriz')
+      await rpc('set_product_sold_out_v3', { p_store_id: lojaDb.id, p_product_id: A.id, p_sold_out: false, p_token: por('dono').token })
+      const gr = por('garcom')
+      const soG = await rpc('set_product_sold_out_v2', { p_store_id: lojaDb.id, p_product_id: A.id, p_sold_out: true, p_operator_user_id: gr.id })
+      celula(L, gr.rotulo, 'esgotar produto (matriz da loja NÃO liga para garçom)', 'RPC', false, aceitou(soG), 'RPC set_product_sold_out_v2', 'a matriz não liga "esgotar" para o garçom')
       await rpc('set_product_sold_out_v2', { p_store_id: lojaDb.id, p_product_id: A.id, p_sold_out: false, p_operator_user_id: ger.id })
     } finally {
       await rpc('update_store_config_secure', { p_store_id: lojaDb.id, p_config: original ?? {}, p_token: por('dono').token })

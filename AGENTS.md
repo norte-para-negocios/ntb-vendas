@@ -2733,6 +2733,15 @@ cancelado) contavam como venda e a mesma conta somava 2x quando um pedido da mes
   da conta) e devolve `pago_em_conta`. No app: `instanteDoPagamento`/`diaDoPagamento`/`mesDoPagamento` (`lib/faturamento.ts`) para
   Resumo, Relatórios e o filtro Mês do Histórico (mês de São Paulo, `limitesDoMes`); `instanteNoHistorico` é a data/hora da linha
   do Histórico (pagamento quando gravado, senão a hora do pedido principal: mais itens, empate o mais antigo). Dados antigos não são regravados.
+- **Contagens iguais na tela, no Excel/PDF e no Resumo (ticket 36, F-26/F-27/F-28, migration 200)**: "Itens vendidos" e "Mais vendidos" dos
+  arquivos (`lib/reports/painelDia.ts`) contam só item de conta com valor (`contaComoPaga`), como a tela de Relatórios; o Resumo conta
+  "Pedidos de mesa" só com valor (`lib/reports/resumoVendas.ts`); o filtro "Com nota" do Histórico usa `nota_autorizada` (nota fiscal
+  AUTORIZADA ligada ao pedido, que `fetch_sales_history_secure` devolve), não o marcador `emitir_nota` do pagamento (servidor sem a 200: cai
+  no marcador). "Sem nota" é o contrário de "Com nota".
+- **Servidor e matriz de permissões (migration 200)**: `cancelar_itens_v3` recusa item de pedido pago (`error = 'pago'`; estornar o pagamento
+  antes); `set_product_sold_out_v2`/`_v3` obedecem a matriz da loja ("esgotar"), pelo mesmo mecanismo de sessão da 195
+  (`_sessao_pode_cardapio` por token, `_usuario_pode_cardapio` por uuid). Sem valor salvo na matriz: dono e gerente (caixa/garçom só com
+  `permissions.menu`). O botão Esgotar da tela continua só no cadastro do produto.
 
 ## Mesa de funcionário (08/10/2026, migration 174)
 

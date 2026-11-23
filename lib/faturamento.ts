@@ -21,6 +21,8 @@ export type VendaLike = {
   created_at?: string;
   /** Instante da conta que o servidor usou para achar a venda (fetch_sales_history_secure, migration 198). */
   pago_em_conta?: string | null;
+  /** Existe nota fiscal AUTORIZADA ligada ao pedido (fetch_sales_history_secure, migration 200). Ausente em servidor sem a 200. */
+  nota_autorizada?: boolean;
   coupon_discount?: number | string | null;
   payment_details?: Pd | Record<string, unknown> | null;
   order_items?: ItemLike[] | null;
@@ -121,6 +123,7 @@ export function agruparPorConta<T extends VendaLike>(vendas: T[]): T[] {
       pago_em_conta: principal.pago_em_conta || quando,
       coupon_discount: desconto || principal.coupon_discount,
       order_items: [principal, ...g.filter((v) => v !== principal)].flatMap((v) => v.order_items ?? []),
+      nota_autorizada: g.some((v) => v.nota_autorizada === true) ? true : principal.nota_autorizada,
       pedidos_da_conta: g.map((v) => v.id),
     } as T;
   });

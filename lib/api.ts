@@ -1936,7 +1936,7 @@ export const cancelSpecificOrderItem = async (itemId: string, operatorUserId?: s
 export type ItemACancelar = string | { id: string; qtd?: number };
 export type ResultadoCancelarComSenha =
   | { success: true; name: string; role: string; cancelados: number; sem_senha?: boolean }
-  | { success: false; error: 'invalid' | 'locked' | 'ambiguous' | 'sem_permissao' | 'motivo' | 'itens' | 'rede' | 'precisa_senha' | 'faturado' | 'versao'; name?: string; seconds?: number; minutos?: number };
+  | { success: false; error: 'invalid' | 'locked' | 'ambiguous' | 'sem_permissao' | 'motivo' | 'itens' | 'rede' | 'precisa_senha' | 'faturado' | 'pago' | 'versao'; name?: string; seconds?: number; minutos?: number };
 export const cancelarItensComSenha = async (itens: ItemACancelar[], senha: string, motivo: string, acao: 'cancelar_item' | 'cancelar_pedido' = 'cancelar_item', solicitadoPor?: string | null): Promise<ResultadoCancelarComSenha> => {
   const lista = itens.map((i) => (typeof i === 'string' ? { id: i } : i));
   const { data, error } = await supabase.rpc('cancelar_itens_v3', {
@@ -1971,6 +1971,7 @@ export const mensagemCancelarComSenha = (r: ResultadoCancelarComSenha & { succes
     case 'itens': return 'Não achei esse item. Atualize a tela.';
     case 'precisa_senha': return 'Passou o tempo para cancelar sem senha. Digite a senha de quem autoriza.';
     case 'faturado': return 'Este item já está numa nota fiscal. Cancele a nota antes (Administração → Notas fiscais).';
+    case 'pago': return 'Este pedido já foi pago. Estorne o pagamento antes de cancelar.';
     case 'versao': return 'O servidor ainda não tem essa opção. Cancele o item inteiro com a senha.';
     default: return 'Sem conexão com o servidor. Cancelar precisa de internet.';
   }

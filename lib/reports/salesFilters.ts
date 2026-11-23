@@ -27,8 +27,13 @@ export function applySalesFilters(orders: Order[], f: SalesFilters): Order[] {
     if (f.brand && !methods.some((m) => m.brand === f.brand)) return false;
     if (f.table && String((o as any).tables?.number ?? '') !== f.table) return false;
     if (f.status !== 'all' && o.status !== f.status) return false;
-    if (f.invoice === 'with' && pd?.emitir_nota !== true) return false;
-    if (f.invoice === 'without' && !(pd && pd.emitir_nota === false)) return false;
+    // "Com nota" = nota fiscal autorizada de fato (ticket 36, F-28), não o marcador emitir_nota do pagamento. Servidor sem a migration 200
+    // não manda o campo: nesse caso vale o marcador de antes.
+    if (f.invoice !== 'all') {
+      const comNota = typeof o.nota_autorizada === 'boolean' ? o.nota_autorizada : pd?.emitir_nota === true;
+      const semNota = typeof o.nota_autorizada === 'boolean' ? !o.nota_autorizada : !!pd && pd.emitir_nota === false;
+      if (f.invoice === 'with' ? !comNota : !semNota) return false;
+    }
     if (f.hourFrom || f.hourTo) {
       const { minutes } = localDayAndMinutes(new Date(o.created_at), 'America/Bahia');
       if (f.hourFrom && minutes < toMinutes(f.hourFrom)) return false;
