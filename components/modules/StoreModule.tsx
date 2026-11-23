@@ -97,7 +97,7 @@ import { downloadSalesReportCsv } from '@/lib/csv';
 import { playPreparingAlert, playNewOrderAlert, playItemLateAlert, vibrateAlert } from '@/lib/audioAlert';
 import { resumirPedidosDaMesa } from '@/lib/mesaPedidos';
 import { calculateServiceFee, calculateOrderTotal, vendaTemCobranca, calculateChangeForMethods, getPaymentMethodsForRecord, SplitItem, getEffectivePrice, resolveServiceFeeRate, formatServiceFeeRate, formatBRL, getOrderDisplayTotal, calculateCartItemUnitPrice, resolveSelectedOptions, displayOptionDelta, sortKitchenItems } from '@/lib/calc';
-import { decomporVenda, configTaxaDaLoja, cortesiaDaVenda } from '@/lib/faturamento';
+import { decomporVenda, configTaxaDaLoja, cortesiaDaVenda, mesDoPagamento } from '@/lib/faturamento';
 import { mesasComFila } from '@/lib/offline/pendingOrders';
 import { iniciarRedeLocal, imprimirPeloComputador } from '@/lib/offline/rede';
 import type { TicketCelular } from '@/lib/offline/lanCelular';
@@ -12448,7 +12448,8 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
 
         // Apply filters
         if (filterMonth) {
-            result = result.filter(order => order.created_at.startsWith(filterMonth));
+            // F-03: o mês é o de São Paulo e o da data do pagamento (venda das 21h de 31/10 é de outubro, não do texto UTC de novembro)
+            result = result.filter(order => mesDoPagamento(order) === filterMonth);
         }
         if (filterStartDate) {
             result = result.filter(order => order.created_at >= filterStartDate);

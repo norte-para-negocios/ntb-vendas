@@ -4,7 +4,7 @@
 // - Filtro de categoria ou de quem lançou age nos ITENS: aí os totais são a soma dos itens filtrados (sem taxa).
 // - Item cancelado e taxa (fee_type) não são produto vendido; cancelados aparecem só em kpis.cancelados.
 import type { Order } from '@/types';
-import { CORTESIA, chaveContaPaga, cortesiaDaVenda, decomporVenda, metodosDoPagamento, valorFaturado, type ConfigTaxa } from '../faturamento';
+import { CORTESIA, chaveContaPaga, instanteDoPagamento, cortesiaDaVenda, decomporVenda, metodosDoPagamento, valorFaturado, type ConfigTaxa } from '../faturamento';
 import { getOrderItemDisplayName, getPaymentMethodLabel } from '../labels';
 import type { FiltroCategoria } from '../rankingProdutos';
 
@@ -119,7 +119,7 @@ export function analisarVendas(vendas: Order[], categorias: CategoriaRel[], f: F
     k.faturamento += l.valor;
     k.contas += 1;
     if (!modoItens) { k.taxaServico += decomporVenda(o, cfgTaxa).taxa; k.cortesia += cortesiaDaVenda(o); }
-    const t = partesBahia(o.created_at);
+    const t = partesBahia(instanteDoPagamento(o));
     soma(dias, t.dia, l.valor); soma(horas, t.hora, l.valor); soma(semana, t.dow, l.valor);
     soma(mesas, localDa(o), l.valor);
     mapaCalor[t.dow][t.hora] += l.valor;
@@ -183,7 +183,7 @@ export function contasDoRecorte(vendas: Order[], categorias: CategoriaRel[], f: 
   for (const l of linhas) {
     if (l.valor <= 0) continue;
     const { o } = l;
-    const t = partesBahia(o.created_at);
+    const t = partesBahia(instanteDoPagamento(o));
     if (r.dia && t.dia !== r.dia) continue;
     if (r.hora != null && t.hora !== r.hora) continue;
     if (r.diaSemana != null && t.dow !== r.diaSemana) continue;

@@ -1,6 +1,13 @@
 // lib/reports/dia.ts — datas do período dos relatórios (puro, sem I/O).
 export const hojeISO = (): string => new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Bahia' });
 
+// Início (inclusivo) e fim (exclusivo) do mês 'AAAA-MM' em São Paulo (UTC-3), como instantes. Filtro Mês do Histórico.
+export const limitesDoMes = (mes: string): [Date, Date] => {
+  const [a, m] = mes.split('-').map(Number);
+  const prox = m === 12 ? `${a + 1}-01` : `${a}-${String(m + 1).padStart(2, '0')}`;
+  return [new Date(`${mes}-01T00:00:00-03:00`), new Date(`${prox}-01T00:00:00-03:00`)];
+};
+
 // Início e fim do dia em Bahia (UTC-3, sem horário de verão) como instantes UTC.
 export const limitesDoDia = (dia: string): [Date, Date] => [new Date(`${dia}T00:00:00-03:00`), new Date(`${dia}T23:59:59.999-03:00`)];
 

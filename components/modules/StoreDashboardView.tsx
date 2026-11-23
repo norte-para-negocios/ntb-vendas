@@ -15,6 +15,7 @@ import { getPaymentMethodLabel, getOrderItemDisplayName } from '@/lib/labels';
 import { formatBRL, getOrderDisplayTotal, calculateMargin, filterLowStockProducts, compareProductQuantities, averageStats } from '@/lib/calc';
 import { AnimatedNumber } from '@/components/AnimatedNumber';
 import { formatDuration } from '@/lib/formatDuration';
+import { instanteDoPagamento } from '@/lib/faturamento';
 import { fetchMenu, fetchCheckinsHistory, fetchOpenCashShifts, fetchTables, fetchActiveOrdersForTables, fetchLowStockAlerts, LowStockAlert, CashShift } from '@/lib/api';
 
 // 4 cores por token semântico (--ok/--warn/--info/--brand) + 2 literais extras,
@@ -76,7 +77,10 @@ export const StoreDashboardView: React.FC<{
     ratings: OrderRating[];
     storeId?: string;
     onNavigateToOperatorHistory?: () => void;
-}> = ({ sales, tableSessions, ratings, storeId, onNavigateToOperatorHistory }) => {
+}> = ({ sales: vendasDoServidor, tableSessions, ratings, storeId, onNavigateToOperatorHistory }) => {
+    // F-02: o Resumo conta a venda no dia do PAGAMENTO, não no dia em que o pedido foi aberto. `created_at` aqui vira o instante do pagamento
+    // (pago_em; conta antiga sem ele segue valendo o dia em que abriu). Só esta tela olha para isso; a venda original não é alterada.
+    const sales = useMemo(() => vendasDoServidor.map((o) => ({ ...o, created_at: instanteDoPagamento(o) || o.created_at })), [vendasDoServidor]);
     const [periodType, setPeriodType] = useState<'custom' | 'today' | 'week' | 'month' | 'year'>('custom');
     const [periodDays, setPeriodDays] = useState<number>(90);
 

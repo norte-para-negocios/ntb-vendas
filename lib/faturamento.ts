@@ -12,12 +12,15 @@ import { resolveServiceFeeRate } from './calc';
 export const CORTESIA = 'COURTESY';
 
 type Metodo = { method?: string; amount?: number | string; brand?: string | null };
-type Pd = { payment_id?: string; total?: number; methods?: Metodo[]; operador_id?: string; cash_shift_id?: string } | null | undefined;
+type Pd = { payment_id?: string; pago_em?: string; total?: number; methods?: Metodo[]; operador_id?: string; cash_shift_id?: string } | null | undefined;
 type ItemLike = { quantity: number; price_at_time: number | string; status?: string; product?: { fee_type?: string | null } | null };
 export type VendaLike = {
   id: string;
   table_id?: string | null;
   status?: string;
+  created_at?: string;
+  /** Instante da conta que o servidor usou para achar a venda (fetch_sales_history_secure, migration 198). */
+  pago_em_conta?: string | null;
   coupon_discount?: number | string | null;
   payment_details?: Pd | Record<string, unknown> | null;
   order_items?: ItemLike[] | null;
@@ -52,6 +55,21 @@ export function valorFaturado(o: VendaLike): number {
   return arred(somaItens(ativos(o)));
 }
 
+const diaSP = (iso: string): string => new Date(iso).toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
+
+/**
+ * Instante em que a venda vale nos relatórios: o do pagamento (`pago_em_conta` que o servidor manda; senão `pago_em` gravado no
+ * pagamento; senão, conta antiga sem esse registro, a hora em que o pedido foi aberto). Nunca regrava nada.
+ */
+export function instanteDoPagamento(o: VendaLike): string {
+  const pe = pdDe(o)?.pago_em;
+  return o.pago_em_conta || (typeof pe === 'string' && pe ? pe : '') || o.created_at || '';
+}
+/** Dia (AAAA-MM-DD) do pagamento no fuso de São Paulo. Venda sem nenhuma data devolve ''. */
+export const diaDoPagamento = (o: VendaLike): string => { const i = instanteDoPagamento(o); return i ? diaSP(i) : ''; };
+/** Mês (AAAA-MM) do pagamento no fuso de São Paulo: 21h de 31/10 é outubro, mesmo sendo 01/11 em UTC. */
+export const mesDoPagamento = (o: VendaLike): string => diaDoPagamento(o).slice(0, 7);
+
 /** Mesma chave do banco (_chave_conta_paga): payment_id, senão mesa + formas + total + operador + turno. */
 export function chaveContaPaga(o: VendaLike): string {
   const pd = pdDe(o);
@@ -73,13 +91,17 @@ export function agruparPorConta<T extends VendaLike>(vendas: T[]): T[] {
     if (g) g.push(v); else { grupos.set(k, [v]); ordem.push(k); }
   }
   return ordem.map((k) => {
-    const g = grupos.get(k)!;
+    // pedidos do mais antigo ao mais novo: no empate de itens o principal é o mais antigo (a hora do Histórico é a dele)
+    const g = [...grupos.get(k)!].sort((a, b) => String(a.created_at ?? '').localeCompare(String(b.created_at ?? '')));
     if (g.length === 1) return g[0];
     const qtdProdutos = (v: T) => ativos(v).filter((i) => !i.product?.fee_type).length;
     const principal = g.reduce((a, b) => (qtdProdutos(b) > qtdProdutos(a) ? b : a));
+    // dia da conta: o pago_em gravado (o primeiro, do pedido mais antigo); sem ele, o pedido mais antigo da conta
+    const quando = g.map((v) => v.pago_em_conta || (typeof pdDe(v)?.pago_em === 'string' ? pdDe(v)!.pago_em : '')).find(Boolean) || g[0].created_at;
     const desconto = g.reduce((s, v) => s + (Number(v.coupon_discount) || 0), 0);
     return {
       ...principal,
+      pago_em_conta: principal.pago_em_conta || quando,
       coupon_discount: desconto || principal.coupon_discount,
       order_items: [principal, ...g.filter((v) => v !== principal)].flatMap((v) => v.order_items ?? []),
       pedidos_da_conta: g.map((v) => v.id),
