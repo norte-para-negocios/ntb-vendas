@@ -803,7 +803,7 @@ async function faseTela(browser: Awaited<ReturnType<typeof chromium.launch>>, lo
       await fecharJanelas(apars[apars.length - 1] ?? ({ page: paginaAtiva } as any)).catch(() => {})
     }
   }
-  infos.push(`${L}: o garçom que entra no PC cai na tela livre de Mesas (modo Aberto): na tela ele não tem nome, e o cancelamento que ele pede grava só quem autorizou (solicitado_por fica vazio).`)
+  infos.push(`${L}: o garçom que entra no PC cai na tela livre de Mesas (modo Aberto): na tela ele não tem nome, e o cancelamento que ele pede grava quem autorizou e o rótulo "Pedido pelo modo Aberto" em solicitado_por (migration 202).`)
   const mesaPed = await fab.comPedido(2, 1) // para as leituras de botões (não é consumida)
 
   // ---- 1) por cargo: cadeados do menu, botões da comanda, cortesia ----
@@ -937,7 +937,7 @@ async function faseTela(browser: Awaited<ReturnType<typeof chromium.launch>>, lo
     const it = await fab.itens(m.mesa.id)
     conferir(L, 'garçom pede, caixa autoriza', 'cancelar pedido pela tela', 'itens vivos depois de cancelar o pedido', '0', String(it.filter((i) => i.status !== 'canceled').length), 'conta-divergente')
     const evs = (await ultimoEvento(db, lojaDb.id, 'item_cancelado', t1, 20)).filter((e) => it.some((i) => i.id === e.details?.item_id))
-    conferir(L, 'garçom pede, caixa autoriza', 'auditoria (cash_shift_audit_events)', 'uma ocorrência por item, com quem autorizou e quem pediu', `2 x ${cxp.nome} / undefined`, `${evs.length} x ${[...new Set(evs.map((e) => `${e.details?.autorizado_por} / ${e.details?.solicitado_por}`))].join(' | ')}`, 'permissao-divergente')
+    conferir(L, 'garçom pede, caixa autoriza', 'auditoria (cash_shift_audit_events)', 'uma ocorrência por item, com quem autorizou e quem pediu', `2 x ${cxp.nome} / ${P.ROTULO_MODO_ABERTO}`, `${evs.length} x ${[...new Set(evs.map((e) => `${e.details?.autorizado_por} / ${e.details?.solicitado_por}`))].join(' | ')}`, 'permissao-divergente')
     const tb = await totalNoBanco(db, lojaDb, m.mesa.id)
     conferir(L, 'conta', 'gabarito x banco', 'conta da mesa zerada depois de cancelar o pedido', brl(0), brl(tb.total), 'conta-divergente')
   })
@@ -1000,7 +1000,7 @@ async function faseTela(browser: Awaited<ReturnType<typeof chromium.launch>>, lo
     await dlg.getByRole('button', { name: /^Cancelar( \d+)?( item)?$/ }).last().click()
     await sleep(2500); await fecharJanelas(a)
     const ev = (await ultimoEvento(db, lojaDb.id, 'item_cancelado', t1, 20)).find((e) => e.details?.produto === B.nome)
-    conferir(L, 'Aberto', 'auditoria (cash_shift_audit_events)', 'Aberto + senha do gerente: autorizou o gerente, ninguém como solicitante (Aberto não tem nome)', `${ger.nome} / sem solicitante`, ev ? `${ev.details?.autorizado_por} / ${ev.details?.solicitado_por ?? 'sem solicitante'}` : 'nenhuma ocorrência')
+    conferir(L, 'Aberto', 'auditoria (cash_shift_audit_events)', 'Aberto + senha do gerente: autorizou o gerente, solicitante com o rótulo do modo Aberto (Aberto não tem nome)', `${ger.nome} / ${P.ROTULO_MODO_ABERTO}`, ev ? `${ev.details?.autorizado_por} / ${ev.details?.solicitado_por ?? 'sem solicitante'}` : 'nenhuma ocorrência')
     void dlg
   })
   for (const a of apars) await a.d.ctx.close().catch(() => {})

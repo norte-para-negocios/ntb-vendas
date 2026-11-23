@@ -78,10 +78,10 @@ Canal "tela": botão visível (cancelar, mover, trocar), forma Cortesia disponí
 - Sertão: respostas do cancelar_itens_v3 nesta rodada: sem_permissao x4, ok x20, invalid x26, precisa_senha x1, locked x2
 - ZZ: respostas do cancelar_itens_v3 nesta rodada: sem_permissao x5, ok x21, invalid x26, precisa_senha x1, locked x2
 - ODARA: matriz salva da loja = {"waiter":{"esgotar":false,"editar_cardapio":false,"editar_precos_horario":false},"cashier":{"mover_item":true,"trocar_mesa":true,"ver_excecoes":true,"editar_planta":true}}; módulo Caixa ligado; pedido_pede_senha=true; cancel_free_minutes=0
-- ODARA: o garçom que entra no PC cai na tela livre de Mesas (modo Aberto): na tela ele não tem nome, e o cancelamento que ele pede grava só quem autorizou (solicitado_por fica vazio).
+- ODARA: o garçom que entra no PC cai na tela livre de Mesas (modo Aberto): na tela ele não tem nome, e o cancelamento que ele pede grava quem autorizou e o rótulo "Pedido pelo modo Aberto" em solicitado_por (migration 202).
 - ZZ: matriz salva da loja = (nenhuma: padrões); módulo Caixa ligado; pedido_pede_senha=false; cancel_free_minutes=0
-- ZZ: o garçom que entra no PC cai na tela livre de Mesas (modo Aberto): na tela ele não tem nome, e o cancelamento que ele pede grava só quem autorizou (solicitado_por fica vazio).
-- Sertão: o garçom que entra no PC cai na tela livre de Mesas (modo Aberto): na tela ele não tem nome, e o cancelamento que ele pede grava só quem autorizou (solicitado_por fica vazio).
+- ZZ: o garçom que entra no PC cai na tela livre de Mesas (modo Aberto): na tela ele não tem nome, e o cancelamento que ele pede grava quem autorizou e o rótulo "Pedido pelo modo Aberto" em solicitado_por (migration 202).
+- Sertão: o garçom que entra no PC cai na tela livre de Mesas (modo Aberto): na tela ele não tem nome, e o cancelamento que ele pede grava quem autorizou e o rótulo "Pedido pelo modo Aberto" em solicitado_por (migration 202).
 
 ## Furos e divergências (para o ticket 25; nada foi corrigido)
 

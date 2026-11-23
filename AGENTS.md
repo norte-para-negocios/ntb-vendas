@@ -2844,6 +2844,7 @@ no Sertão) foi MOVIDA para a ODARA pelo "Vincular à Loja" do Master Admin quan
   na loja (mesma regra do pedido: senha única, sem `open`, sem senha provisória; senão conta universal), confere
   `operator_can_secure` e cancela no nome de quem AUTORIZOU (auditoria grava `autorizado_por` e `solicitado_por`). Erros:
   invalid, locked (10 erros = 1 min, `store_open_mode_attempts`), ambiguous, sem_permissao (`mensagemCancelarComSenha` em `lib/api.ts`).
+  Modo Aberto (sem nome, `p_solicitado_por` nulo/vazio): a 202 grava `solicitado_por = 'Pedido pelo modo Aberto'` na auditoria (o relatório de cancelamentos mostra o rótulo em "Pediu o cancelamento"); com usuário logado grava o nome; quem autoriza a si mesmo e o tempo livre seguem sem o campo.
   Precisa de internet. A v2 (`cancel_order_item_v2`) continua para quem chama com operador.
 - **Caixa cancela item e pedido por padrão** (`DEFAULT_ROLE_PERMS.cashier` e `operator_can_secure`); valor salvo na matriz vence.
 - Parte comum do cancelamento virou `_cancelar_item_registrado` (sem execute para anon); `cancel_order_item_secure` chama ela.

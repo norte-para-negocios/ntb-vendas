@@ -96,7 +96,7 @@ test('valor cancelado: preço do item x quantidade que saiu, em centavos', () =>
   assert.equal(valorCancelado(5, 7), 35)
 })
 
-test('auditoria: quem autorizou sempre; quem pediu só se for outra pessoa; parte guarda "parcial" e "de"', () => {
+test('auditoria: quem autorizou sempre; quem pediu só se for outra pessoa (sem nome = modo Aberto, rótulo "Pedido pelo modo Aberto"); parte guarda "parcial" e "de"', () => {
   assert.deepEqual(
     auditoriaEsperada({ autorizador: 'Ana Gerente', solicitante: 'Beto Garçom', produto: 'Água', quantidadeCancelada: 1, quantidadeOriginal: 2, precoCent: 500, motivo: 'cliente desistiu' }),
     { autorizado_por: 'Ana Gerente', solicitado_por: 'Beto Garçom', produto: 'Água', quantidade: 1, valor: 5, motivo: 'cliente desistiu', parcial: true, de: 2 })
@@ -105,7 +105,7 @@ test('auditoria: quem autorizou sempre; quem pediu só se for outra pessoa; part
     { autorizado_por: 'Ana Gerente', produto: 'Moqueca', quantidade: 1, valor: 129.9, motivo: 'errado' })
   assert.deepEqual(
     auditoriaEsperada({ autorizador: 'Ana', solicitante: null, produto: 'X', quantidadeCancelada: 2, quantidadeOriginal: 2, precoCent: 1050, motivo: 'abc' }),
-    { autorizado_por: 'Ana', produto: 'X', quantidade: 2, valor: 21, motivo: 'abc' })
+    { autorizado_por: 'Ana', solicitado_por: 'Pedido pelo modo Aberto', produto: 'X', quantidade: 2, valor: 21, motivo: 'abc' })
 })
 
 test('cancelar com senha: o resultado esperado por tipo de senha', () => {

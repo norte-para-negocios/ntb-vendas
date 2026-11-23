@@ -55,12 +55,15 @@ export class TravaSenha {
 /** Valor que sai da conta num cancelamento: preço gravado do item x quantidade que saiu (centavos). */
 export const valorCancelado = (precoCent: number, quantidade: number): number => precoCent * quantidade
 
+/** Rótulo que o servidor grava em solicitado_por quando o cancelamento vem do modo Aberto (sem nome). Escrito aqui de propósito: o gabarito não importa lib/ do app. */
+export const ROTULO_MODO_ABERTO = 'Pedido pelo modo Aberto'
 export type EntradaAuditoria = { autorizador: string; solicitante: string | null; produto: string; quantidadeCancelada: number; quantidadeOriginal: number; precoCent: number; motivo: string }
-/** O que a ocorrência 'item_cancelado' (cash_shift_audit_events.details) deve guardar: quem autorizou sempre, quem pediu só se for outra pessoa, e "parcial/de" quando saiu só parte. */
+/** O que a ocorrência 'item_cancelado' (cash_shift_audit_events.details) deve guardar: quem autorizou sempre, quem pediu só se for outra pessoa (sem nome = modo Aberto, grava o rótulo), e "parcial/de" quando saiu só parte. */
 export function auditoriaEsperada(e: EntradaAuditoria): Record<string, unknown> {
   const o: Record<string, unknown> = { autorizado_por: e.autorizador }
   const quem = (e.solicitante ?? '').trim()
-  if (quem && quem !== e.autorizador) o.solicitado_por = quem
+  if (!quem) o.solicitado_por = ROTULO_MODO_ABERTO
+  else if (quem !== e.autorizador) o.solicitado_por = quem
   o.produto = e.produto
   o.quantidade = e.quantidadeCancelada
   o.valor = valorCancelado(e.precoCent, e.quantidadeCancelada) / 100
