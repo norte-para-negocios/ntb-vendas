@@ -8,6 +8,7 @@
 //      Desliga com DISABLE_BAIXA_CONFERE_INCERTO=1.
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 import { enviarFechamentos } from '@/lib/fechamentoFaturamento';
+import { processarEstornosPendentes } from '@/lib/estornoEstoqueServidor';
 import {
   montarPayloadsPorPedido, registrarBaixa, registrarSemItens, carregarLinha, processarBaixa, tratarInterrompidas,
   conferirIncertosPorTimeout, MAX_TENTATIVAS, type LinhaBaixa,
@@ -16,7 +17,7 @@ import {
 // Trava de ciclo (processo único, systemd no Contabo) + trava por linha no banco (iniciar_integracao_baixa_secure).
 let cicloEmExecucao = false;
 
-export interface ResumoCiclo { interrompidas: number; varridas: number; reenviadas: number; fechamentos?: number; incertosOk?: number; incertosReabertos?: number }
+export interface ResumoCiclo { interrompidas: number; varridas: number; reenviadas: number; fechamentos?: number; estornos?: number; incertosOk?: number; incertosReabertos?: number }
 
 /**
  * `soLoja` (ou BAIXA_RETRY_SO_LOJA): restringe o ciclo a UMA loja. Existe para testar o job contra o banco compartilhado
@@ -54,13 +55,21 @@ export async function ciclarBaixasDeEstoque(opts: { soLoja?: string } = {}): Pro
       } catch (e) { console.error('Baixa de estoque: erro ao conferir incertos no Estoque:', e); }
     }
 
+    // Estorno no ERP de item/pedido cancelado depois da baixa (migration 199, ticket 33). ESTORNO_SO_LOJAS (ids separados por vírgula)
+    // restringe o ciclo nos testes; sem ela vale a mesma restrição da baixa.
+    try {
+      const lojasEstorno = process.env.ESTORNO_SO_LOJAS ? process.env.ESTORNO_SO_LOJAS.split(',').map((x) => x.trim()).filter(Boolean) : soLoja ? [soLoja] : null;
+      const e = await processarEstornosPendentes(admin, lojasEstorno);
+      if (e.processados - e.adiados) resumo.estornos = e.processados - e.adiados;
+    } catch (e) { console.error('Estorno no Estoque: erro no ciclo:', e); }
+
     // Lojas de estoque próprio: reenvia ao Estoque a venda fechada que ainda não foi confirmada (faturamento e lucro).
     try { resumo.fechamentos = await reenviarFechamentosPendentes(admin, soLoja); }
     catch (e) { console.error('Fechamento de venda: erro ao reenviar pendentes:', e); }
   } finally {
     cicloEmExecucao = false;
   }
-  if (resumo.interrompidas || resumo.varridas || resumo.reenviadas || resumo.fechamentos || resumo.incertosOk || resumo.incertosReabertos) console.log('Baixa de estoque, ciclo:', JSON.stringify(resumo));
+  if (resumo.interrompidas || resumo.varridas || resumo.reenviadas || resumo.fechamentos || resumo.estornos || resumo.incertosOk || resumo.incertosReabertos) console.log('Baixa de estoque, ciclo:', JSON.stringify(resumo));
   return resumo;
 }
 

@@ -2,7 +2,8 @@
 // ao simulador local de SEFAZ (127.0.0.1:3109, e2e/robo/sefaz-simulada.ts). Confere, contra o gabarito independente (erp-gabarito.ts, e as regras do ticket em palavras):
 //   fase lojas : baixa e OP no ledger (ZZ e ODARA, estoque próprio), fila do Omie sem Omie (Sertão), faturamento (vendas_proprio) e NFC-e no simulador (ZZ)
 //   fase queda : ERP fora do ar (derrubado) = outbox `erro` e reenvio pelo job; ERP travado no meio = outbox `incerto` que o job NÃO reenvia; sem baixa em dobro
-//   fase estorno: cancelamento da nota em "produção" (só no simulador local) estorna a baixa e o saldo volta; em homologação só a nota é cancelada (regra do código)
+//   fase estorno: cancelamento da nota em "produção" (só no simulador local) estorna a baixa e o saldo volta; em homologação só a nota é cancelada (regra do código);
+//                 ticket 33: item cancelado depois da baixa (F-07) e pedido cancelado na ODARA (F-10) estornam no ERP, e estorno repetido não duplica
 // Diferenças NÃO são corrigidas: viram falha (tipo conta-divergente, gravidade 1) com decomposição no relatório. Tudo só local, atrás da trava do ticket 14; o resetar desfaz.
 // O robô prepara sozinho o que o resetar apaga (chave de teste dos dois lados, certificado descartável, variáveis do simulador, conserto do banco do ERP se faltar).
 // Uso: npm run robo:erp   (ROBO_FASE=lojas,queda,estorno ; ROBO_LOJA=zz,odara,sertao). Saída: .local-data/robo/<rodada>/erp-ao-vivo.md
@@ -19,7 +20,8 @@ import { ordenarFalhas, type Falha } from './relatorio.ts'
 import { movimentosEsperados, saldoLiquido, resolverLocal, type FichaGab, type LojaGab, type ItemVendaGab } from './erp-gabarito.ts'
 
 const RAIZ = path.resolve(import.meta.dirname, '..', '..')
-const RAIZ_ERP = path.resolve(RAIZ, '..', 'erp-robo-teste-etapa1')
+// ROBO_ERP_RAIZ aponta o robô para outro checkout do ERP (ex.: a branch com a correção do estorno); o padrão é o de sempre.
+const RAIZ_ERP = process.env.ROBO_ERP_RAIZ ? path.resolve(process.env.ROBO_ERP_RAIZ) : path.resolve(RAIZ, '..', 'erp-robo-teste-etapa1')
 function sair(m: string): never { console.error(`ROBÔ RECUSOU RODAR: ${m}`); process.exit(2) }
 const trava = verificarTravaLocal(RAIZ)
 if (!trava.ok) sair(trava.motivo)
@@ -239,7 +241,9 @@ async function vender(l: Cfg, itens: Item[], opc: { nota?: boolean; baixaTimeout
   const total = Number(ped.total)
   const emitir = opc.nota ?? l.nota
   const pg_ = await rpc('close_table_orders_v2', { p_table_id: mesa.id, p_payment_method: 'PIX', p_payment_details: { total, methods: [{ method: 'PIX', amount: total }], payment_id: crypto.randomUUID(), operador_nome: 'Robô ERP ao vivo', emitir_nota: emitir } })
-  conferir(l.rotulo, 'Vendas', `venda na mesa ${mesa.number}: fechamento da conta`, '204', String(pg_.status))
+  // migration 197: close_table_orders_v2 passou a devolver jsonb (HTTP 200) em vez de void (204); sucesso = 200/204 sem erro no corpo
+  const fechou = (pg_.status === 200 || pg_.status === 204) && !(pg_.corpo && pg_.corpo.success === false)
+  conferir(l.rotulo, 'Vendas', `venda na mesa ${mesa.number}: fechamento da conta`, 'ok', fechou ? 'ok' : `HTTP ${pg_.status} ${JSON.stringify(pg_.corpo).slice(0, 120)}`)
   const v: VendaFeita = { loja: l, mesa: mesa.number, pedidoId: ped.id, mesaId: mesa.id, total, itens, antes, depois: antes }
   if (emitir) {
     const emi = await post(`${ORIGEM}/api/fiscal/emitir`, { storeId: loja.id, orderId: ped.id })
@@ -398,6 +402,25 @@ const saldoDe = async (erpId: number, codigos: string[]) => {
 }
 const mesmoSaldo = (a: Map<string, number>, b: Map<string, number>) => [...new Set([...a.keys(), ...b.keys()])].every((k) => Math.abs((a.get(k) ?? 0) - (b.get(k) ?? 0)) < 1e-9)
 const mapaTexto = (m: Map<string, number>) => [...m].map(([k, v]) => `${k}=${v}`).join(', ')
+
+/** ticket 29 (migration 197): quem cancela é provado pelo token do login do dono (a senha vem da própria cópia local). */
+async function donoDaLoja(lojaId: string) {
+  const dono = (await q(vendas, `select id, email, password from public.store_users where store_id = $1 and role = 'owner' limit 1`, [lojaId]))[0] ?? (await q(vendas, `select id, email, password from public.store_users where store_id = $1 limit 1`, [lojaId]))[0]
+  const login = dono ? await rpc('authenticate_store_user_secure', { p_email: dono.email, p_password: dono.password, p_store_id: lojaId }) : null
+  return { dono, tokenDono: (login?.corpo?.token ?? null) as string | null }
+}
+const cancelarItemDoPedido = async (lojaId: string, itemId: string, acao: 'cancelar_item' | 'cancelar_pedido' = 'cancelar_item') => {
+  const { dono, tokenDono } = await donoDaLoja(lojaId)
+  return rpc('cancel_order_item_v2', { p_item_id: itemId, p_operator_user_id: dono?.id ?? null, p_operator_name: 'Robô ERP ao vivo', p_reason: 'teste do robô', p_action: acao, p_token: tokenDono })
+}
+/** Chama o estorno do ERP direto (como o job faz), para provar que repetir não duplica. */
+async function estornarNoErp(erpId: number, corpo: unknown) {
+  const chave = (await q(erpDb, `select integracao_api_key k from public.lojas where id = $1`, [erpId]))[0].k
+  const r = await fetch(`${ERP}/api/integracao/venda/estornar`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${chave}` }, body: JSON.stringify(corpo), signal: AbortSignal.timeout(60000) })
+  return { status: r.status, corpo: (await r.json().catch(() => null)) as any }
+}
+const saldoMais = (a: Map<string, number>, b: Map<string, string>) => { const o = new Map(a); for (const [k, v] of b) o.set(k, (o.get(k) ?? 0) + Number(v)); return o }
+const esperaSaldo = (zz: Cfg, cods: string[], esperado: Map<string, number>, ms = 90000) => ate(async () => mesmoSaldo(esperado, await saldoDe(zz.erpId, cods)) ? true : null, ms, 1500)
 async function faseEstorno(zz: Cfg) {
   nota('--- cancelamento e estorno (ZZ) ---')
   const lojaId = (await q(vendas, `select id from public.stores where slug = $1`, [zz.slug]))[0].id
@@ -448,26 +471,89 @@ async function faseEstorno(zz: Cfg) {
     await vendas.query(`update public.store_fiscal_config set ambiente='homologacao' where store_id = $1`, [lojaId])
   }
   // (c) item cancelado: depois de pago, o item pode ser cancelado? e o ERP fica sabendo?
-  const itensI = await escolherProdutos(zz, 1, 1, new Set(itens.map((i) => i.prod.omie_codigo)))
+  // UM item só (com ficha): cancelar o único item deixa o pedido sem nada vivo, então o saldo inteiro tem de voltar ao de antes (F-07)
+  const itensI = await escolherProdutos(zz, 1, 0, new Set(itens.map((i) => i.prod.omie_codigo)))
   const codsI = [...new Set(itensI.flatMap((i) => [i.prod.omie_codigo, ...(i.ficha?.itens.map((x) => x.insumo) ?? [])]))]
   const antesVenda = await saldoDe(zz.erpId, codsI)
   const vi = await vender(zz, itensI, { nota: false })
   if (vi) {
     await ate(async () => (await baixaDoVendas(vi.pedidoId))?.status === 'ok', 20000)
-    const dono = (await q(vendas, `select id, email, password from public.store_users where store_id = $1 and role = 'owner' limit 1`, [lojaId]))[0] ?? (await q(vendas, `select id, email, password from public.store_users where store_id = $1 limit 1`, [lojaId]))[0]
-    // ticket 29 (migration 197): quem cancela é provado pelo token do login do dono (a senha vem da própria cópia local)
-    const login = dono ? await rpc('authenticate_store_user_secure', { p_email: dono.email, p_password: dono.password, p_store_id: lojaId }) : null
-    const tokenDono = (login?.corpo?.token ?? null) as string | null
+    const { dono, tokenDono } = await donoDaLoja(lojaId)
     const item = (await q(vendas, `select id from public.order_items where order_id = $1 limit 1`, [vi.pedidoId]))[0]
     const antesI = await saldoDe(zz.erpId, codsI)
     const r = await rpc('cancel_order_item_v2', { p_item_id: item.id, p_operator_user_id: dono?.id ?? null, p_operator_name: 'Robô ERP ao vivo', p_reason: 'teste do robô', p_action: 'cancelar_item', p_token: tokenDono })
     const st = (await q(vendas, `select status from public.order_items where id = $1`, [item.id]))[0]
-    await dormir(4000)
+    await esperaSaldo(zz, codsI, antesVenda) // o estorno sai pela fila e pelo job (ciclo curto desta rodada)
     const depoisI = await saldoDe(zz.erpId, codsI)
     nota(`[ZZ] item cancelado depois de pago: RPC ${JSON.stringify(r.corpo)}; item=${st?.status}; saldo ERP antes ${mapaTexto(antesI)} | depois ${mapaTexto(depoisI)}`)
-    if (st?.status === 'canceled') conferir(zz.rotulo, 'ERP › Movimentações', 'item cancelado depois da baixa: o saldo do ERP volta ao de antes da venda', 'igual', mesmoSaldo(antesVenda, depoisI) ? 'igual' : 'diferente', `o Vendas cancelou o item (cancel_order_item_v2 success) mas nenhuma chamada ao ERP existe para item cancelado (só /venda/estornar, da nota de produção cancelada): saldo antes da venda ${mapaTexto(antesVenda)}; depois da venda ${mapaTexto(antesI)}; depois de cancelar o item ${mapaTexto(depoisI)}`)
+    if (st?.status === 'canceled') conferir(zz.rotulo, 'ERP › Movimentações', 'item cancelado depois da baixa: o saldo do ERP volta ao de antes da venda', 'igual', mesmoSaldo(antesVenda, depoisI) ? 'igual' : 'diferente', `o Vendas cancelou o item (cancel_order_item_v2 success); o estorno vai ao ERP pela fila integracao_estornos: saldo antes da venda ${mapaTexto(antesVenda)}; depois da venda ${mapaTexto(antesI)}; depois de cancelar o item ${mapaTexto(depoisI)}`)
     else regras.push(`[ZZ] item cancelado depois de pago: o Vendas recusou (${JSON.stringify(r.corpo)}); nada a estornar no ERP.`)
   }
+}
+
+
+// ---------- ticket 33: item cancelado (F-07) e pedido cancelado (F-10) ----------
+async function faseCancelamentos(zz: Cfg, odara: Cfg | null) {
+  nota('--- cancelamentos: item parcial, item final e repetição (ZZ) ---')
+  const lojaZ = (await q(vendas, `select id from public.stores where slug = $1`, [zz.slug]))[0].id
+  const itens = await escolherProdutos(zz, 1, 1, new Set())
+  if (itens.length < 2) { falhas.push({ tipo: 'tela-vazia', gravidade: 2, loja: zz.rotulo, cargo: 'robô', tamanho: '-', tela: 'Vendas', passo: 'escolher 1 item com ficha e 1 sem ficha', esperado: '2 produtos', mostrado: String(itens.length), print: '' }); return }
+  const [comFicha, semFicha] = itens
+  const cods = [...new Set(itens.flatMap((i) => [i.prod.omie_codigo, ...(i.ficha?.itens.map((x) => x.insumo) ?? [])]))]
+  const s0 = await saldoDe(zz.erpId, cods)
+  const v = await vender(zz, itens, { nota: false })
+  if (!v) return
+  await ate(async () => (await baixaDoVendas(v.pedidoId))?.status === 'ok', 20000)
+  const s1 = await saldoDe(zz.erpId, cods)
+  const gab = await entradaDoGabarito(v, await lojaGabDoErp(zz.erpId))
+  const soSem = saldoLiquido(movimentosEsperados(gab.filter((g) => g.codigo === semFicha.prod.omie_codigo)).map((e) => ({ codigo: e.codigo, local: e.local, quantidade: e.quantidade })))
+  const linhas = await q(vendas, `select id, product_id from public.order_items where order_id = $1`, [v.pedidoId])
+  const itemCom = linhas.find((l) => l.product_id === comFicha.prod.id), itemSem = linhas.find((l) => l.product_id === semFicha.prod.id)
+  // (1) cancela o item COM ficha (o pedido segue com o outro): saldo = só o item sem ficha vendido
+  const c1 = await cancelarItemDoPedido(lojaZ, itemCom.id)
+  nota(`[ZZ] cancelou o item com ficha: ${JSON.stringify(c1.corpo)}`)
+  const esp1 = saldoMais(s0, soSem)
+  const ok1 = await esperaSaldo(zz, cods, esp1)
+  const s2 = await saldoDe(zz.erpId, cods)
+  conferir(zz.rotulo, 'ERP › Movimentações', 'item com ficha cancelado (pedido segue com o outro): o saldo fica só com o item que ficou', 'igual', ok1 ? 'igual' : 'diferente', `antes da venda ${mapaTexto(s0)}; depois da venda ${mapaTexto(s1)}; depois do cancelamento ${mapaTexto(s2)}; esperado ${mapaTexto(esp1)}`)
+  // (2) cancela o último item: o saldo volta ao de antes da venda
+  const c2 = await cancelarItemDoPedido(lojaZ, itemSem.id)
+  nota(`[ZZ] cancelou o último item: ${JSON.stringify(c2.corpo)}`)
+  const ok2 = await esperaSaldo(zz, cods, s0)
+  const s3 = await saldoDe(zz.erpId, cods)
+  conferir(zz.rotulo, 'ERP › Movimentações', 'último item cancelado: o saldo volta ao de antes da venda', 'igual', ok2 ? 'igual' : 'diferente', `antes da venda ${mapaTexto(s0)}; depois do último cancelamento ${mapaTexto(s3)}`)
+  // (3) estorno repetido (como o job faria se a resposta se perdesse): parcial e inteiro, o saldo não muda
+  const r1 = await estornarNoErp(zz.erpId, { pedidoRef: v.pedidoId, estornoRef: itemCom.id, itens: [{ codigo: comFicha.prod.omie_codigo, quantidade: comFicha.qtd }] })
+  const r2 = await estornarNoErp(zz.erpId, { pedidoRef: v.pedidoId })
+  const r3 = await estornarNoErp(zz.erpId, { pedidoRef: v.pedidoId })
+  await dormir(1500)
+  const s4 = await saldoDe(zz.erpId, cods)
+  nota(`[ZZ] estorno repetido: parcial HTTP ${r1.status} ${JSON.stringify(r1.corpo).slice(0, 160)}; inteiro HTTP ${r2.status}/${r3.status}`)
+  conferir(zz.rotulo, 'ERP › Movimentações', 'estorno repetido (parcial e da venda inteira) não duplica: o saldo continua o de antes da venda', 'igual', mesmoSaldo(s0, s4) ? 'igual' : 'diferente', `antes da venda ${mapaTexto(s0)}; depois de repetir ${mapaTexto(s4)}`)
+  const fila = await q(vendas, `select tipo, status, tentativas from public.integracao_estornos where order_id = $1 order by created_at`, [v.pedidoId]).catch(() => [])
+  conferir(zz.rotulo, 'Vendas › Integrações', 'fila de estorno: 2 itens, todos ok', '2 ok', `${fila.length} ${[...new Set(fila.map((f) => f.status))].join('/') || 'sem fila'}`)
+
+  if (!odara) return
+  nota('--- pedido cancelado (ODARA, F-10) ---')
+  const lojaO = (await q(vendas, `select id from public.stores where slug = $1`, [odara.slug]))[0].id
+  const itensO = await escolherProdutos(odara, 1, 1)
+  if (!itensO.length) return
+  const codsO = [...new Set(itensO.flatMap((i) => [i.prod.omie_codigo, ...(i.ficha?.itens.map((x) => x.insumo) ?? [])]))]
+  const o0 = await saldoDe(odara.erpId, codsO)
+  const vo = await vender(odara, itensO, { nota: false })
+  if (!vo) return
+  await ate(async () => (await baixaDoVendas(vo.pedidoId))?.status === 'ok', 20000)
+  const o1 = await saldoDe(odara.erpId, codsO)
+  // o pedido é cancelado (orders.status = 'canceled', como nos caminhos de cancelamento do Vendas); os itens ficam como estão
+  await vendas.query(`update public.orders set status = 'canceled' where id = $1`, [vo.pedidoId])
+  const okO = await esperaSaldo(odara, codsO, o0)
+  const o2 = await saldoDe(odara.erpId, codsO)
+  conferir(odara.rotulo, 'ERP › Movimentações', 'venda cancelada no ODARA: a saída é estornada e o saldo volta ao de antes', 'igual', okO ? 'igual' : 'diferente', `antes da venda ${mapaTexto(o0)}; depois da venda ${mapaTexto(o1)}; depois do cancelamento ${mapaTexto(o2)}`)
+  await estornarNoErp(odara.erpId, { pedidoRef: vo.pedidoId })
+  await dormir(1500)
+  const o3 = await saldoDe(odara.erpId, codsO)
+  conferir(odara.rotulo, 'ERP › Movimentações', 'estorno repetido da venda cancelada não duplica', 'igual', mesmoSaldo(o0, o3) ? 'igual' : 'diferente', `antes da venda ${mapaTexto(o0)}; depois de repetir ${mapaTexto(o3)}`)
+  void lojaO
 }
 
 // ---------- execução ----------
@@ -477,9 +563,15 @@ try {
   sim = await iniciarSefazSimulada()
   await prepararVendas(alvo)
   const precisaQueda = FASES.has('queda')
-  await garantirApps(precisaQueda ? { DISABLE_BAIXA_RETRY: '0', DISABLE_FISCAL_RETRANSMISSAO: '0', BAIXA_RETRY_SO_LOJA: (await q(vendas, `select id from public.stores where slug = $1`, [LOJAS[0].slug]))[0].id, BAIXA_RETRY_INTERVALO_MS: '10000', BAIXA_ESTOQUE_TIMEOUT_MS: '8000' } : {}, true)
+  const precisaEstorno = FASES.has('estorno')
+  // ciclo curto do job (a fila de estorno anda no mesmo ciclo da baixa); sem restringir a loja: o estorno cobre ZZ e ODARA
+  const idZz = (await q(vendas, `select id from public.stores where slug = $1`, [LOJAS[0].slug]))[0].id
+  const idsAlvo = (await q(vendas, `select id from public.stores where slug = any($1)`, [alvo.map((l) => l.slug)])).map((x) => x.id).join(',')
+  const retry = { DISABLE_BAIXA_RETRY: '0', DISABLE_FISCAL_RETRANSMISSAO: '0', BAIXA_RETRY_SO_LOJA: idZz, ESTORNO_SO_LOJAS: idsAlvo }
+  await garantirApps(precisaQueda ? { ...retry, BAIXA_RETRY_INTERVALO_MS: '10000', BAIXA_ESTOQUE_TIMEOUT_MS: '8000' } : precisaEstorno ? { ...retry, BAIXA_RETRY_INTERVALO_MS: '5000', BAIXA_ESTOQUE_TIMEOUT_MS: '60000' } : {}, true)
   if (FASES.has('lojas')) await faseLojas(sim, alvo)
   if (FASES.has('estorno') && LOJAS_ALVO.has('zz')) await faseEstorno(LOJAS[0])
+  if (FASES.has('estorno') && LOJAS_ALVO.has('zz')) await faseCancelamentos(LOJAS[0], LOJAS_ALVO.has('odara') ? LOJAS[1] : null)
   if (precisaQueda && LOJAS_ALVO.has('zz')) await faseQueda(LOJAS[0])
 } catch (e) {
   falhas.push({ tipo: 'erro-http-requisicao', gravidade: 2, loja: '-', cargo: 'robô', tamanho: '-', tela: '-', passo: 'execução do robô', esperado: 'rodar até o fim', mostrado: (e as Error).message.split('\n')[0], print: '' })
