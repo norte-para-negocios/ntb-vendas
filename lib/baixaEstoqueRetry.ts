@@ -7,7 +7,8 @@
 //      ou erro retentável (aí o passo 3 do próximo ciclo reenvia). Sem resposta/dúvida = continua incerto.
 //      Desliga com DISABLE_BAIXA_CONFERE_INCERTO=1.
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
-import { enviarFechamentos } from '@/lib/fechamentoFaturamento';
+import { enviarFechamentos, reenviarFechamentosComNotaNova } from '@/lib/fechamentoFaturamento';
+import { reenviarNotasSemEnvioOmie } from '@/lib/omieReenvioNota';
 import { processarEstornosPendentes } from '@/lib/estornoEstoqueServidor';
 import {
   montarPayloadsPorPedido, registrarBaixa, registrarSemItens, carregarLinha, processarBaixa, tratarInterrompidas,
@@ -17,7 +18,7 @@ import {
 // Trava de ciclo (processo único, systemd no Contabo) + trava por linha no banco (iniciar_integracao_baixa_secure).
 let cicloEmExecucao = false;
 
-export interface ResumoCiclo { interrompidas: number; varridas: number; reenviadas: number; fechamentos?: number; estornos?: number; incertosOk?: number; incertosReabertos?: number }
+export interface ResumoCiclo { interrompidas: number; varridas: number; reenviadas: number; fechamentos?: number; notasOmie?: number; estornos?: number; incertosOk?: number; incertosReabertos?: number }
 
 /**
  * `soLoja` (ou BAIXA_RETRY_SO_LOJA): restringe o ciclo a UMA loja. Existe para testar o job contra o banco compartilhado
@@ -66,10 +67,20 @@ export async function ciclarBaixasDeEstoque(opts: { soLoja?: string } = {}): Pro
     // Lojas de estoque próprio: reenvia ao Estoque a venda fechada que ainda não foi confirmada (faturamento e lucro).
     try { resumo.fechamentos = await reenviarFechamentosPendentes(admin, soLoja); }
     catch (e) { console.error('Fechamento de venda: erro ao reenviar pendentes:', e); }
+
+    // Nota fiscal autorizada depois de o fechamento ter ido ao Estoque (F-11, ticket 35): reenvia o fechamento já com a chave da nota.
+    try { resumo.fechamentos = (resumo.fechamentos ?? 0) + await reenviarFechamentosComNotaTardia(admin, soLoja); }
+    catch (e) { console.error('Fechamento de venda: erro ao reenviar com a nota nova:', e); }
+
+    // NFC-e autorizada com o envio ao Omie vazio (F-12, ticket 35): repete o envio. DISABLE_NOTA_OMIE_REENVIO=1 desliga.
+    if (process.env.DISABLE_NOTA_OMIE_REENVIO !== '1') {
+      try { const n = await reenviarNotasSemEnvioOmie(admin, { soLoja }); if (n) resumo.notasOmie = n; }
+      catch (e) { console.error('NFC-e para o Omie: erro ao reenviar notas sem envio:', e); }
+    }
   } finally {
     cicloEmExecucao = false;
   }
-  if (resumo.interrompidas || resumo.varridas || resumo.reenviadas || resumo.fechamentos || resumo.estornos || resumo.incertosOk || resumo.incertosReabertos) console.log('Baixa de estoque, ciclo:', JSON.stringify(resumo));
+  if (resumo.interrompidas || resumo.varridas || resumo.reenviadas || resumo.fechamentos || resumo.notasOmie || resumo.estornos || resumo.incertosOk || resumo.incertosReabertos) console.log('Baixa de estoque, ciclo:', JSON.stringify(resumo));
   return resumo;
 }
 
@@ -92,6 +103,16 @@ async function varrerPedidosSemBaixa(admin: ReturnType<typeof getSupabaseAdmin>,
       if (linha) { await processarBaixa(admin, linha); n++; }
     }
   }
+  return n;
+}
+
+/** Lojas 'proprio': pedidos cujo fechamento já foi ao Estoque sem a nota (ou com outra) e a nota autorizou depois. */
+async function reenviarFechamentosComNotaTardia(admin: ReturnType<typeof getSupabaseAdmin>, soLoja: string | null): Promise<number> {
+  let lojas = admin.from('stores').select('id').eq('stock_mode', 'proprio').eq('is_active', true);
+  if (soLoja) lojas = lojas.eq('id', soLoja);
+  const { data: proprias } = await lojas;
+  let n = 0;
+  for (const loja of (proprias ?? []) as { id: string }[]) n += (await reenviarFechamentosComNotaNova(admin, loja.id)).enviados;
   return n;
 }
 

@@ -145,7 +145,7 @@ async function main() {
       if (ehFalha(r)) falhasPorId.set(r.id, { itens: esperado.map((x) => `${x.codigo} x${x.qtd}`).join('; ') })
       if (p.status === 'delivered' && !semErp) {
         // faturamento do Vendas no mês = valor pago por conta, uma vez, no dia do pagamento (regra da tela de Faturamento; ticket 35, F-13)
-        const pagoCent = pagoSemCortesiaCent(p.payment_details).pagoCent ?? cent(p.total)
+        const pagoCent = pagoSemCortesiaCent(p.payment_details).pagoCent ?? cent((p.payment_details as { total?: number } | null)?.total ?? p.total)
         const chave = chaveDaConta(p.payment_details, p.id)
         const ant = contasDoMes.get(chave)
         const criado = new Date(p.created_at).toISOString()

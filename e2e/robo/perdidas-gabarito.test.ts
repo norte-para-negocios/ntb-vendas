@@ -226,6 +226,7 @@ test('F-11: sem cortesia nada muda (o valor errado continua sendo falha)', () =>
 test('pagoSemCortesiaCent: soma das formas sem a cortesia; sem formas gravadas não dá para saber', () => {
   assert.deepEqual(pagoSemCortesiaCent({ methods: [{ method: 'CASH', amount: 120 }, { method: 'COURTESY', amount: 0.78 }] }), { pagoCent: 12000, cortesiaCent: 78 })
   assert.deepEqual(pagoSemCortesiaCent({ methods: [{ method: 'COURTESY', amount: '1524.6' }] }), { pagoCent: 0, cortesiaCent: 152460 })
+  assert.deepEqual(pagoSemCortesiaCent({ methods: [] }), { pagoCent: 0, cortesiaCent: 0 }) // conta fechada em zero
   assert.deepEqual(pagoSemCortesiaCent({}), { pagoCent: null, cortesiaCent: 0 })
   assert.deepEqual(pagoSemCortesiaCent(null), { pagoCent: null, cortesiaCent: 0 })
 })

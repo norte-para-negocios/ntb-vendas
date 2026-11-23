@@ -29,6 +29,30 @@ export interface PayloadFechamento {
 
 const arred = (v: number) => Math.round(v * 100) / 100;
 
+/** A nota que vale para o fechamento: a mais nova que não deu erro nem foi cancelada. */
+function notaValida(notas: NotaFechamento[]): NotaFechamento | null {
+  return notas.filter((n) => n.status !== 'erro' && n.status !== 'cancelada').sort((a, b) => b.created_at.localeCompare(a.created_at))[0] ?? null;
+}
+
+/**
+ * Assinatura da nota que o Estoque recebeu (chave e status); '' quando não há nota válida. Fica gravada no pedido (`faturamento_nota`) a cada envio
+ * confirmado. F-11 (ticket 35): o fechamento sai ao Estoque enquanto a nota ainda está sendo emitida, então a chave chegava vazia e nada reenviava depois.
+ */
+export function assinaturaNota(notas: NotaFechamento[]): string {
+  const n = notaValida(notas);
+  return n ? `${n.chave_acesso ?? ''}|${n.status}` : '';
+}
+
+/**
+ * O fechamento já foi enviado e a nota (chave ou status) de agora não é a que o Estoque recebeu: reenviar. Sem o primeiro envio quem cuida é o caminho normal;
+ * sem nota válida não há o que acrescentar. Converge: depois do reenvio a assinatura gravada é igual e o pedido sai da lista.
+ */
+export function precisaReenviarFechamentoPorNota(paymentDetails: Record<string, unknown> | null | undefined, notas: NotaFechamento[]): boolean {
+  if (!paymentDetails?.faturamento_enviado_em) return false;
+  const atual = assinaturaNota(notas);
+  return atual !== '' && atual !== (typeof paymentDetails.faturamento_nota === 'string' ? paymentDetails.faturamento_nota : '');
+}
+
 /** Data e hora de Brasília (America/Sao_Paulo) de um instante ISO. */
 export function dataHoraBrasilia(iso: string): { data: string; hora: string } {
   const d = new Date(iso);
@@ -39,7 +63,7 @@ export function dataHoraBrasilia(iso: string): { data: string; hora: string } {
 
 export function montarFechamento(pedido: PedidoFechamento, itens: ItemFechamento[], notas: NotaFechamento[], taxaAutomatica: TaxaAutomatica | null = null): PayloadFechamento {
   const detalhes = pedido.payment_details ?? {};
-  const nota = notas.filter((n) => n.status !== 'erro' && n.status !== 'cancelada').sort((a, b) => b.created_at.localeCompare(a.created_at))[0] ?? null;
+  const nota = notaValida(notas);
   // Data estável entre reenvios: emissão da nota, senão o pagamento, senão a criação do pedido (updated_at muda a cada marca do outbox).
   const instante = nota?.created_at ?? (typeof detalhes.pago_em === 'string' ? detalhes.pago_em : null) ?? pedido.created_at;
   const { data, hora } = dataHoraBrasilia(instante);
@@ -133,12 +157,13 @@ export function montarFechamento(pedido: PedidoFechamento, itens: ItemFechamento
   };
 }
 
-async function marcarEnviado(admin: SupabaseClient, orderId: string) {
+async function marcarEnviado(admin: SupabaseClient, orderId: string, assinatura: string) {
   // Relê o pedido logo antes de gravar para não pisar numa marca gravada em paralelo (ex.: op_enviada_em).
   const { data } = await admin.from('orders').select('payment_details').eq('id', orderId).maybeSingle();
   const pd = (data?.payment_details ?? {}) as Record<string, unknown>;
-  if (pd.faturamento_enviado_em) return;
-  await admin.from('orders').update({ payment_details: { ...pd, faturamento_enviado_em: new Date().toISOString() } }).eq('id', orderId);
+  // faturamento_nota: a nota (chave|status) que este envio levou. O job compara com a nota de agora e reenvia se a nota autorizou depois (F-11).
+  if (pd.faturamento_enviado_em && (pd.faturamento_nota ?? '') === assinatura) return;
+  await admin.from('orders').update({ payment_details: { ...pd, faturamento_enviado_em: pd.faturamento_enviado_em ?? new Date().toISOString(), faturamento_nota: assinatura } }).eq('id', orderId);
 }
 
 /** Envia o fechamento de cada pedido ao Estoque. Nunca lança; quem não confirmar fica sem a marca e o job reenvia. */
@@ -181,8 +206,29 @@ export async function enviarFechamentos(admin: SupabaseClient, storeId: string, 
       });
       clearTimeout(t);
       const json = await resp.json().catch(() => null) as { ok?: boolean } | null;
-      if (resp.ok && json?.ok) { await marcarEnviado(admin, p.id); enviados++; } else { falhas++; console.error('Fechamento de venda: Estoque recusou', resp.status, JSON.stringify(json)?.slice(0, 200)); }
+      if (resp.ok && json?.ok) { await marcarEnviado(admin, p.id, payload.nota ? `${payload.nota.chave ?? ''}|${payload.nota.status}` : ''); enviados++; } else { falhas++; console.error('Fechamento de venda: Estoque recusou', resp.status, JSON.stringify(json)?.slice(0, 200)); }
     } catch (e) { falhas++; console.error('Fechamento de venda: falha ao enviar ao Estoque (o job reenvia):', e); }
   }
   return { enviados, falhas };
+}
+
+/**
+ * Pedidos de loja de estoque próprio cujo fechamento já foi ao Estoque, mas a nota fiscal (chave ou status) é outra desde então: reenvia o fechamento com a nota.
+ * Janela de `horas` (padrão 48; FECHAMENTO_NOTA_VARREDURA_HORAS) e no máximo `limite` pedidos por ciclo. Só lê o Vendas; o Estoque grava por cima (idempotente por pedidoRef).
+ */
+export async function reenviarFechamentosComNotaNova(admin: SupabaseClient, storeId: string, opts: { horas?: number; limite?: number } = {}): Promise<{ enviados: number; falhas: number }> {
+  const horas = opts.horas ?? (Number(process.env.FECHAMENTO_NOTA_VARREDURA_HORAS) || 48);
+  const limite = opts.limite ?? 20;
+  const desde = new Date(Date.now() - horas * 3600 * 1000).toISOString();
+  const { data: notas } = await admin.from('fiscal_notas').select('order_id, chave_acesso, numero, serie, status, created_at')
+    .eq('store_id', storeId).not('order_id', 'is', null).gt('updated_at', desde).in('status', ['autorizada', 'contingencia']).order('updated_at', { ascending: false }).limit(500);
+  const porPedido = new Map<string, NotaFechamento[]>();
+  for (const n of (notas ?? []) as (NotaFechamento & { order_id: string })[]) porPedido.set(n.order_id, [...(porPedido.get(n.order_id) ?? []), n]);
+  if (!porPedido.size) return { enviados: 0, falhas: 0 };
+  const { data: pedidos } = await admin.from('orders').select('id, payment_details').eq('status', 'delivered').in('id', [...porPedido.keys()]);
+  const ids = ((pedidos ?? []) as { id: string; payment_details: Record<string, unknown> | null }[])
+    .filter((p) => precisaReenviarFechamentoPorNota(p.payment_details, porPedido.get(p.id) ?? []))
+    .map((p) => p.id).slice(0, limite);
+  if (!ids.length) return { enviados: 0, falhas: 0 };
+  return enviarFechamentos(admin, storeId, ids, { reenviar: true });
 }

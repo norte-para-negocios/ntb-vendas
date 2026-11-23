@@ -279,10 +279,13 @@ export function ehFalha(r: Resultado): boolean {
 
 // ---------- mês a mês (Sertão: faturamento só importado por mês) ----------
 
-/** Valor que a conta paga conta no faturamento do Vendas (ticket 35, F-13): soma das formas sem cortesia. `methods` vazio ou ausente = não dá para saber (null). */
+/**
+ * Valor que a conta paga conta no faturamento do Vendas (ticket 35, F-13): soma das formas sem cortesia. `methods` ausente = venda antiga sem formas gravadas, não dá para
+ * saber (null; o app usa então o total gravado no pagamento). `methods` vazio = conta fechada em zero (tudo cancelado): vale 0, como na tela de Faturamento.
+ */
 export function pagoSemCortesiaCent(paymentDetails: unknown): { pagoCent: Cent | null; cortesiaCent: Cent } {
   const ms = (paymentDetails as { methods?: { method?: string; amount?: number | string }[] } | null)?.methods
-  if (!Array.isArray(ms) || !ms.length) return { pagoCent: null, cortesiaCent: 0 }
+  if (!Array.isArray(ms)) return { pagoCent: null, cortesiaCent: 0 }
   let pago = 0, cort = 0
   for (const m of ms) { const c = Math.round((Number(m?.amount) || 0) * 100); if (m?.method === 'COURTESY') cort += c; else pago += c }
   return { pagoCent: pago, cortesiaCent: cort }

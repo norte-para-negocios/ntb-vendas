@@ -711,7 +711,8 @@ async function faseNota(zz: Cfg) {
 
   // F-12: NFC-e autorizada com o envio ao Omie vazio (o envio roda depois da resposta e some se o servidor reinicia). O job tem de reenviar.
   // Loja de estoque próprio nunca fala com o Omie, então a ZZ vira "omie" só durante este passo (volta no finally); o ERP local não tem Omie
-  // configurado e responde "ignorada": o que importa aqui é o status deixar de ser vazio, ou seja, o envio foi repetido.
+  // configurado e a cópia local não tem Storage (o XML da nota não existe): o job retoma a nota e grava o resultado (ignorada ou erro com o motivo). O que importa
+  // aqui é o status deixar de ser vazio, ou seja, o envio foi retomado; o envio em si (XML vira payload) é provado no teste de unidade scripts/testes/omieReenvioNota.test.ts.
   const itens2 = await escolherProdutos(zz, 1, 0, new Set(itens.map((i) => i.prod.omie_codigo)))
   const v2 = await vender(zz, itens2.length ? itens2 : itens, { nota: true })
   if (!v2) return
@@ -719,10 +720,10 @@ async function faseNota(zz: Cfg) {
   if (!n2) { conferir(zz.rotulo, 'Vendas › Notas fiscais', 'nota autorizada para o teste do envio ao Omie', 'autorizada', 'sem nota'); return }
   const loja = (await q(vendas, `select id, stock_mode from public.stores where slug = $1`, [zz.slug]))[0]
   try {
-    await vendas.query(`update public.fiscal_notas set omie_status = null, omie_erro = null, omie_em = null, created_at = created_at - interval '30 minutes' where id = $1`, [n2.id])
+    await vendas.query(`update public.fiscal_notas set omie_status = null, omie_erro = null, omie_em = null, xml_path = coalesce(xml_path, 'robo-local/sem-storage.xml'), created_at = created_at - interval '30 minutes' where id = $1`, [n2.id])
     await vendas.query(`update public.stores set stock_mode = 'omie' where id = $1`, [loja.id])
     const r = await ate(async () => { const x = (await q(vendas, `select omie_status, omie_erro from public.fiscal_notas where id = $1`, [n2.id]))[0]; return x?.omie_status ? x : null }, 60000, 3000)
-    conferir(zz.rotulo, 'Vendas › Notas fiscais', 'nota autorizada com o envio ao Omie vazio é reenviada pelo job', 'enviada (status gravado)', r ? `enviada (${r.omie_status})` : 'continua vazia', r?.omie_erro ?? undefined)
+    conferir(zz.rotulo, 'Vendas › Notas fiscais', 'nota autorizada com o envio ao Omie vazio é retomada pelo job', 'resultado gravado', r ? 'resultado gravado' : 'continua vazia', r ? `omie_status=${r.omie_status}${r.omie_erro ? `: ${String(r.omie_erro).slice(0, 120)}` : ''}` : undefined)
   } finally {
     await vendas.query(`update public.stores set stock_mode = $2 where id = $1`, [loja.id, loja.stock_mode]).catch(() => {})
   }
