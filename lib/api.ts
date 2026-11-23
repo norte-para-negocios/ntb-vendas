@@ -3,6 +3,7 @@ import { mesasComFila } from './offline/pendingOrders';
 import { agruparPorConta } from './faturamento';
 import type { PriceSchedule } from '@/lib/priceSchedule';
 import { supabase, supabaseUrlForConnectivityCheck, supabaseKeyForConnectivityCheck } from '@/lib/supabaseClient';
+import { guardarProvaDoLancador, provaDoLancador } from '@/lib/provaLancador';
 import { cabecalhosApi, cabecalhoSessao, obterAtor, CHAVE_TOKEN_LOJA, CHAVE_TOKEN_ADMIN } from '@/lib/atorAtual';
 import { vendaTemCobranca } from '@/lib/calc';
 import { dividirEmLotes } from '@/lib/planta';
@@ -118,6 +119,7 @@ export const limparTokenAdmin = () => { try { window.localStorage.removeItem(CHA
 // Task 5 (migration 191): escrita da loja vai com o token do lojista (ou, sem ele, o do Master); escrita do Master Admin, o contrário.
 const tokenDaLoja = () => tokenLoja() || tokenAdmin();
 const tokenDoMaster = () => tokenAdmin() || tokenLoja();
+
 // Servidor ainda sem a 191 (PGRST202): cai no caminho antigo, para o deploy do app não depender da ordem da migration.
 const semFuncaoNova = (error: unknown) => (error as { code?: string } | null)?.code === 'PGRST202';
 // Migration 195: leituras e edições sensíveis conferem a sessão no servidor (sempre, sem depender de exigir_sessao).
@@ -1793,7 +1795,8 @@ export const dismissWaiterRequest = async (tableId: string) => {
 };
 
 export const toggleTableServiceFee = async (tableId: string, removed: boolean) => {
-  const { error } = await supabase.rpc('toggle_service_fee_secure', { p_table_id: tableId, p_removed: removed });
+  // Migration 197: o servidor confere a sessão (token do login). Servidor sem a 197 cai na função de antes (PGRST202).
+  const { error } = await rpcComSessao('toggle_service_fee_secure', { p_table_id: tableId, p_removed: removed });
   if (error) throw error;
 };
 
@@ -1839,6 +1842,9 @@ export const createOrder = async (
     // Identidade única deste pedido: se ele for reenviado (fila offline depois de a resposta se perder), o servidor
     // reconhece e não cria outro (create_order_v3, migration 162).
     p_client_request_id: crypto.randomUUID(),
+    // Migration 197: pedido de garçom no nome de alguém da equipe leva a sessão dela (ou a prova da senha, modo Aberto).
+    // Guardado aqui para a fila sem internet reenviar com a prova de quem lançou.
+    ...(addedByRole === 'garcom' ? { p_token: tokenDaLoja(), p_prova: provaDoLancador(storeId, addedByName ?? customerName) } : {}),
   };
 
   try {
@@ -1912,7 +1918,8 @@ export const updateOrderItemStatus = async (itemId: string, status: OrderStatus)
 
 // Migration 159: o servidor confere o papel do operador (cancel_order_item_v2). Sem operador = recusado.
 export const cancelSpecificOrderItem = async (itemId: string, operatorUserId?: string | null, operatorName?: string, reason?: string | null, acao: 'cancelar_item' | 'cancelar_pedido' = 'cancelar_item'): Promise<boolean> => {
-  const { data, error } = await supabase.rpc('cancel_order_item_v2', {
+  // Migration 197: quem cancela é o dono do token (o uuid do operador só vale se for o mesmo).
+  const { data, error } = await rpcComSessao('cancel_order_item_v2', {
     p_item_id: itemId,
     p_operator_user_id: operatorUserId ?? null,
     p_operator_name: operatorName ?? null,
@@ -2263,7 +2270,7 @@ export const openCashShift = async (
   notes?: string,
 ): Promise<{ success: boolean; id?: string; message?: string }> => {
   try {
-    const { data, error } = await supabase.rpc('open_cash_shift_secure', {
+    const { data, error } = await rpcComSessao('open_cash_shift_secure', {
       p_store_id: storeId,
       p_operator_user_id: operatorUserId,
       p_opening_float: openingFloat,
@@ -2297,6 +2304,7 @@ export const openCashShift = async (
       p_operator_user_id: operatorUserId,
       p_opening_float: openingFloat,
       p_notes: notes ?? null,
+      p_token: tokenDaLoja(), // a sessão de quem abriu: a sincronização (talvez com outra pessoa logada) usa esta
       localShiftId,
     });
     const optimisticShift: CashShift = {
@@ -2475,7 +2483,7 @@ export const closeCashShift = async (
   approvedByUserId?: string | null,
 ): Promise<{ success: boolean; requires_approval?: boolean; expected_cash?: number; closing_counted_cash?: number; difference?: number; message?: string }> => {
   try {
-    const { data, error } = await supabase.rpc('close_cash_shift_secure', {
+    const { data, error } = await rpcComSessao('close_cash_shift_secure', {
       p_shift_id: shiftId,
       p_closing_counted_cash: closingCountedCash,
       p_closing_cash_breakdown: closingCashBreakdown ?? null,
@@ -2489,6 +2497,7 @@ export const closeCashShift = async (
       return { success: false, message: (e as Error).message };
     }
     await enqueue('close_cash_shift', {
+      p_token: tokenDaLoja(),
       p_shift_id: shiftId,
       p_closing_counted_cash: closingCountedCash,
       p_closing_cash_breakdown: closingCashBreakdown ?? null,
@@ -2546,7 +2555,7 @@ export const toggleTableBlock = async (tableId: string, _currentStatus: TableSta
 };
 
 export const moveTable = async (sourceTableId: string, targetTableId: string, operatorUserId: string | null = null): Promise<{ success: boolean; message?: string }> => {
-  const { data, error } = await supabase.rpc('move_table_v2', {
+  const { data, error } = await rpcComSessao('move_table_v2', {
     p_source_table_id: sourceTableId,
     p_target_table_id: targetTableId,
     p_operator_user_id: operatorUserId,
@@ -4058,7 +4067,7 @@ export const criarLocalEstoque = async (storeId: string, descricao: string): Pro
 // Modo Aberto (30/09, migration 135): confere só a senha contra as contas da loja, sem
 // criar sessão. Bateu com uma conta = o pedido sai no nome dela.
 export type ResultadoSenhaEquipe =
-  | { success: true; user_id: string; name: string; role: string; /** Sem internet e senha nunca conferida neste aparelho. */ semConferencia?: boolean }
+  | { success: true; user_id: string; name: string; role: string; /** Migration 197: prova da senha (não é sessão), guardada neste aparelho para o pedido. */ prova?: string; /** Sem internet e senha nunca conferida neste aparelho. */ semConferencia?: boolean }
   | { success: false; error: 'invalid' | 'ambiguous' | 'locked' | 'offline' | 'conta_aberta'; seconds?: number };
 
 // Cache local das senhas JÁ conferidas neste aparelho (nunca a senha: PBKDF2 com salt aleatório por entrada): sem
@@ -4108,7 +4117,7 @@ export const verificarSenhaEquipe = async (storeId: string, senha: string): Prom
     return { success: false, error: 'offline' };
   }
   const r = data as ResultadoSenhaEquipe;
-  if (r.success) await registrarSenhaConferida(storeId, senha, { id: r.user_id, name: r.name, role: r.role });
+  if (r.success) { await registrarSenhaConferida(storeId, senha, { id: r.user_id, name: r.name, role: r.role }); guardarProvaDoLancador(storeId, r.name, r.prova); }
   return r;
 };
 
@@ -4153,7 +4162,7 @@ export const verificarLoginEquipe = async (storeId: string, userId: string, senh
     return { success: false, error: 'offline' };
   }
   const r = data as ResultadoSenhaEquipe;
-  if (r.success) await registrarSenhaConferida(storeId, senha, { id: r.user_id, name: r.name, role: r.role });
+  if (r.success) { await registrarSenhaConferida(storeId, senha, { id: r.user_id, name: r.name, role: r.role }); guardarProvaDoLancador(storeId, r.name, r.prova); }
   return r;
 };
 

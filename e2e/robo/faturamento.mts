@@ -166,7 +166,7 @@ async function cenario(loja: { slug: string; rotulo: string }) {
     const payload = (mesaId: string) => ({ p_table_id: mesaId, p_store_id: lojaDb.id, p_order_type: 'table', p_customer_name: null, p_items: [item], p_added_by_role: 'garcom', p_added_by_name: 'Robô faturamento' })
     const preco = Math.round(Number(prod.price) * 100)
     const total = preco + Math.round(preco * 0.1)
-    const pagar = (mesaId: string) => rpc('close_table_orders_secure', { p_table_id: mesaId, p_payment_method: 'PIX', p_payment_details: { total: total / 100, methods: [{ method: 'PIX', amount: total / 100 }], payment_id: crypto.randomUUID(), operador_nome: 'Robô faturamento', emitir_nota: true } })
+    const pagar = (mesaId: string) => rpc('close_table_orders_v2', { p_table_id: mesaId, p_payment_method: 'PIX', p_payment_details: { total: total / 100, methods: [{ method: 'PIX', amount: total / 100 }], payment_id: crypto.randomUUID(), operador_nome: 'Robô faturamento', emitir_nota: true } })
     // (a) pending reaproveitado
     await rpc('create_order_secure', payload(mesas[0].id))
     const velho = (await r('select id from public.orders where table_id = $1 and status = $2 order by created_at desc limit 1', [mesas[0].id, 'pending']))[0]

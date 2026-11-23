@@ -700,7 +700,7 @@ async function testesDeServidor(c: Cena, A: D.ProdutoTeste, desde: number) {
   const { db, lojaDb } = c
   const ms = await D.mesasLivres(db, lojaDb, 3, desde)
   const agora = () => D.agoraNoFuso(lojaDb.fusoHorario)
-  const payload = (mesaId: string, itens: unknown[], extra: Record<string, unknown> = {}) => ({ p_table_id: mesaId, p_store_id: lojaDb.id, p_order_type: 'table', p_customer_name: null, p_items: itens, p_added_by_role: 'garcom', p_added_by_name: 'Teste garcom', ...extra })
+  const payload = (mesaId: string, itens: unknown[], extra: Record<string, unknown> = {}) => ({ p_table_id: mesaId, p_store_id: lojaDb.id, p_order_type: 'table', p_customer_name: null, p_items: itens, p_added_by_role: 'garcom', p_added_by_name: 'Robô conta (servidor)', ...extra })
   // 1) preço adulterado: o navegador manda price_at_time/price de R$ 0,01 dentro do item; o servidor tem de gravar o preço do produto
   c.mesaAtual = `Mesa ${ms[0].numero} (servidor)`
   await c.etapa('preço adulterado direto na create_order_secure', async () => {

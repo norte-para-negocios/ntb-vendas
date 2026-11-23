@@ -135,13 +135,15 @@ type Item = { id: string; productId: string; quantidade: number; precoCent: numb
 class Fabrica {
   private mesas: { id: string; numero: number }[] = []
   private usadas = 0
+  /** Quem lança os pedidos da fábrica (o garçom de teste, com o token do login: o servidor prova quem lança, ticket 29). */
+  autor: { nome: string; token: string | null } | null = null
   constructor(private db: D.Banco, private loja: D.LojaTeste, private A: D.ProdutoTeste, private B: D.ProdutoTeste) {}
   async iniciar(n: number, desde: number) { this.mesas = await D.mesasLivres(this.db, this.loja, n, desde) }
   livre() { const m = this.mesas[this.usadas++]; if (!m) throw new Error('acabaram as mesas livres da fábrica'); return m }
   /** Mesa nova com um pedido: 2x A e 1x B (garçom de teste). */
   async comPedido(qtdA = 2, qtdB = 1) {
     const m = this.livre()
-    const r = await rpc('create_order_secure', { p_table_id: m.id, p_store_id: this.loja.id, p_order_type: 'table', p_customer_name: null, p_items: [{ product_id: this.A.id, quantity: qtdA, notes: '', option_ids: [] }, { product_id: this.B.id, quantity: qtdB, notes: '', option_ids: [] }], p_added_by_role: 'garcom', p_added_by_name: 'Teste garcom' })
+    const r = await rpc('create_order_secure', { p_table_id: m.id, p_store_id: this.loja.id, p_order_type: 'table', p_customer_name: null, p_items: [{ product_id: this.A.id, quantity: qtdA, notes: '', option_ids: [] }, { product_id: this.B.id, quantity: qtdB, notes: '', option_ids: [] }], p_added_by_role: 'garcom', p_added_by_name: this.autor?.nome ?? 'Teste garcom', p_token: this.autor?.token ?? null })
     if (!r.ok) throw new Error(`create_order_secure falhou (${r.status}): ${JSON.stringify(r.corpo).slice(0, 160)}`)
     const itens = await this.itens(m.id)
     return { mesa: m, itens, a: itens.find((i) => i.productId === this.A.id)!, b: itens.find((i) => i.productId === this.B.id)! }
@@ -209,6 +211,8 @@ async function preparar(loja: { slug: string; rotulo: string }) {
   const A = ehZZ ? await D.produtoPorNome(db, lojaDb, '[SEMENTE] Prato do dia') : await D.produtoSimples(db, lojaDb, 'kitchen', 4)
   const B = ehZZ ? await D.produtoPorNome(db, lojaDb, '[SEMENTE] Cerveja long neck') : await D.produtoSimples(db, lojaDb, 'bar', 4)
   const fab = new Fabrica(db, lojaDb, A, B)
+  const garcomDeTeste = pessoas.find((x) => x.cargo === 'garcom')
+  if (garcomDeTeste) fab.autor = { nome: garcomDeTeste.nome, token: garcomDeTeste.token }
   return { L, curto, db, lojaDb, cfg, salva, moduloCaixa, fixt, pessoas, A, B, fab }
 }
 
@@ -276,7 +280,7 @@ async function faseRpc(loja: { slug: string; rotulo: string }, outrasSenhas: { g
     {
       const { a } = await fab.comPedido(1, 1)
       const esp = P.podeAutorizar(p.pessoa, salva, 'cancelar_item')
-      const r = await rpc('cancel_order_item_v2', { p_item_id: a.id, p_operator_user_id: p.id, p_operator_name: p.nome, p_reason: REASON, p_action: 'cancelar_item' })
+      const r = await rpc('cancel_order_item_v2', { p_item_id: a.id, p_operator_user_id: p.id, p_operator_name: p.nome, p_reason: REASON, p_action: 'cancelar_item', p_token: p.token })
       conferir(L, p.rotulo, 'RPC cancel_order_item_v2', 'cancelar item pelo uuid do operador', P.estadoDoCargo(esp), P.estadoDoCargo(aceitou(r)), !esp && aceitou(r) ? 'furo-de-acesso' : 'permissao-divergente')
     }
     // trocar mesa
@@ -284,7 +288,7 @@ async function faseRpc(loja: { slug: string; rotulo: string }, outrasSenhas: { g
       const { mesa } = await fab.comPedido(1, 1)
       const destino = fab.livre()
       const esp = P.podeAutorizar(p.pessoa, salva, 'trocar_mesa')
-      const r = await rpc('move_table_v2', { p_source_table_id: mesa.id, p_target_table_id: destino.id, p_operator_user_id: p.id })
+      const r = await rpc('move_table_v2', { p_source_table_id: mesa.id, p_target_table_id: destino.id, p_operator_user_id: p.id, p_token: p.token })
       const ocupado = (await fab.mesa(destino.id)).status === 'occupied'
       celula(L, p.rotulo, 'trocar mesa', 'RPC', esp, aceitou(r), 'RPC move_table_v2', 'trocar a mesa inteira pelo uuid do operador')
       conferir(L, p.rotulo, 'RPC move_table_v2', 'trocar mesa: mesa de destino ocupada só se autorizado', esp ? 'occupied' : 'available', ocupado ? 'occupied' : 'available', 'conta-divergente')
@@ -302,10 +306,10 @@ async function faseRpc(loja: { slug: string; rotulo: string }, outrasSenhas: { g
     // abrir e fechar caixa (turno): a chave `caixa` é a regra da tela (aba Caixa); o servidor não confere ninguém
     {
       const esp = P.abaLiberada(p.pessoa, 'caixa')
-      const r = await rpc('open_cash_shift_secure', { p_store_id: lojaDb.id, p_operator_user_id: p.id, p_opening_float: 50, p_notes: 'teste do robô' })
+      const r = await rpc('open_cash_shift_secure', { p_store_id: lojaDb.id, p_operator_user_id: p.id, p_opening_float: 50, p_notes: 'teste do robô', p_token: p.token })
       celula(L, p.rotulo, 'abrir caixa', 'RPC', esp, aceitou(r), 'RPC open_cash_shift_secure', 'abrir turno de caixa em nome da pessoa')
       if (aceitou(r) && r.corpo?.id) {
-        const f = await rpc('close_cash_shift_secure', { p_shift_id: r.corpo.id, p_closing_counted_cash: 50, p_closing_cash_breakdown: null, p_max_tolerance: 100, p_approved_by_user_id: null })
+        const f = await rpc('close_cash_shift_secure', { p_shift_id: r.corpo.id, p_closing_counted_cash: 50, p_closing_cash_breakdown: null, p_max_tolerance: 100, p_approved_by_user_id: null, p_token: p.token })
         celula(L, p.rotulo, 'fechar caixa', 'RPC', esp, aceitou(f), 'RPC close_cash_shift_secure', 'fechar o próprio turno de caixa')
       } else {
         obs.push({ loja: L, cargo: p.rotulo, acao: 'fechar caixa', canal: 'RPC', esperado: P.estadoDoCargo(esp), observado: 'não (não abriu turno)', ok: !esp, nota: 'sem turno para fechar' })
@@ -316,7 +320,7 @@ async function faseRpc(loja: { slug: string; rotulo: string }, outrasSenhas: { g
       const { mesa } = await fab.comPedido(1, 1)
       const esp = P.podeReceberPagamento(p.pessoa, moduloCaixa)
       const total = (await totalNoBanco(db, lojaDb, mesa.id)).total
-      const r = await rpc('close_table_orders_v2', { p_table_id: mesa.id, p_payment_method: 'COURTESY', p_payment_details: { methods: [{ method: 'COURTESY', amount: total / 100 }], total: total / 100 }, p_operator_user_id: p.id, p_token: null })
+      const r = await rpc('close_table_orders_v2', { p_table_id: mesa.id, p_payment_method: 'COURTESY', p_payment_details: { methods: [{ method: 'COURTESY', amount: total / 100 }], total: total / 100 }, p_operator_user_id: p.id, p_token: p.token })
       celula(L, p.rotulo, 'desconto (cortesia)', 'RPC', esp, aceitou(r), 'RPC close_table_orders_v2', 'fechar a conta como COURTESY (desconto de 100%) em nome da pessoa', moduloCaixa ? undefined : 'loja sem módulo Caixa: todos recebem pagamento')
     }
   }
@@ -406,7 +410,7 @@ async function faseRpc(loja: { slug: string; rotulo: string }, outrasSenhas: { g
   {
     const base = await fab.comPedido(1, 1)
     const tot = (await totalNoBanco(db, lojaDb, base.mesa.id)).total
-    const pg = await rpc('close_table_orders_v2', { p_table_id: base.mesa.id, p_payment_method: 'CASH', p_payment_details: { methods: [{ method: 'CASH', amount: tot / 100 }], total: tot / 100 }, p_operator_user_id: por('caixa').id, p_token: null })
+    const pg = await rpc('close_table_orders_v2', { p_table_id: base.mesa.id, p_payment_method: 'CASH', p_payment_details: { methods: [{ method: 'CASH', amount: tot / 100 }], total: tot / 100 }, p_operator_user_id: por('caixa').id, p_token: por('caixa').token })
     if (aceitou(pg)) {
       const r = await v3([base.a.id], ger.senha, 'cancelar_item', gar.nome)
       const it = await fab.item(base.a.id)
@@ -520,7 +524,7 @@ async function curioso(L: string, db: D.Banco, lojaDb: D.LojaTeste, fab: Fabrica
     const lista: any[] = Array.isArray(eq.corpo) ? eq.corpo : []
     const achou = lista.find((u) => u.id === ger.id)
     furo('listar a equipe da loja (nome, e-mail, cargo, uuid) sem login', 'RPC fetch_store_team_members_secure', !!achou, `listou ${lista.length} pessoas${lista.some((u) => 'password' in u) ? ' COM senha' : ' (sem senha)'}`, 'recusado')
-    if (achou) {
+    {
       const m4 = await fab.comPedido(1, 1)
       const rf = await rpc('cancel_order_item_v2', { p_item_id: m4.a.id, p_operator_user_id: ger.id, p_operator_name: 'curioso', p_reason: 'forjado', p_action: 'cancelar_item' })
       conferir(L, 'curioso (sem login)', 'RPC cancel_order_item_v2', 'forjar o uuid do gerente (listado acima) e cancelar item SEM senha', 'recusado', aceitou(rf) ? 'aceitou: o servidor não prova quem chama' : 'recusado', 'furo-de-acesso')
@@ -528,6 +532,14 @@ async function curioso(L: string, db: D.Banco, lojaDb: D.LojaTeste, fab: Fabrica
       const d5 = fab.livre()
       const rf2 = await rpc('move_table_v2', { p_source_table_id: m5.mesa.id, p_target_table_id: d5.id, p_operator_user_id: ger.id })
       conferir(L, 'curioso (sem login)', 'RPC move_table_v2', 'forjar o uuid do gerente e trocar a mesa SEM senha', 'recusado', aceitou(rf2) ? 'aceitou: o servidor não prova quem chama' : 'recusado', 'furo-de-acesso')
+      // com login de garçom, o uuid do gerente também não vale (o servidor usa o dono do token)
+      const m6 = await fab.comPedido(1, 1)
+      const rf3 = await rpc('cancel_order_item_v2', { p_item_id: m6.a.id, p_operator_user_id: ger.id, p_operator_name: 'garçom', p_reason: 'forjado', p_action: 'cancelar_item', p_token: por('garcom').token })
+      conferir(L, 'garçom (com login)', 'RPC cancel_order_item_v2', 'garçom manda o uuid do gerente com o próprio token', 'recusado', aceitou(rf3) ? 'aceitou' : 'recusado', 'furo-de-acesso')
+      const m7 = await fab.comPedido(1, 1)
+      const d7 = fab.livre()
+      const rf4 = await rpc('move_table_v2', { p_source_table_id: m7.mesa.id, p_target_table_id: d7.id, p_operator_user_id: ger.id, p_token: por('garcom').token })
+      conferir(L, 'garçom (com login)', 'RPC move_table_v2', 'garçom manda o uuid do gerente com o próprio token', 'recusado', aceitou(rf4) ? 'aceitou' : 'recusado', 'furo-de-acesso')
     }
   }
   // leitura de dados que não deviam sair
@@ -552,11 +564,17 @@ async function curioso(L: string, db: D.Banco, lojaDb: D.LojaTeste, fab: Fabrica
     const tot = (await totalNoBanco(db, lojaDb, m2.mesa.id)).total
     const rc = await rpc('close_table_orders_secure', { p_table_id: m2.mesa.id, p_payment_method: 'COURTESY', p_payment_details: { methods: [{ method: 'COURTESY', amount: tot / 100 }], total: tot / 100 } })
     furo('fechar a conta como cortesia (100% de desconto) sem identificar ninguém', 'RPC close_table_orders_secure', aceitou(rc), `aceitou; conta de ${brl(tot)} fechada sem pagamento`)
-    const sh = await rpc('open_cash_shift_secure', { p_store_id: lojaDb.id, p_operator_user_id: por('gerente').id, p_opening_float: 10, p_notes: 'robo' })
+    // o turno é aberto com a sessão do dono (no nome dele); quem chama sem identificar ninguém não pode fechá-lo
+    const sh = await rpc('open_cash_shift_secure', { p_store_id: lojaDb.id, p_operator_user_id: por('dono').id, p_opening_float: 10, p_notes: 'robo', p_token: por('dono').token })
     if (aceitou(sh) && sh.corpo?.id) {
       const f = await rpc('close_cash_shift_secure', { p_shift_id: sh.corpo.id, p_closing_counted_cash: 0, p_closing_cash_breakdown: null, p_max_tolerance: 1000, p_approved_by_user_id: null })
-      furo('fechar o turno de caixa de OUTRA pessoa sem identificar ninguém (contando R$ 0)', 'RPC close_cash_shift_secure', aceitou(f), 'aceitou: fechou o turno do gerente')
-      if (!aceitou(f)) await rpc('close_cash_shift_secure', { p_shift_id: sh.corpo.id, p_closing_counted_cash: 10, p_closing_cash_breakdown: null, p_max_tolerance: 1000, p_approved_by_user_id: null })
+      furo('fechar o turno de caixa de OUTRA pessoa sem identificar ninguém (contando R$ 0)', 'RPC close_cash_shift_secure', aceitou(f), 'aceitou: fechou o turno do dono')
+      const fg = await rpc('close_cash_shift_secure', { p_shift_id: sh.corpo.id, p_closing_counted_cash: 0, p_closing_cash_breakdown: null, p_max_tolerance: 1000, p_approved_by_user_id: null, p_token: por('garcom').token })
+      conferir(L, 'garçom (com login)', 'RPC close_cash_shift_secure', 'o garçom NÃO fecha o turno de outra pessoa', 'recusado', aceitou(fg) ? 'fechou' : 'recusado', 'furo-de-acesso')
+      const fd = await rpc('close_cash_shift_secure', { p_shift_id: sh.corpo.id, p_closing_counted_cash: 10, p_closing_cash_breakdown: null, p_max_tolerance: 1000, p_approved_by_user_id: null, p_token: por('dono').token })
+      conferir(L, 'dono (com login)', 'RPC close_cash_shift_secure', 'o dono do turno fecha o próprio turno', 'fechou', aceitou(fd) ? 'fechou' : `recusou (${JSON.stringify(fd.corpo).slice(0, 80)})`, 'permissao-divergente')
+    } else {
+      conferir(L, 'dono (com login)', 'RPC open_cash_shift_secure', 'o dono abre o próprio turno (prepara a prova de fechar)', 'abriu', `recusou (${JSON.stringify(sh.corpo).slice(0, 80)})`, 'permissao-divergente')
     }
   }
   // cardápio e configurações sem login
@@ -640,6 +658,21 @@ async function curioso(L: string, db: D.Banco, lojaDb: D.LojaTeste, fab: Fabrica
       const m = fab.livre()
       const r = await rpc('create_order_secure', { p_table_id: m.id, p_store_id: lojaDb.id, p_order_type: 'table', p_customer_name: null, p_items: [{ product_id: A.id, quantity: 1, notes: '[Teste gerente]', option_ids: [] }], p_added_by_role: 'garcom', p_added_by_name: ger.nome })
       furo('lançar pedido no nome do gerente SEM a senha (a loja exige a senha de quem lança)', 'RPC create_order_secure', aceitou(r), 'pedido gravado no nome de outra pessoa; a senha só é conferida na tela')
+      // o garçom logado lança no PRÓPRIO nome (token) e no nome do gerente com a prova da senha dele; no do gerente só com o token dele
+      const m2 = fab.livre()
+      const itens = [{ product_id: A.id, quantity: 1, notes: '', option_ids: [] }]
+      const base = { p_table_id: m2.id, p_store_id: lojaDb.id, p_order_type: 'table', p_customer_name: null, p_items: itens, p_added_by_role: 'garcom' }
+      const rg = await rpc('create_order_secure', { ...base, p_added_by_name: gar.nome, p_token: gar.token })
+      conferir(L, 'garçom (com login)', 'RPC create_order_secure', 'o garçom lança no próprio nome com o token dele', 'gravou', aceitou(rg) ? 'gravou' : `recusou (${JSON.stringify(rg.corpo).slice(0, 80)})`, 'permissao-divergente')
+      const rgf = await rpc('create_order_secure', { ...base, p_table_id: fab.livre().id, p_added_by_name: ger.nome, p_token: gar.token })
+      conferir(L, 'garçom (com login)', 'RPC create_order_secure', 'o garçom NÃO lança no nome do gerente só com o token dele', 'recusado', aceitou(rgf) ? 'gravou' : 'recusado', 'furo-de-acesso')
+      const vp = await rpc('verify_store_staff_password_secure', { p_store_id: lojaDb.id, p_password: ger.senha })
+      const prova = vp.corpo?.prova as string | undefined
+      const rgp = await rpc('create_order_secure', { ...base, p_table_id: fab.livre().id, p_added_by_name: ger.nome, p_prova: prova })
+      conferir(L, 'Aberto (senha do gerente)', 'RPC create_order_secure', 'modo Aberto: pedido no nome do gerente com a prova da senha dele', 'gravou', aceitou(rgp) ? 'gravou' : `recusou (${JSON.stringify(rgp.corpo).slice(0, 80)})`, 'permissao-divergente')
+      const rgq = await rpc('create_order_secure', { ...base, p_table_id: fab.livre().id, p_added_by_name: gar.nome, p_prova: prova })
+      conferir(L, 'Aberto (senha do gerente)', 'RPC create_order_secure', 'a prova do gerente NÃO vale para lançar no nome do garçom', 'recusado', aceitou(rgq) ? 'gravou' : 'recusado', 'furo-de-acesso')
+      void m2
     }
   }
 }

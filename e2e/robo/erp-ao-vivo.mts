@@ -238,7 +238,7 @@ async function vender(l: Cfg, itens: Item[], opc: { nota?: boolean; baixaTimeout
   const ped = (await q(vendas, `select id, total from public.orders where table_id = $1 and status = 'pending' order by created_at desc limit 1`, [mesa.id]))[0]
   const total = Number(ped.total)
   const emitir = opc.nota ?? l.nota
-  const pg_ = await rpc('close_table_orders_secure', { p_table_id: mesa.id, p_payment_method: 'PIX', p_payment_details: { total, methods: [{ method: 'PIX', amount: total }], payment_id: crypto.randomUUID(), operador_nome: 'Robô ERP ao vivo', emitir_nota: emitir } })
+  const pg_ = await rpc('close_table_orders_v2', { p_table_id: mesa.id, p_payment_method: 'PIX', p_payment_details: { total, methods: [{ method: 'PIX', amount: total }], payment_id: crypto.randomUUID(), operador_nome: 'Robô ERP ao vivo', emitir_nota: emitir } })
   conferir(l.rotulo, 'Vendas', `venda na mesa ${mesa.number}: fechamento da conta`, '204', String(pg_.status))
   const v: VendaFeita = { loja: l, mesa: mesa.number, pedidoId: ped.id, mesaId: mesa.id, total, itens, antes, depois: antes }
   if (emitir) {
@@ -454,10 +454,13 @@ async function faseEstorno(zz: Cfg) {
   const vi = await vender(zz, itensI, { nota: false })
   if (vi) {
     await ate(async () => (await baixaDoVendas(vi.pedidoId))?.status === 'ok', 20000)
-    const dono = (await q(vendas, `select id from public.store_users where store_id = $1 and role = 'owner' limit 1`, [lojaId]))[0] ?? (await q(vendas, `select id from public.store_users where store_id = $1 limit 1`, [lojaId]))[0]
+    const dono = (await q(vendas, `select id, email, password from public.store_users where store_id = $1 and role = 'owner' limit 1`, [lojaId]))[0] ?? (await q(vendas, `select id, email, password from public.store_users where store_id = $1 limit 1`, [lojaId]))[0]
+    // ticket 29 (migration 197): quem cancela é provado pelo token do login do dono (a senha vem da própria cópia local)
+    const login = dono ? await rpc('authenticate_store_user_secure', { p_email: dono.email, p_password: dono.password, p_store_id: lojaId }) : null
+    const tokenDono = (login?.corpo?.token ?? null) as string | null
     const item = (await q(vendas, `select id from public.order_items where order_id = $1 limit 1`, [vi.pedidoId]))[0]
     const antesI = await saldoDe(zz.erpId, codsI)
-    const r = await rpc('cancel_order_item_v2', { p_item_id: item.id, p_operator_user_id: dono?.id ?? null, p_operator_name: 'Robô ERP ao vivo', p_reason: 'teste do robô', p_action: 'cancelar_item' })
+    const r = await rpc('cancel_order_item_v2', { p_item_id: item.id, p_operator_user_id: dono?.id ?? null, p_operator_name: 'Robô ERP ao vivo', p_reason: 'teste do robô', p_action: 'cancelar_item', p_token: tokenDono })
     const st = (await q(vendas, `select status from public.order_items where id = $1`, [item.id]))[0]
     await dormir(4000)
     const depoisI = await saldoDe(zz.erpId, codsI)
