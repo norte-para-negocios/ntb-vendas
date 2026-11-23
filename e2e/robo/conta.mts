@@ -556,7 +556,13 @@ async function recebimentos(c: Cena, cai: Ap, lgC: Login, m1: { id: string; nume
     const partes = G.dividirIgual(esp.total, n || 1)
     await c.comparar(`divisão igual (${n} pessoas): valor por pessoa é uma das partes do gabarito`, [...new Set(partes)].map(brl).join(' ou '), partes.includes(mostrado) ? [...new Set(partes)].map(brl).join(' ou ') : brl(mostrado))
     // as partes mostradas (valor x n) têm de somar o total: se o centavo sobra, a tela não pode cobrar a mais
-    await c.comparar(`divisão igual (${n} pessoas): soma das partes mostradas = total da conta`, brl(esp.total), brl(mostrado * (n || 1)))
+    // a tela mostra a parte base e, quando o centavo sobra, "As últimas K pessoas pagam R$ X": a soma usa as duas
+    const txtModal = await modal!.innerText().catch(() => '')
+    const ultimas = txtModal.match(/(?:últimas\s+(\d+)\s+pessoas\s+pagam|(última)\s+pessoa\s+paga)\s*R\$\s*([\d.,]+)/i)
+    const qtdMaior = ultimas ? (ultimas[2] ? 1 : Number(ultimas[1])) : 0
+    const maior = ultimas ? (G.centavosDeTexto(ultimas[3]) ?? mostrado) : mostrado
+    const somaMostrada = mostrado * ((n || 1) - qtdMaior) + maior * qtdMaior
+    await c.comparar(`divisão igual (${n} pessoas): soma das partes mostradas = total da conta`, brl(esp.total), brl(somaMostrada))
   })
   // Por pessoa: P1 = 1 A + B ; P2 = 1 A + C
   const subP1 = G.subtotal([D.linhaGab(A, 1), D.linhaGab(B, 1)], agora())
