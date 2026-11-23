@@ -97,7 +97,7 @@ import { downloadSalesReportCsv } from '@/lib/csv';
 import { playPreparingAlert, playNewOrderAlert, playItemLateAlert, vibrateAlert } from '@/lib/audioAlert';
 import { resumirPedidosDaMesa } from '@/lib/mesaPedidos';
 import { calculateServiceFee, calculateOrderTotal, vendaTemCobranca, calculateChangeForMethods, getPaymentMethodsForRecord, SplitItem, getEffectivePrice, resolveServiceFeeRate, formatServiceFeeRate, formatBRL, getOrderDisplayTotal, calculateCartItemUnitPrice, resolveSelectedOptions, displayOptionDelta, sortKitchenItems } from '@/lib/calc';
-import { decomporVenda, configTaxaDaLoja, cortesiaDaVenda, mesDoPagamento } from '@/lib/faturamento';
+import { decomporVenda, configTaxaDaLoja, cortesiaDaVenda, mesDoPagamento, instanteNoHistorico } from '@/lib/faturamento';
 import { mesasComFila } from '@/lib/offline/pendingOrders';
 import { iniciarRedeLocal, imprimirPeloComputador } from '@/lib/offline/rede';
 import type { TicketCelular } from '@/lib/offline/lanCelular';
@@ -12494,8 +12494,8 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
             let valA: any, valB: any;
 
             if (sortColumn === 'date') {
-                valA = new Date(a.created_at).getTime();
-                valB = new Date(b.created_at).getTime();
+                valA = new Date(instanteNoHistorico(a)).getTime();
+                valB = new Date(instanteNoHistorico(b)).getTime();
             } else if (sortColumn === 'type') {
                 valA = a.order_type;
                 valB = b.order_type;
@@ -12608,7 +12608,7 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
                 storeName: store.name,
                 periodLabel,
                 rows: filteredAndSortedSales.map(order => ({
-                    date: `${new Date(order.created_at).toLocaleDateString()} ${new Date(order.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+                    date: `${new Date(instanteNoHistorico(order)).toLocaleDateString()} ${new Date(instanteNoHistorico(order)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
                     type: order.order_type === 'table' ? 'Mesa' : 'Balcão',
                     customer: order.order_type === 'table' ? `Mesa ${order.tables?.number || '?'}` : (order.customer_name || 'Cliente Balcão'),
                     items: qtdItensAtivos(order),
@@ -12631,7 +12631,7 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
     const handleExportCsv = () => {
         downloadSalesReportCsv(
             filteredAndSortedSales.map(order => ({
-                date: `${new Date(order.created_at).toLocaleDateString()} ${new Date(order.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+                date: `${new Date(instanteNoHistorico(order)).toLocaleDateString()} ${new Date(instanteNoHistorico(order)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
                 type: order.order_type === 'table' ? 'Mesa' : 'Balcão',
                 customer: order.order_type === 'table' ? `Mesa ${order.tables?.number || '?'}` : (order.customer_name || 'Cliente Balcão'),
                 items: qtdItensAtivos(order),
@@ -13447,7 +13447,7 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
                                                     onClick={() => setSelectedOrderDetails(order)}
                                                 >
                                                     <td className="px-4 py-3 text-[var(--text-muted)] num">
-                                                        {new Date(order.created_at).toLocaleDateString()} <span className="text-[13px] text-[var(--text-muted)]/70 ml-1">{new Date(order.created_at).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span>
+                                                        {new Date(instanteNoHistorico(order)).toLocaleDateString()} <span className="text-[13px] text-[var(--text-muted)]/70 ml-1">{new Date(instanteNoHistorico(order)).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span>
                                                     </td>
                                                     <td className="px-4 py-3">
                                                         {order.order_type === 'counter' ? (
@@ -13521,7 +13521,7 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
                             <div>
                                 <p className="text-[var(--text-muted)]">Data e Hora</p>
                                 <p className="font-medium text-[var(--text)]">
-                                    {new Date(selectedOrderDetails.created_at).toLocaleDateString()} às {new Date(selectedOrderDetails.created_at).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
+                                    {new Date(instanteNoHistorico(selectedOrderDetails)).toLocaleDateString()} às {new Date(instanteNoHistorico(selectedOrderDetails)).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
                                 </p>
                             </div>
                             <div>

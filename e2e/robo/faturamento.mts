@@ -207,7 +207,7 @@ async function lerHistoricoCompleto(a: Ap): Promise<{ kpis: ReturnType<typeof T.
   return { kpis, linhas }
 }
 const chaveTela = (l: LinhaTela) => `${l.dataHora}|${l.tipo}|${l.cliente}|${l.itens}|${l.centavos}`
-const chaveConta = (c: G.Conta) => `${G.dataHoraSP(c.abertoEm)}|${c.tipo === 'counter' ? 'Balcão' : 'Mesa'}|${c.tipo === 'counter' ? (c.cliente?.trim() || 'Cliente Balcão') : `Mesa ${c.mesaNumero ?? '?'}`}|${c.nItensAtivos}|${c.valorCent}`
+const chaveConta = (c: G.Conta) => `${G.dataHoraSP(c.noHistoricoEm)}|${c.tipo === 'counter' ? 'Balcão' : 'Mesa'}|${c.tipo === 'counter' ? (c.cliente?.trim() || 'Cliente Balcão') : `Mesa ${c.mesaNumero ?? '?'}`}|${c.nItensAtivos}|${c.valorCent}`
 function multiset<T>(xs: T[], k: (x: T) => string) { const m = new Map<string, T[]>(); for (const x of xs) (m.get(k(x)) ?? m.set(k(x), []).get(k(x))!).push(x); return m }
 
 async function faseHistorico(a: Ap, loja: { rotulo: string }, dd: Dados) {

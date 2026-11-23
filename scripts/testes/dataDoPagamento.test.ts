@@ -2,7 +2,7 @@
 // Ticket 31 (F-02, F-03, F-04, F-32): a venda vale o DIA DO PAGAMENTO (São Paulo), a conta com pedidos em dois dias entra uma vez só
 // e a hora do Histórico é a do pedido principal (mais itens; empate, o mais antigo).
 import assert from 'node:assert/strict';
-import { agruparPorConta, instanteDoPagamento, diaDoPagamento, mesDoPagamento } from '../../lib/faturamento';
+import { agruparPorConta, instanteDoPagamento, instanteNoHistorico, diaDoPagamento, mesDoPagamento } from '../../lib/faturamento';
 import { limitesDoMes } from '../../lib/reports/dia';
 
 const item = (preco: number, qtd = 1) => ({ quantity: qtd, price_at_time: preco });
@@ -56,5 +56,10 @@ assert.equal(mesDoPagamento(mesa306), '2026-10', 'a linha extra de R$ 0,00 sai d
 const grande = pedido('g', '2026-10-02T15:00:00.000Z', [item(10), item(10)]);
 const pequeno = pedido('h', '2026-10-01T15:00:00.000Z', [item(10)]);
 assert.equal(agruparPorConta([pequeno, grande])[0].id, 'g');
+
+// Histórico: a linha mostra o pagamento quando ele foi gravado; conta antiga mostra a hora do pedido principal
+assert.equal(instanteNoHistorico(pagoDepois), '2026-11-21T15:00:00.000Z');
+assert.equal(instanteNoHistorico(pedido('i', '2026-10-19T19:44:00.000Z')), '2026-10-19T19:44:00.000Z');
+assert.equal(instanteNoHistorico(mesa306), '2026-10-19T19:44:00.000Z', 'mesa 306: 19/10 16:44, não a hora do pedido de 14/11');
 
 console.log('ok dataDoPagamento');

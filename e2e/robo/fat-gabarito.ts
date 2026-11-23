@@ -11,7 +11,8 @@
 //     pedido) somam UMA vez.
 //  4. O DIA da venda é o dia em que foi PAGA, no fuso de São Paulo (UTC-3, sem horário de verão). Quando o pagamento não grava a hora, vale o dia em que o
 //     pedido foi aberto. Conta com vários pedidos: o dia do pedido mais antigo (a conta abre ali). O dia pelo `created_at` fica à parte, para achar venda que
-//     o app põe no dia errado (pedido `pending` reaproveitado: pago hoje, aberto há 3 dias).
+//     o app põe no dia errado (pedido `pending` reaproveitado: pago hoje, aberto há 3 dias). Ticket 31: a linha do Histórico mostra o instante do pagamento
+//     quando ele é gravado (senão, a hora do pedido principal) e os itens cancelados valem o dia da conta.
 //  5. Item cancelado fica fora de tudo (produto vendido, contagem de itens, total do item) e aparece só nos cancelados. Produto-taxa (fee_type) não é produto
 //     vendido: a taxa lançada como item conta na taxa de serviço.
 //  6. Taxa de serviço da conta = o que foi pago acima dos itens (menos desconto), até o percentual da loja (meio centavo para cima, +1 centavo de folga) mais a
@@ -130,8 +131,10 @@ export type Conta = {
   tipo: string
   mesaNumero: string | null
   cliente: string | null
-  /** instante do pedido principal (o que a tela do Histórico mostra) */
+  /** instante do pedido principal (o que a tela do Histórico mostrava antes do ticket 31; hoje só quando o pagamento não grava a hora) */
   abertoEm: string
+  /** o que a linha do Histórico mostra: o instante do pagamento quando o pagamento o grava (ticket 31); senão, a hora do pedido principal */
+  noHistoricoEm: string
   /** dia em que a venda foi paga (regra 4) */
   dia: string
   /** dia do `created_at` mais antigo da conta: o que o app usa */
@@ -220,11 +223,12 @@ export function montarContas(pedidos: PedidoGab[], loja: LojaGab): Conta[] {
       mesaNumero: principal.mesaNumero,
       cliente: principal.clienteNome ?? null,
       abertoEm: principal.criadoEm,
+      noHistoricoEm: pagoEm ?? principal.criadoEm,
       dia: diaSP(pagoEm ?? ordenados[0].criadoEm),
       diaCriacao: diaSP(ordenados[0].criadoEm),
       pagamentoConhecido: !!pagoEm,
       valorCent, brutoCent, cortesiaCent, formas, taxaCent, excessoCent, itensCent, descontoCent,
-      itens, itensTaxa, cancelados: ordenados.flatMap((o) => o.itens.filter((i) => i.cancelado && !i.taxa).map((i) => ({ ...i, dia: diaSP(o.criadoEm) }))),
+      itens, itensTaxa, cancelados: ordenados.flatMap((o) => o.itens.filter((i) => i.cancelado && !i.taxa).map((i) => ({ ...i, dia: diaSP(pagoEm ?? ordenados[0].criadoEm) }))), // ticket 31: o item cancelado entra no dia da CONTA (pagamento), como o resto do relatório
       nItensAtivos: ativos.length,
       recebeu: (pag?.operadorNome ?? '').trim() || 'Sem registro',
       vendida: valorCent > 0,

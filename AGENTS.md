@@ -65,7 +65,8 @@ Supabase Auth/API routes. Hoje existem 4:
   no console do navegador e fechar pedido caro pagando centavos). Reaproveita
   um pedido `pending` já aberto na mesma mesa em vez de criar um novo a
   cada "enviar pedido" (senão infla a contagem de vendas no dashboard). Ver
-  `007_seguranca_pedidos.sql`.
+  `007_seguranca_pedidos.sql`. Desde a 198 (ticket 31, F-02) só reaproveita o `pending` criado **no mesmo dia (São Paulo)**;
+  de dias atrás fica como está e o item de hoje abre pedido novo.
 - `authenticate_admin_secure`/`authenticate_store_user_secure` — senha
   comparada dentro da function, com o mesmo rate-limit (5 tentativas/5min,
   colunas `login_attempts`/`login_locked_until`). A senha em si **continua
@@ -2727,6 +2728,11 @@ cancelado) contavam como venda e a mesma conta somava 2x quando um pedido da mes
 - Caixa: `FaturamentoDoTurno` (fechamento, histórico de turnos e Relatórios), botão "Reimprimir fechamento" no histórico,
   impressão térmica com faturamento, cortesia, cancelamentos, sangrias, contas e produtos (`dadosDoFechamento` em `lib/caixaResumo.ts`).
 - Nota fiscal já estava certa (taxa como item 90875 no XML do Sertão).
+- **Data da venda = data do pagamento (migration 198, ticket 31)**: `close_table_orders_v2` grava `payment_details.pago_em` (o balcão já
+  gravava); `fetch_sales_history_secure` filtra por CONTA e por esse instante (conta antiga, sem `pago_em`, vale o pedido mais antigo
+  da conta) e devolve `pago_em_conta`. No app: `instanteDoPagamento`/`diaDoPagamento`/`mesDoPagamento` (`lib/faturamento.ts`) para
+  Resumo, Relatórios e o filtro Mês do Histórico (mês de São Paulo, `limitesDoMes`); `instanteNoHistorico` é a data/hora da linha
+  do Histórico (pagamento quando gravado, senão a hora do pedido principal: mais itens, empate o mais antigo). Dados antigos não são regravados.
 
 ## Mesa de funcionário (08/10/2026, migration 174)
 

@@ -65,6 +65,14 @@ export function instanteDoPagamento(o: VendaLike): string {
   const pe = pdDe(o)?.pago_em;
   return o.pago_em_conta || (typeof pe === 'string' && pe ? pe : '') || o.created_at || '';
 }
+/**
+ * Data e hora que o Histórico mostra na linha da venda: o instante do pagamento quando o pagamento o gravou (`pago_em`);
+ * conta antiga, sem esse registro, continua mostrando a hora do pedido principal (empate de itens: o mais antigo).
+ */
+export function instanteNoHistorico(o: VendaLike): string {
+  const pe = pdDe(o)?.pago_em;
+  return (typeof pe === 'string' && pe ? pe : '') || o.created_at || '';
+}
 /** Dia (AAAA-MM-DD) do pagamento no fuso de São Paulo. Venda sem nenhuma data devolve ''. */
 export const diaDoPagamento = (o: VendaLike): string => { const i = instanteDoPagamento(o); return i ? diaSP(i) : ''; };
 /** Mês (AAAA-MM) do pagamento no fuso de São Paulo: 21h de 31/10 é outubro, mesmo sendo 01/11 em UTC. */

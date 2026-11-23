@@ -162,3 +162,20 @@ test('dinheiro e janelas do Resumo', () => {
   assert.deepEqual(janelaDoResumo('2026-11-21', 'semana'), { de: '2026-11-15', ate: '2026-11-21' })
   assert.deepEqual(janelaDoResumo('2026-11-21', 'mes'), { de: '2026-11-01', ate: '2026-11-31' })
 })
+
+test('ticket 31: a linha do Histórico mostra o pagamento quando ele é gravado; senão, a hora do pedido principal', () => {
+  const comPagamento = montarContas([pedido('2026-10-17T19:02:00Z', [item('Prato', 1, 1990)], [['PIX', 1990]], { pagoEmConhecido: '2026-10-19T14:00:00Z' })], LOJA)[0]
+  assert.equal(comPagamento.noHistoricoEm, '2026-10-19T14:00:00Z')
+  assert.equal(comPagamento.dia, '2026-10-19')
+  const antiga = montarContas([pedido('2026-10-17T19:02:00Z', [item('Prato', 1, 1990)], [['PIX', 1990]])], LOJA)[0]
+  assert.equal(antiga.noHistoricoEm, '2026-10-17T19:02:00Z')
+})
+
+test('ticket 31: item cancelado entra no dia da conta (pagamento ou pedido mais antigo), não no dia do pedido dele', () => {
+  const pag = { paymentId: 'z', formas: [{ metodo: 'PIX', centavos: 1000 }], operadorNome: 'Caixa Bia' }
+  const a = pedido('2026-10-19T19:44:00Z', [item('Prato', 1, 1000)], [], { id: 'a', pagamento: pag })
+  const b = pedido('2026-11-14T19:58:00Z', [item('Suco', 1, 700, { cancelado: true })], [], { id: 'b', pagamento: pag })
+  const [c] = montarContas([b, a], LOJA)
+  assert.equal(c.dia, '2026-10-19', 'sem pago_em, a conta vale o pedido mais antigo')
+  assert.equal(c.cancelados[0].dia, '2026-10-19', 'o cancelado segue a conta')
+})
