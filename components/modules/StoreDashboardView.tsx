@@ -16,6 +16,7 @@ import { formatBRL, getOrderDisplayTotal, calculateMargin, filterLowStockProduct
 import { AnimatedNumber } from '@/components/AnimatedNumber';
 import { formatDuration } from '@/lib/formatDuration';
 import { instanteDoPagamento } from '@/lib/faturamento';
+import { comPagamentoNoPainel, ocupacaoPorHora, mapaDeCalor, funilDeMesas, chegadaDaVenda } from '@/lib/reports/painelMesas';
 import { estatisticasDoPeriodo } from '@/lib/reports/resumoVendas';
 import { fetchMenu, fetchCheckinsHistory, fetchOpenCashShifts, fetchTables, fetchActiveOrdersForTables, fetchLowStockAlerts, LowStockAlert, CashShift } from '@/lib/api';
 
@@ -81,7 +82,8 @@ export const StoreDashboardView: React.FC<{
 }> = ({ sales: vendasDoServidor, tableSessions, ratings, storeId, onNavigateToOperatorHistory }) => {
     // F-02: o Resumo conta a venda no dia do PAGAMENTO, não no dia em que o pedido foi aberto. `created_at` aqui vira o instante do pagamento
     // (pago_em; conta antiga sem ele segue valendo o dia em que abriu). Só esta tela olha para isso; a venda original não é alterada.
-    const sales = useMemo(() => vendasDoServidor.map((o) => ({ ...o, created_at: instanteDoPagamento(o) || o.created_at })), [vendasDoServidor]);
+    // M13: só o FATURAMENTO conta pelo pagamento. Ocupação por hora, mapa de calor, funil e tempo de entrega contam a hora de chegada (`chegada_em`).
+    const sales = useMemo(() => vendasDoServidor.map((o) => comPagamentoNoPainel(o, instanteDoPagamento(o))), [vendasDoServidor]);
     const [periodType, setPeriodType] = useState<'custom' | 'today' | 'week' | 'month' | 'year'>('custom');
     const [periodDays, setPeriodDays] = useState<number>(90);
 
@@ -406,21 +408,7 @@ export const StoreDashboardView: React.FC<{
     const tableSales = periodSales.filter(s => s.order_type === 'table');
     const tableOccupations = tableSales.length;
 
-    const tableOccupationsByHour = useMemo(() => {
-        if (tableSales.length === 0) return [];
-        const map = new Map<number, number>();
-        let minHour = 23, maxHour = 0;
-        tableSales.forEach(o => {
-            const hour = new Date(o.created_at).getHours();
-            map.set(hour, (map.get(hour) || 0) + 1);
-            if (hour < minHour) minHour = hour;
-            if (hour > maxHour) maxHour = hour;
-        });
-        // Mostra so a faixa de horas com movimento real, em vez de sempre 24 barras fixas.
-        const result: { hour: string; count: number }[] = [];
-        for (let h = minHour; h <= maxHour; h++) result.push({ hour: `${h}h`, count: map.get(h) || 0 });
-        return result;
-    }, [tableSales]);
+    const tableOccupationsByHour = useMemo(() => ocupacaoPorHora(tableSales), [tableSales]);
 
     // Fase 4, Task 13 (plano "Fora do Cardápio"): "mapa de calor de ocupação
     // por hora" já existia só num eixo (hora do dia); cruza com o dia da
@@ -428,51 +416,20 @@ export const StoreDashboardView: React.FC<{
     // (minHour..maxHour com movimento real), reaproveitando `tableSales` —
     // sem chamada nova, é o mesmo dado visto por outro ângulo.
     const DAY_LABELS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
-    const occupancyHeatmap = useMemo(() => {
-        if (tableSales.length === 0) return { hours: [] as number[], grid: [] as number[][], max: 0 };
-        let minHour = 23, maxHour = 0;
-        const counts = new Map<string, number>(); // key `${day}-${hour}`
-        tableSales.forEach(o => {
-            const d = new Date(o.created_at);
-            const day = d.getDay();
-            const hour = d.getHours();
-            if (hour < minHour) minHour = hour;
-            if (hour > maxHour) maxHour = hour;
-            const key = `${day}-${hour}`;
-            counts.set(key, (counts.get(key) || 0) + 1);
-        });
-        const hours: number[] = [];
-        for (let h = minHour; h <= maxHour; h++) hours.push(h);
-        let max = 0;
-        const grid = DAY_LABELS.map((_, day) => hours.map(h => {
-            const v = counts.get(`${day}-${h}`) || 0;
-            if (v > max) max = v;
-            return v;
-        }));
-        return { hours, grid, max };
-    }, [tableSales]);
+    const occupancyHeatmap = useMemo(() => mapaDeCalor(tableSales), [tableSales]);
 
     // Fase 4, Task 13: funil simples do período filtrado — mesas abertas
     // (periodTableSessions) → mesas que chegaram a ter pedido (algum pedido
     // de mesa criado dentro da janela aberta→fechada da sessão) → mesas
     // fechadas (closed_at presente — fechar mesa neste app sempre passa por
     // RECEBER & FINALIZAR, então "fechada" já implica "com pagamento").
-    const funnelStats = useMemo(() => {
-        const opened = periodTableSessions.length;
-        const withOrder = periodTableSessions.filter(s => tableSales.some(o =>
-            o.table_id === s.table_id &&
-            isAfter(new Date(o.created_at), new Date(s.opened_at)) &&
-            (!s.closed_at || isBefore(new Date(o.created_at), new Date(s.closed_at)))
-        )).length;
-        const closed = periodTableSessions.filter(s => s.closed_at).length;
-        return { opened, withOrder, closed };
-    }, [periodTableSessions, tableSales]);
+    const funnelStats = useMemo(() => funilDeMesas(periodTableSessions, tableSales), [periodTableSessions, tableSales]);
 
     const avgDeliveryTime = useMemo(() => {
         let totalMins = 0; let count = 0; let excluded = 0;
         periodSales.forEach(o => {
             if (!o.updated_at) return;
-            const mins = differenceInMinutes(new Date(o.updated_at), new Date(o.created_at));
+            const mins = differenceInMinutes(new Date(o.updated_at), new Date(chegadaDaVenda(o)));
             if (mins > MAX_REASONABLE_DELIVERY_MINUTES) { excluded++; return; }
             totalMins += mins; count++;
         });

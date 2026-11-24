@@ -2,6 +2,7 @@
 import type { Order } from '@/types';
 import { getPaymentMethodLabel } from '../labels';
 import { localDayAndMinutes } from '../priceSchedule';
+import { instanteDoPagamento, diaDoPagamento, mesDoPagamento } from '../faturamento';
 
 export interface SalesFilters {
   operator: string;
@@ -35,7 +36,8 @@ export function applySalesFilters(orders: Order[], f: SalesFilters): Order[] {
       if (f.invoice === 'with' ? !comNota : !semNota) return false;
     }
     if (f.hourFrom || f.hourTo) {
-      const { minutes } = localDayAndMinutes(new Date(o.created_at), 'America/Bahia');
+      // M12: a faixa de horário é a do PAGAMENTO (o servidor acha a venda por ele); conta antiga sem pagamento gravado cai na hora do pedido
+      const { minutes } = localDayAndMinutes(new Date(instanteDoPagamento(o) || o.created_at), 'America/Bahia');
       if (f.hourFrom && minutes < toMinutes(f.hourFrom)) return false;
       if (f.hourTo && minutes > toMinutes(f.hourTo)) return false;
     }
@@ -56,3 +58,19 @@ export function describeFilters(f: SalesFilters): { key: keyof SalesFilters; lab
 }
 
 export const activeFilterCount = (f: SalesFilters): number => describeFilters(f).length;
+
+/**
+ * Período do Histórico (mês, dia inicial e final em AAAA-MM-DD): vale pelo dia do PAGAMENTO no fuso de São Paulo, como o servidor
+ * (fetch_sales_history_secure) e os relatórios. Antes comparava com a hora em que o pedido abriu (M12 da revisão do Vendas).
+ */
+export function filtrarPorPeriodoDoPagamento<T extends Order>(orders: T[], p: { month?: string; start?: string; end?: string }): T[] {
+  return orders.filter((o) => {
+    if (p.month && mesDoPagamento(o) !== p.month) return false;
+    if (p.start || p.end) {
+      const dia = diaDoPagamento(o);
+      if (p.start && dia < p.start) return false;
+      if (p.end && dia > p.end) return false;
+    }
+    return true;
+  });
+}

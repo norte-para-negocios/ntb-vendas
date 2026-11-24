@@ -41,7 +41,7 @@ import { RelatorioMenu } from './RelatorioMenu';
 import { StaffOfflineBanner } from '@/components/StaffOfflineBanner';
 import { canUndo } from '@/lib/undoGuard';
 import { subtituloHistorico, nomeArquivoHistorico, type FiltrosHistorico } from '@/lib/reports/historicoRotulos';
-import { applySalesFilters, describeFilters, EMPTY_FILTERS, type SalesFilters } from '@/lib/reports/salesFilters';
+import { applySalesFilters, describeFilters, filtrarPorPeriodoDoPagamento, EMPTY_FILTERS, type SalesFilters } from '@/lib/reports/salesFilters';
 import { completarFormas, completarCartoes, ticketMedio } from '@/lib/caixaResumo';
 import { resolveCancelReasons } from '@/lib/excecoes';
 import { vendaDoLinkAtual, limparLinkVenda } from '@/lib/linkVenda';
@@ -97,7 +97,7 @@ import { downloadSalesReportCsv } from '@/lib/csv';
 import { playPreparingAlert, playNewOrderAlert, playItemLateAlert, vibrateAlert } from '@/lib/audioAlert';
 import { resumirPedidosDaMesa } from '@/lib/mesaPedidos';
 import { calculateServiceFee, calculateOrderTotal, vendaTemCobranca, calculateChangeForMethods, getPaymentMethodsForRecord, SplitItem, getEffectivePrice, resolveServiceFeeRate, formatServiceFeeRate, formatBRL, getOrderDisplayTotal, calculateCartItemUnitPrice, resolveSelectedOptions, displayOptionDelta, sortKitchenItems } from '@/lib/calc';
-import { decomporVenda, configTaxaDaLoja, cortesiaDaVenda, mesDoPagamento, instanteNoHistorico } from '@/lib/faturamento';
+import { decomporVenda, configTaxaDaLoja, cortesiaDaVenda, instanteNoHistorico } from '@/lib/faturamento';
 import { mesasComFila } from '@/lib/offline/pendingOrders';
 import { iniciarRedeLocal, imprimirPeloComputador } from '@/lib/offline/rede';
 import type { TicketCelular } from '@/lib/offline/lanCelular';
@@ -12447,18 +12447,9 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
         let result = [...sales];
 
         // Apply filters
-        if (filterMonth) {
-            // F-03: o mês é o de São Paulo e o da data do pagamento (venda das 21h de 31/10 é de outubro, não do texto UTC de novembro)
-            result = result.filter(order => mesDoPagamento(order) === filterMonth);
-        }
-        if (filterStartDate) {
-            result = result.filter(order => order.created_at >= filterStartDate);
-        }
-        if (filterEndDate) {
-            const end = new Date(filterEndDate);
-            end.setDate(end.getDate() + 1);
-            result = result.filter(order => new Date(order.created_at) < end);
-        }
+        // F-03 e M12: mês e período são os do PAGAMENTO no fuso de São Paulo (venda das 21h de 31/10 é de outubro, não do texto UTC de novembro),
+        // a mesma data que o servidor usa para achar a venda.
+        result = filtrarPorPeriodoDoPagamento(result, { month: filterMonth, start: filterStartDate, end: filterEndDate });
         if (filterType !== 'all') {
             result = result.filter(order => order.order_type === filterType);
         }

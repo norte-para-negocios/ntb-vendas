@@ -1,6 +1,6 @@
 // rodar com: npx tsx scripts/testes/salesFilters.test.ts
 import assert from 'node:assert/strict';
-import { applySalesFilters, describeFilters, activeFilterCount, EMPTY_FILTERS } from '../../lib/reports/salesFilters';
+import { applySalesFilters, describeFilters, activeFilterCount, filtrarPorPeriodoDoPagamento, EMPTY_FILTERS } from '../../lib/reports/salesFilters';
 
 const o = (id: string, extra: any = {}) => ({ id, status: 'delivered', order_type: 'table', total: 10, created_at: '2026-10-03T22:00:00Z', tables: { number: 8 }, order_items: [], ...extra });
 const pago = (operador: string, methods: any[], emitir = true) => ({ operador_nome: operador, emitir_nota: emitir, methods });
@@ -29,4 +29,18 @@ assert.deepEqual(applySalesFilters(orders, { ...EMPTY_FILTERS, operator: 'Claudi
 // chips
 assert.equal(activeFilterCount(EMPTY_FILTERS), 0);
 assert.deepEqual(describeFilters({ ...EMPTY_FILTERS, operator: 'Claudia', method: 'CREDIT' }).map((c) => c.label), ['Operador: Claudia', 'Forma: Crédito']);
+// M12 (revisão do Vendas): faixa de horário e período valem pelo instante do PAGAMENTO, como o servidor (não pela hora em que o pedido abriu)
+// pedido aberto às 09:00 BRT (12:00Z), pago às 19:00 BRT (22:00Z) de 03/10; pedido aberto às 21:30 BRT de 03/10 (00:30Z de 04/10), pago às 00:10 BRT de 04/10
+const tarde: any[] = [
+  o('p1', { created_at: '2026-10-03T12:00:00Z', payment_details: { ...pago('Claudia', [{ method: 'PIX', amount: 10 }]), pago_em: '2026-10-03T22:00:00Z' } }),
+  o('p2', { created_at: '2026-10-04T00:30:00Z', pago_em_conta: '2026-10-04T03:10:00Z', payment_details: pago('Renato', [{ method: 'PIX', amount: 10 }]) }),
+  o('p3', { created_at: '2026-10-03T13:00:00Z' }), // conta antiga sem pagamento gravado: vale a hora do pedido
+];
+assert.deepEqual(applySalesFilters(tarde, { ...EMPTY_FILTERS, hourFrom: '19:00', hourTo: '19:30' }).map((x) => x.id), ['p1'], 'faixa das 19h pega o pago às 19h, não o aberto às 9h');
+assert.deepEqual(applySalesFilters(tarde, { ...EMPTY_FILTERS, hourFrom: '09:00', hourTo: '09:30' }).map((x) => x.id), [], 'faixa das 9h não pega o pedido que só foi pago às 19h');
+assert.deepEqual(applySalesFilters(tarde, { ...EMPTY_FILTERS, hourFrom: '10:00', hourTo: '10:30' }).map((x) => x.id), ['p3'], 'sem pagamento gravado vale a hora do pedido (10:00 BRT)');
+assert.deepEqual(filtrarPorPeriodoDoPagamento(tarde, { start: '2026-10-04', end: '2026-10-04' }).map((x) => x.id), ['p2'], 'dia 04 (São Paulo): só o pago às 00:10 de 04/10');
+assert.deepEqual(filtrarPorPeriodoDoPagamento(tarde, { start: '2026-10-03', end: '2026-10-03' }).map((x) => x.id), ['p1', 'p3'], 'dia 03: p2 foi aberto no dia 03 mas pago no 04');
+assert.deepEqual(filtrarPorPeriodoDoPagamento(tarde, { month: '2026-10' }).length, 3);
+assert.deepEqual(filtrarPorPeriodoDoPagamento(tarde, {}).length, 3, 'sem período devolve tudo');
 console.log('salesFilters: ok');
