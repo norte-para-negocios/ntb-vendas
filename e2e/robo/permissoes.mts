@@ -592,6 +592,14 @@ async function curioso(L: string, db: D.Banco, lojaDb: D.LojaTeste, fab: Fabrica
     } else {
       conferir(L, 'dono (com login)', 'RPC open_cash_shift_secure', 'o dono abre o próprio turno (prepara a prova de fechar)', 'abriu', `recusou (${JSON.stringify(sh.corpo).slice(0, 80)})`, 'permissao-divergente')
     }
+    // revisão do Vendas (A6, migration 207): item de mesa já PAGA não cancela pelo KDS/Caixa (cancel_order_item_v2), como já não cancelava pela senha
+    {
+      const mp = await fab.comPedido(1, 1)
+      const wp = await D.conectar(RAIZ, true)
+      try { await wp.query(`update public.orders set payment_details = $2::jsonb where id = (select order_id from public.order_items where id = $1)`, [mp.a.id, JSON.stringify({ payment_id: `robo207-${mp.a.id}`, total: 1, methods: [{ method: 'PIX', amount: 1 }] })]) } finally { await wp.end() }
+      const rp = await rpc('cancel_order_item_v2', { p_item_id: mp.a.id, p_operator_user_id: por('dono').id, p_operator_name: 'robô', p_reason: 'robo item pago', p_action: 'cancelar_item', p_token: por('dono').token })
+      conferir(L, 'dono (com login)', 'RPC cancel_order_item_v2', 'cancelar item de mesa já PAGA (estornar o pagamento antes)', 'recusado', aceitou(rp) ? 'cancelou item de conta paga' : 'recusado', 'furo-de-acesso')
+    }
     // revisão do Vendas (C3, migration 204): nada de ação por uuid enviado, nem por quem tem a chave anônima nem por quem tem login de outro cargo
     if (aceitou(sh) && sh.corpo?.id) {
       const rfx = await rpc('close_cash_shift_secure', { p_shift_id: sh.corpo.id, p_closing_counted_cash: 0, p_closing_cash_breakdown: null, p_max_tolerance: 1000, p_approved_by_user_id: por('dono').id, p_token: por('dono').token })
