@@ -1,10 +1,32 @@
 // lib/estornoEstoque.ts — regras PURAS do estorno no ERP quando item/pedido já baixado é cancelado (F-07, F-10, ticket 33).
 // Fila: tabela integracao_estornos (migration 199). Servidor: lib/estornoEstoqueServidor.ts.
 // O ERP confere o que já saiu (estorno repetido não devolve em dobro); aqui só se decide O QUE mandar e como ler a resposta.
-import { proximaTentativa } from '@/lib/baixaEstoque';
+import { proximaTentativa, MAX_TENTATIVAS as MAX_TENTATIVAS_BAIXA } from '@/lib/baixaEstoque';
 
 /** Depois disso só o gerente reabre (a linha fica `erro`, visível). */
 export const MAX_TENTATIVAS_ESTORNO = 8;
+
+/** Quanto o estorno espera a baixa do pedido ficar ok. Passou disso: vira `manual` (o gerente confere no Estoque), nunca fica adiado para sempre. */
+export const ESPERA_MAXIMA_ESTORNO_MS = 48 * 3600 * 1000;
+
+export type DecisaoEsperaBaixa = { acao: 'seguir' } | { acao: 'esperar'; minutos: number } | { acao: 'manual'; motivo: string };
+
+/**
+ * O estorno só vai ao ERP depois que a baixa do pedido deu ok (senão a baixa pendente sairia DEPOIS do estorno). Mas a baixa pode parar em
+ * estado que não se resolve sozinho: `erro`/`parcial` com as tentativas esgotadas (só o gerente reabre). Nesse caso, ou quando a espera passa
+ * de 48 h, a linha vira `manual` com o motivo, em vez de ser adiada para sempre (A10 da revisão do Vendas).
+ */
+export function decidirEsperaDaBaixa(baixa: { status: string; tentativas: number }, linhaCriadaEm: string | undefined, agora: number = Date.now()): DecisaoEsperaBaixa {
+  if (baixa.status === 'ok') return { acao: 'seguir' };
+  if ((baixa.status === 'erro' || baixa.status === 'parcial') && baixa.tentativas >= MAX_TENTATIVAS_BAIXA) {
+    return { acao: 'manual', motivo: `A baixa do pedido parou em "${baixa.status}" depois de ${baixa.tentativas} tentativas e não será refeita sozinha: conferir no Estoque o que saiu e o que precisa voltar` };
+  }
+  const criada = linhaCriadaEm ? Date.parse(linhaCriadaEm) : NaN;
+  if (Number.isFinite(criada) && agora - criada > ESPERA_MAXIMA_ESTORNO_MS) {
+    return { acao: 'manual', motivo: `A baixa do pedido continua em "${baixa.status}" há mais de 48 horas: conferir no Estoque o que saiu e o que precisa voltar` };
+  }
+  return { acao: 'esperar', minutos: 2 };
+}
 
 export interface ItemEstorno { codigo: string; quantidade: number }
 

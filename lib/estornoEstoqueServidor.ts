@@ -1,9 +1,9 @@
 // lib/estornoEstoqueServidor.ts — lado servidor da fila de estorno no ERP (service role; nunca importar do browser).
 // Regras puras em lib/estornoEstoque.ts; tabela e gatilhos na migration 199. Chamado pelo ciclo da baixa (baixaEstoqueRetry).
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { itensDoEstorno, montarCorpoEstorno, interpretarRespostaEstorno, proximaTentativaEstorno, MAX_TENTATIVAS_ESTORNO, type LinhaItemEstorno, type ResultadoEnvioEstorno } from '@/lib/estornoEstoque';
+import { itensDoEstorno, montarCorpoEstorno, interpretarRespostaEstorno, proximaTentativaEstorno, decidirEsperaDaBaixa, MAX_TENTATIVAS_ESTORNO, type LinhaItemEstorno, type ResultadoEnvioEstorno } from '@/lib/estornoEstoque';
 
-interface LinhaEstorno { id: string; store_id: string; order_id: string; item_id: string | null; tipo: 'item' | 'pedido'; tentativas: number; updated_at?: string }
+interface LinhaEstorno { id: string; store_id: string; order_id: string; item_id: string | null; tipo: 'item' | 'pedido'; tentativas: number; updated_at?: string; created_at?: string }
 
 const timeoutMs = () => Number(process.env.BAIXA_ESTOQUE_TIMEOUT_MS) || 60000;
 
@@ -24,9 +24,11 @@ async function salvar(admin: SupabaseClient, l: LinhaEstorno, r: ResultadoEnvioE
 /** Processa UMA linha: confere a baixa, monta o corpo, chama o ERP e grava o resultado. */
 export async function processarEstorno(admin: SupabaseClient, l: LinhaEstorno): Promise<'ok' | 'erro' | 'manual' | 'adiada'> {
   // Só estorna depois que a baixa deu ok: senão a baixa pendente sairia DEPOIS do estorno e deixaria a saída no ledger.
-  const { data: baixa } = await admin.from('integracao_baixas').select('status').eq('order_id', l.order_id).maybeSingle();
+  const { data: baixa } = await admin.from('integracao_baixas').select('status, tentativas').eq('order_id', l.order_id).maybeSingle();
   if (!baixa) { await salvar(admin, l, { status: 'ok', detalhe: { sem_baixa: true } }); return 'ok'; }
-  if (baixa.status !== 'ok') { await salvar(admin, l, { status: 'adiar', erro: `Esperando a baixa do pedido (${baixa.status})`, minutos: 2 }); return 'adiada'; }
+  const espera = decidirEsperaDaBaixa({ status: String(baixa.status), tentativas: Number(baixa.tentativas) || 0 }, l.created_at);
+  if (espera.acao === 'manual') { await salvar(admin, l, { status: 'manual', erro: espera.motivo, detalhe: { baixa: baixa.status } }); return 'manual'; }
+  if (espera.acao === 'esperar') { await salvar(admin, l, { status: 'adiar', erro: `Esperando a baixa do pedido (${baixa.status})`, minutos: espera.minutos }); return 'adiada'; }
 
   const { data: pedido } = await admin.from('orders').select('status').eq('id', l.order_id).maybeSingle();
   const { count: vivos } = await admin.from('order_items').select('id', { count: 'exact', head: true }).eq('order_id', l.order_id).neq('status', 'canceled');
@@ -80,7 +82,7 @@ export async function processarEstornosPendentes(admin: SupabaseClient, soLojas:
   const resumo: ResumoEstornos = { processados: 0, ok: 0, erro: 0, manual: 0, adiados: 0, reenfileirados: 0 };
   resumo.reenfileirados = await varrerEstornosFaltando(admin, soLojas);
   const agora = new Date();
-  let q = admin.from('integracao_estornos').select('id, store_id, order_id, item_id, tipo, tentativas, updated_at')
+  let q = admin.from('integracao_estornos').select('id, store_id, order_id, item_id, tipo, tentativas, updated_at, created_at')
     .in('status', ['pending', 'erro']).lt('tentativas', MAX_TENTATIVAS_ESTORNO)
     .lte('proxima_tentativa', agora.toISOString())
     .or(`em_processamento_ate.is.null,em_processamento_ate.lt.${agora.toISOString()}`)

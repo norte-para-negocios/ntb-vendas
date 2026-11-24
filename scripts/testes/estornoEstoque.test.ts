@@ -3,7 +3,8 @@
 // então toda falha é repetível; aqui se garante que o corpo é estável (mesma chave por item) e que venda inteira não vira estorno parcial.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { itensDoEstorno, montarCorpoEstorno, interpretarRespostaEstorno, proximaTentativaEstorno, MAX_TENTATIVAS_ESTORNO } from '../../lib/estornoEstoque';
+import { itensDoEstorno, montarCorpoEstorno, interpretarRespostaEstorno, proximaTentativaEstorno, decidirEsperaDaBaixa, ESPERA_MAXIMA_ESTORNO_MS, MAX_TENTATIVAS_ESTORNO } from '../../lib/estornoEstoque';
+import { MAX_TENTATIVAS as MAX_TENTATIVAS_BAIXA } from '../../lib/baixaEstoque';
 
 const P = '11111111-1111-4111-8111-111111111111';
 const I = '22222222-2222-4222-8222-222222222222';
@@ -58,6 +59,33 @@ test('estorno de item enviado a ERP antigo (devolve estorno da venda inteira, se
   assert.equal(interpretarRespostaEstorno(200, { ok: true, skipped: true }, p).status, 'ok');
   // venda inteira continua como antes
   assert.equal(interpretarRespostaEstorno(200, { ok: true, ajustesExcluidos: 2 }, { parcialEnviado: false }).status, 'ok');
+});
+
+test('espera da baixa (A10): ok segue; em andamento espera; terminal ou espera longa demais vira manual, nunca adiada para sempre', () => {
+  const agora = Date.parse('2026-11-24T12:00:00Z');
+  const recente = new Date(agora - 60 * 60000).toISOString();
+  const velha = new Date(agora - ESPERA_MAXIMA_ESTORNO_MS - 60000).toISOString();
+  assert.deepEqual(decidirEsperaDaBaixa({ status: 'ok', tentativas: 1 }, recente, agora), { acao: 'seguir' });
+  // em andamento, dentro do prazo: espera 2 minutos
+  for (const status of ['pending', 'incerto']) assert.deepEqual(decidirEsperaDaBaixa({ status, tentativas: 1 }, recente, agora), { acao: 'esperar', minutos: 2 }, status);
+  assert.deepEqual(decidirEsperaDaBaixa({ status: 'erro', tentativas: MAX_TENTATIVAS_BAIXA - 1 }, recente, agora), { acao: 'esperar', minutos: 2 });
+  // terminal: a baixa esgotou as tentativas e só o gerente reabre; o estorno não pode ficar esperando
+  for (const status of ['erro', 'parcial']) {
+    const d = decidirEsperaDaBaixa({ status, tentativas: MAX_TENTATIVAS_BAIXA }, recente, agora);
+    assert.equal(d.acao, 'manual', status);
+    assert.match((d as { motivo: string }).motivo, /baixa/i);
+  }
+  // esperou demais (qualquer estado que não seja ok)
+  for (const status of ['pending', 'incerto', 'erro', 'parcial']) assert.equal(decidirEsperaDaBaixa({ status, tentativas: 1 }, velha, agora).acao, 'manual', status);
+  // sem data da linha: nunca vira manual só por idade
+  assert.equal(decidirEsperaDaBaixa({ status: 'pending', tentativas: 0 }, undefined, agora).acao, 'esperar');
+});
+
+test('o servidor usa a decisão da espera e nunca adia sem limite', async () => {
+  const fs = await import('node:fs');
+  const src = fs.readFileSync('lib/estornoEstoqueServidor.ts', 'utf8');
+  assert.match(src, /decidirEsperaDaBaixa\(/);
+  assert.doesNotMatch(src, /baixa\.status !== 'ok'\) \{ await salvar/);
 });
 
 test('tentativas: espera crescente e para na última', () => {
