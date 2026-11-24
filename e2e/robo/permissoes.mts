@@ -309,8 +309,8 @@ async function faseRpc(loja: { slug: string; rotulo: string }, outrasSenhas: { g
       const r = await rpc('open_cash_shift_secure', { p_store_id: lojaDb.id, p_operator_user_id: p.id, p_opening_float: 50, p_notes: 'teste do robô', p_token: p.token })
       celula(L, p.rotulo, 'abrir caixa', 'RPC', esp, aceitou(r), 'RPC open_cash_shift_secure', 'abrir turno de caixa em nome da pessoa')
       if (aceitou(r) && r.corpo?.id) {
-        const f = await rpc('close_cash_shift_secure', { p_shift_id: r.corpo.id, p_closing_counted_cash: 50, p_closing_cash_breakdown: null, p_max_tolerance: 100, p_approved_by_user_id: null, p_token: p.token })
-        celula(L, p.rotulo, 'fechar caixa', 'RPC', esp, aceitou(f), 'RPC close_cash_shift_secure', 'fechar o próprio turno de caixa')
+        const f = await rpc('close_cash_shift_v2', { p_shift_id: r.corpo.id, p_closing_counted_cash: 50, p_closing_cash_breakdown: null, p_max_tolerance: 100, p_aprovacao: null, p_token: p.token })
+        celula(L, p.rotulo, 'fechar caixa', 'RPC', esp, aceitou(f), 'RPC close_cash_shift_v2', 'fechar o próprio turno de caixa')
       } else {
         obs.push({ loja: L, cargo: p.rotulo, acao: 'fechar caixa', canal: 'RPC', esperado: P.estadoDoCargo(esp), observado: 'não (não abriu turno)', ok: !esp, nota: 'sem turno para fechar' })
       }
@@ -470,19 +470,18 @@ async function faseRpc(loja: { slug: string; rotulo: string }, outrasSenhas: { g
         const r = await v3([a.id], p.senha, 'cancelar_item', 'Teste garcom')
         celula(L, p.rotulo, 'cancelar item (matriz da loja alterada)', 'RPC', esp, aceitou(r), 'RPC cancelar_itens_v3', `matriz salva: caixa sem cancelar item / garçom com cancelar item`, 'só na ZZ, config restaurada depois')
       }
-      // esgotar: a matriz manda (decisão do Joaquim, ticket 36): o caixa com "esgotar" ligado consegue, pelo uuid (v2) e pelo token (v3);
-      // o garçom, que a matriz não liga, não consegue
+      // esgotar: a matriz manda (decisão do Joaquim, ticket 36): o caixa com "esgotar" ligado consegue, pelo token (v3);
+      // o garçom, que a matriz não liga, não consegue. A v2 (por uuid) saiu da chave anônima na 204 (revisão do Vendas, C3).
       const cx = por('caixa-puro')
       const so = await rpc('set_product_sold_out_v2', { p_store_id: lojaDb.id, p_product_id: A.id, p_sold_out: true, p_operator_user_id: cx.id })
-      celula(L, cx.rotulo, 'esgotar produto (matriz da loja liga para caixa)', 'RPC', true, aceitou(so), 'RPC set_product_sold_out_v2', 'a matriz liga "esgotar" para o caixa; o servidor obedece a matriz')
-      await rpc('set_product_sold_out_v2', { p_store_id: lojaDb.id, p_product_id: A.id, p_sold_out: false, p_operator_user_id: ger.id })
+      conferir(L, cx.rotulo, 'RPC set_product_sold_out_v2', 'esgotar produto pelo uuid enviado (função antiga) NÃO funciona mais, nem para quem a matriz liga', 'recusado', aceitou(so) ? 'aceitou' : 'recusado', 'furo-de-acesso')
       const so3 = await rpc('set_product_sold_out_v3', { p_store_id: lojaDb.id, p_product_id: A.id, p_sold_out: true, p_token: cx.token })
       celula(L, cx.rotulo, 'esgotar produto pelo token (matriz da loja liga para caixa)', 'RPC', true, aceitou(so3), 'RPC set_product_sold_out_v3', 'a matriz liga "esgotar" para o caixa; o servidor obedece a matriz')
       await rpc('set_product_sold_out_v3', { p_store_id: lojaDb.id, p_product_id: A.id, p_sold_out: false, p_token: por('dono').token })
       const gr = por('garcom')
-      const soG = await rpc('set_product_sold_out_v2', { p_store_id: lojaDb.id, p_product_id: A.id, p_sold_out: true, p_operator_user_id: gr.id })
-      celula(L, gr.rotulo, 'esgotar produto (matriz da loja NÃO liga para garçom)', 'RPC', false, aceitou(soG), 'RPC set_product_sold_out_v2', 'a matriz não liga "esgotar" para o garçom')
-      await rpc('set_product_sold_out_v2', { p_store_id: lojaDb.id, p_product_id: A.id, p_sold_out: false, p_operator_user_id: ger.id })
+      const soG = await rpc('set_product_sold_out_v3', { p_store_id: lojaDb.id, p_product_id: A.id, p_sold_out: true, p_token: gr.token })
+      celula(L, gr.rotulo, 'esgotar produto (matriz da loja NÃO liga para garçom)', 'RPC', false, aceitou(soG), 'RPC set_product_sold_out_v3', 'a matriz não liga "esgotar" para o garçom')
+      await rpc('set_product_sold_out_v3', { p_store_id: lojaDb.id, p_product_id: A.id, p_sold_out: false, p_token: por('dono').token })
     } finally {
       await rpc('update_store_config_secure', { p_store_id: lojaDb.id, p_config: original ?? {}, p_token: por('dono').token })
       const volta = (await db.query('select config from public.stores where id = $1', [lojaDb.id])).rows[0].config
@@ -584,14 +583,29 @@ async function curioso(L: string, db: D.Banco, lojaDb: D.LojaTeste, fab: Fabrica
     // o turno é aberto com a sessão do dono (no nome dele); quem chama sem identificar ninguém não pode fechá-lo
     const sh = await rpc('open_cash_shift_secure', { p_store_id: lojaDb.id, p_operator_user_id: por('dono').id, p_opening_float: 10, p_notes: 'robo', p_token: por('dono').token })
     if (aceitou(sh) && sh.corpo?.id) {
-      const f = await rpc('close_cash_shift_secure', { p_shift_id: sh.corpo.id, p_closing_counted_cash: 0, p_closing_cash_breakdown: null, p_max_tolerance: 1000, p_approved_by_user_id: null })
-      furo('fechar o turno de caixa de OUTRA pessoa sem identificar ninguém (contando R$ 0)', 'RPC close_cash_shift_secure', aceitou(f), 'aceitou: fechou o turno do dono')
-      const fg = await rpc('close_cash_shift_secure', { p_shift_id: sh.corpo.id, p_closing_counted_cash: 0, p_closing_cash_breakdown: null, p_max_tolerance: 1000, p_approved_by_user_id: null, p_token: por('garcom').token })
-      conferir(L, 'garçom (com login)', 'RPC close_cash_shift_secure', 'o garçom NÃO fecha o turno de outra pessoa', 'recusado', aceitou(fg) ? 'fechou' : 'recusado', 'furo-de-acesso')
-      const fd = await rpc('close_cash_shift_secure', { p_shift_id: sh.corpo.id, p_closing_counted_cash: 10, p_closing_cash_breakdown: null, p_max_tolerance: 1000, p_approved_by_user_id: null, p_token: por('dono').token })
-      conferir(L, 'dono (com login)', 'RPC close_cash_shift_secure', 'o dono do turno fecha o próprio turno', 'fechou', aceitou(fd) ? 'fechou' : `recusou (${JSON.stringify(fd.corpo).slice(0, 80)})`, 'permissao-divergente')
+      const f = await rpc('close_cash_shift_v2', { p_shift_id: sh.corpo.id, p_closing_counted_cash: 0, p_closing_cash_breakdown: null, p_max_tolerance: 1000, p_aprovacao: null })
+      furo('fechar o turno de caixa de OUTRA pessoa sem identificar ninguém (contando R$ 0)', 'RPC close_cash_shift_v2', aceitou(f), 'aceitou: fechou o turno do dono')
+      const fg = await rpc('close_cash_shift_v2', { p_shift_id: sh.corpo.id, p_closing_counted_cash: 0, p_closing_cash_breakdown: null, p_max_tolerance: 1000, p_aprovacao: null, p_token: por('garcom').token })
+      conferir(L, 'garçom (com login)', 'RPC close_cash_shift_v2', 'o garçom NÃO fecha o turno de outra pessoa', 'recusado', aceitou(fg) ? 'fechou' : 'recusado', 'furo-de-acesso')
+      const fd = await rpc('close_cash_shift_v2', { p_shift_id: sh.corpo.id, p_closing_counted_cash: 10, p_closing_cash_breakdown: null, p_max_tolerance: 1000, p_aprovacao: null, p_token: por('dono').token })
+      conferir(L, 'dono (com login)', 'RPC close_cash_shift_v2', 'o dono do turno fecha o próprio turno', 'fechou', aceitou(fd) ? 'fechou' : `recusou (${JSON.stringify(fd.corpo).slice(0, 80)})`, 'permissao-divergente')
     } else {
       conferir(L, 'dono (com login)', 'RPC open_cash_shift_secure', 'o dono abre o próprio turno (prepara a prova de fechar)', 'abriu', `recusou (${JSON.stringify(sh.corpo).slice(0, 80)})`, 'permissao-divergente')
+    }
+    // revisão do Vendas (C3, migration 204): nada de ação por uuid enviado, nem por quem tem a chave anônima nem por quem tem login de outro cargo
+    if (aceitou(sh) && sh.corpo?.id) {
+      const rfx = await rpc('close_cash_shift_secure', { p_shift_id: sh.corpo.id, p_closing_counted_cash: 0, p_closing_cash_breakdown: null, p_max_tolerance: 1000, p_approved_by_user_id: por('dono').id, p_token: por('dono').token })
+      furo('fechar o turno pela função antiga (aceita o uuid do supervisor) com o login do dono', 'RPC close_cash_shift_secure (antiga)', rfx.ok, 'a função antiga ainda é chamável pela chave anônima')
+    }
+    const rv = await rpc('verify_cash_supervisor_secure', { p_store_id: lojaDb.id, p_email: 'ninguem@ntb-teste.local', p_password: senhaAleatoria() })
+    furo('conferir e-mail e senha de supervisor pela função antiga (devolve o uuid de quem acerta) sem login', 'RPC verify_cash_supervisor_secure (antiga)', rv.ok, 'a função antiga ainda é chamável pela chave anônima')
+    const taxaProd = (await db.query('select id from public.products where store_id = $1 and fee_type is not null limit 1', [lojaDb.id])).rows[0]
+    if (taxaProd) {
+      const mt = await fab.comPedido(1, 1)
+      const rt = await rpc('add_fee_item_secure', { p_store_id: lojaDb.id, p_table_id: mt.mesa.id, p_product_id: taxaProd.id, p_quantity: 1, p_operator_user_id: por('dono').id, p_operator_name: 'forjado', p_token: null })
+      furo('lançar taxa na conta mandando o uuid do dono, sem login', 'RPC add_fee_item_secure', aceitou(rt), 'taxa lançada em nome do dono')
+      const rtg = await rpc('add_fee_item_secure', { p_store_id: lojaDb.id, p_table_id: mt.mesa.id, p_product_id: taxaProd.id, p_quantity: 1, p_operator_user_id: por('dono').id, p_operator_name: 'forjado', p_token: por('garcom').token })
+      conferir(L, 'garçom (com login)', 'RPC add_fee_item_secure', 'garçom manda o uuid do dono com o próprio token e lança taxa', 'recusado', aceitou(rtg) ? 'aceitou' : 'recusado', 'furo-de-acesso')
     }
   }
   // cardápio e configurações sem login

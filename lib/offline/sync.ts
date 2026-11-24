@@ -249,7 +249,15 @@ async function processAction(action: QueuedAction, idMap: Map<string, string>): 
       // já usado pro case 'update_order_item_status' com `p_item_id`.
       const payload = action.payload as any;
       const realShiftId = idMap.get(payload.p_shift_id) ?? payload.p_shift_id;
-      const { data, error } = await rpcComTokenGuardado('close_cash_shift_secure', { ...payload, p_shift_id: realShiftId });
+      // Migration 204: o supervisor entra por `p_aprovacao` (código), não por uuid. Item enfileirado por app antigo (com `p_approved_by_user_id`)
+      // sai sem aprovação: se a diferença passar da tolerância, a ação falha e o caixa pede a aprovação de novo.
+      const { p_approved_by_user_id: _uuidAntigo, ...semUuid } = payload;
+      let { data, error } = await rpcComTokenGuardado('close_cash_shift_v2', { ...semUuid, p_shift_id: realShiftId });
+      // Servidor ainda sem a 204 (PGRST202): a função antiga, que recebia o uuid do supervisor.
+      if ((error as { code?: string } | null)?.code === 'PGRST202') {
+        const { p_aprovacao: _ap, ...base } = semUuid;
+        ({ data, error } = await rpcComTokenGuardado('close_cash_shift_secure', { ...base, p_shift_id: realShiftId, p_approved_by_user_id: _uuidAntigo ?? (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(_ap ?? '') ? _ap : null) }));
+      }
       if (error) throw error;
       if (!data?.success) throw new Error(data?.message || 'Erro ao sincronizar.');
       break;

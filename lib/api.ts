@@ -1144,7 +1144,8 @@ export const addFeeItem = async (params: {
   /** Taxa de serviço editável: percentual digitado (0 a 100). Não combina com `amount`. */
   percent?: number | null;
 }): Promise<{ success: boolean; message?: string; price?: number; updated?: boolean; removed?: boolean }> => {
-  const { data, error } = await supabase.rpc('add_fee_item_secure', {
+  // Migration 204: quem lança a taxa é o dono do token (o uuid enviado não vale). Servidor sem a 204 (PGRST202): cai na chamada sem token.
+  const { data, error } = await rpcComSessao('add_fee_item_secure', {
     p_store_id: params.storeId,
     p_table_id: params.tableId,
     p_product_id: params.productId,
@@ -2483,16 +2484,27 @@ export const closeCashShift = async (
   closingCountedCash: number,
   closingCashBreakdown?: Record<string, number> | null,
   maxTolerance?: number | null,
-  approvedByUserId?: string | null,
+  /** Código de aprovação do supervisor (verifyCashSupervisor, migration 204): nunca o uuid dele. */
+  aprovacao?: string | null,
 ): Promise<{ success: boolean; requires_approval?: boolean; expected_cash?: number; closing_counted_cash?: number; difference?: number; message?: string }> => {
   try {
-    const { data, error } = await rpcComSessao('close_cash_shift_secure', {
+    let { data, error } = await rpcComSessao('close_cash_shift_v2', {
       p_shift_id: shiftId,
       p_closing_counted_cash: closingCountedCash,
       p_closing_cash_breakdown: closingCashBreakdown ?? null,
       p_max_tolerance: maxTolerance ?? null,
-      p_approved_by_user_id: approvedByUserId ?? null,
+      p_aprovacao: aprovacao ?? null,
     });
+    // Servidor ainda sem a 204 (PGRST202): a função antiga recebia o uuid do supervisor (a verificação antiga devolve o uuid como aprovação).
+    if (semFuncaoNova(error)) {
+      ({ data, error } = await rpcComSessao('close_cash_shift_secure', {
+        p_shift_id: shiftId,
+        p_closing_counted_cash: closingCountedCash,
+        p_closing_cash_breakdown: closingCashBreakdown ?? null,
+        p_max_tolerance: maxTolerance ?? null,
+        p_approved_by_user_id: aprovacao && /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(aprovacao) ? aprovacao : null,
+      }));
+    }
     if (error) throw error;
     return data as { success: boolean; requires_approval?: boolean; expected_cash?: number; closing_counted_cash?: number; difference?: number; message?: string };
   } catch (e) {
@@ -2505,24 +2517,27 @@ export const closeCashShift = async (
       p_closing_counted_cash: closingCountedCash,
       p_closing_cash_breakdown: closingCashBreakdown ?? null,
       p_max_tolerance: maxTolerance ?? null,
-      p_approved_by_user_id: approvedByUserId ?? null,
+      p_aprovacao: aprovacao ?? null,
     });
     return { success: true };
   }
 };
 
+/** Confere e-mail e senha do supervisor (precisa de sessão). Devolve um código de aprovação (`aprovacao`), nunca o uuid dele. */
 export const verifyCashSupervisor = async (
   storeId: string,
   email: string,
   password: string,
-): Promise<{ success: boolean; user_id?: string; name?: string; message?: string }> => {
-  const { data, error } = await supabase.rpc('verify_cash_supervisor_secure', {
+): Promise<{ success: boolean; aprovacao?: string; name?: string; message?: string }> => {
+  const { data, error } = await rpcComSessao('verify_cash_supervisor_v2', {
     p_store_id: storeId,
     p_email: email,
     p_password: password,
-  });
+  }, 'verify_cash_supervisor_secure');
   if (error) return { success: false, message: error.message };
-  return data as { success: boolean; user_id?: string; name?: string; message?: string };
+  const r = data as { success: boolean; aprovacao?: string; user_id?: string; name?: string; message?: string };
+  // Servidor sem a 204: a verificação antiga devolve o uuid, e o fechamento antigo o aceita.
+  return { ...r, aprovacao: r.aprovacao ?? r.user_id };
 };
 
 export interface CashShiftAuditEvent {

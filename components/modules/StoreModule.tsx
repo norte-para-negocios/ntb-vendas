@@ -8868,7 +8868,7 @@ const CaixaViewMeu: React.FC<{
         return closingCountedValue - closeSummary.expected_cash;
     }, [closingCountedValue, closeSummary]);
 
-    const handleConfirmCloseShift = async (approvedByUserId?: string) => {
+    const handleConfirmCloseShift = async (aprovacao?: string) => {
         if (!shift) return;
         setIsClosingShift(true);
         try {
@@ -8878,7 +8878,7 @@ const CaixaViewMeu: React.FC<{
                 if (count > 0) breakdownAsNumbers[String(value)] = count;
             });
             const maxTolerance = store.config?.cash_shift_max_tolerance || undefined;
-            const result = await closeCashShift(shift.id, closingCountedValue, breakdownAsNumbers, maxTolerance, approvedByUserId);
+            const result = await closeCashShift(shift.id, closingCountedValue, breakdownAsNumbers, maxTolerance, aprovacao);
             if (result.success) {
                 toast.success('Caixa fechado.');
                 // Posição do caixa impressa sozinha ao fechar (pedido do Ramon, 2026-09-29). Nunca impede o fechamento.
@@ -8936,13 +8936,13 @@ const CaixaViewMeu: React.FC<{
         setIsVerifyingSupervisor(true);
         try {
             const verify = await verifyCashSupervisor(store.id, supervisorEmail.trim(), supervisorPassword);
-            if (!verify.success || !verify.user_id) {
+            if (!verify.success || !verify.aprovacao) {
                 toast.error(verify.message || 'Supervisor não encontrado ou sem permissão.');
                 return;
             }
             setSupervisorEmail('');
             setSupervisorPassword('');
-            await handleConfirmCloseShift(verify.user_id);
+            await handleConfirmCloseShift(verify.aprovacao);
         } finally {
             setIsVerifyingSupervisor(false);
         }
