@@ -38,11 +38,16 @@ export function montarCorpoEstorno(p: { pedidoId: string; tipo: 'item' | 'pedido
 export type ResultadoEnvioEstorno = { status: 'ok' | 'erro' | 'manual'; erro?: string; detalhe?: unknown };
 
 /** Lê a resposta do ERP. Estorno é idempotente no ERP, então qualquer falha é segura de repetir (nunca vira "incerto"). */
-export function interpretarRespostaEstorno(http: number, json: unknown): ResultadoEnvioEstorno {
+export function interpretarRespostaEstorno(http: number, json: unknown, opts: { parcialEnviado?: boolean } = {}): ResultadoEnvioEstorno {
   const j = (json && typeof json === 'object' ? json : {}) as Record<string, unknown>;
   if (http < 200 || http >= 300) return { status: 'erro', erro: `O Estoque respondeu HTTP ${http}${typeof j.error === 'string' ? `: ${j.error}` : typeof j.reason === 'string' ? `: ${j.reason}` : ''}` };
   if (j.parcial_nao_suportado === true) return { status: 'manual', erro: typeof j.reason === 'string' ? j.reason : 'Estorno de item não é suportado nesta loja: conferir no Estoque', detalhe: j };
   if (j.ok === false) return { status: 'erro', erro: typeof j.reason === 'string' ? j.reason : 'O Estoque não conseguiu estornar tudo', detalhe: j };
+  // Estorno de ITEM: um ERP antigo só lê `pedidoRef`, estorna a venda inteira e responde ok sem `parcial`. Só vale como ok com a prova
+  // da versão nova (`parcial: true`) ou quando o ERP nada fez (`skipped`). Sem prova: manual (o gerente confere o que saiu no Estoque).
+  if (opts.parcialEnviado && j.parcial !== true && j.skipped !== true) {
+    return { status: 'manual', erro: 'O Estoque respondeu sem confirmar o estorno do item (versão antiga: pode ter estornado a venda inteira): conferir no Estoque', detalhe: j };
+  }
   return { status: 'ok', detalhe: j };
 }
 

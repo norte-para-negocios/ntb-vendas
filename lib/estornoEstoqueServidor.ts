@@ -48,7 +48,7 @@ export async function processarEstorno(admin: SupabaseClient, l: LinhaEstorno): 
         method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret.ntb_estoque_api_key}` },
         body: JSON.stringify(corpo), signal: AbortSignal.timeout(timeoutMs()),
       });
-      r = interpretarRespostaEstorno(res.status, await res.json().catch(() => null));
+      r = interpretarRespostaEstorno(res.status, await res.json().catch(() => null), { parcialEnviado: 'estornoRef' in corpo });
     } catch (e) {
       r = { status: 'erro', erro: e instanceof Error ? e.message : 'Falha ao falar com o Estoque' };
     }

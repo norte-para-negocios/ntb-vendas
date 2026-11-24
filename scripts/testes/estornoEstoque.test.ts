@@ -46,6 +46,20 @@ test('resposta do ERP: ok, ok sem estoque, falha repetível, HTTP de erro e esto
   assert.equal(interpretarRespostaEstorno(200, { ok: false, parcial_nao_suportado: true, reason: 'Omie' }).status, 'manual');
 });
 
+test('estorno de item enviado a ERP antigo (devolve estorno da venda inteira, sem `parcial`) vira manual, nunca ok (C1)', () => {
+  const p = { parcialEnviado: true };
+  // ERP novo: prova da versão nova = parcial:true
+  assert.equal(interpretarRespostaEstorno(200, { parcial: true, ok: true, devolvidos: [], duplicados: 0 }, p).status, 'ok');
+  // ERP antigo só lê pedidoRef: estorna a venda inteira e responde sem `parcial`
+  const antigo = interpretarRespostaEstorno(200, { ok: true, ajustesExcluidos: 2 }, p);
+  assert.equal(antigo.status, 'manual');
+  assert.match(antigo.erro!, /versão|antiga|conferir/i);
+  // sem controle de estoque / sem Omie: nada foi feito, então ok
+  assert.equal(interpretarRespostaEstorno(200, { ok: true, skipped: true }, p).status, 'ok');
+  // venda inteira continua como antes
+  assert.equal(interpretarRespostaEstorno(200, { ok: true, ajustesExcluidos: 2 }, { parcialEnviado: false }).status, 'ok');
+});
+
 test('tentativas: espera crescente e para na última', () => {
   const t0 = 0;
   assert.equal(proximaTentativaEstorno(1, t0)!.getTime(), 2 * 60000);
