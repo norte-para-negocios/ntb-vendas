@@ -3,7 +3,8 @@
 //   fase lojas : baixa e OP no ledger (ZZ e ODARA, estoque próprio), fila do Omie sem Omie (Sertão), faturamento (vendas_proprio) e NFC-e no simulador (ZZ)
 //   fase queda : ERP fora do ar (derrubado) = outbox `erro` e reenvio pelo job; ERP travado no meio = outbox `incerto` que o job NÃO reenvia; sem baixa em dobro
 //   fase estorno: cancelamento da nota em "produção" (só no simulador local) estorna a baixa e o saldo volta; em homologação só a nota é cancelada (regra do código);
-//                 ticket 33: item cancelado depois da baixa (F-07) e pedido cancelado na ODARA (F-10) estornam no ERP, e estorno repetido não duplica
+//                 ticket 33: item cancelado depois da baixa (F-07, venda de balcão: item de mesa paga é recusado desde a 207) na ZZ, ODARA e Sertão (Omie: fila manual)
+//                 e pedido cancelado na ODARA (F-10) estornam no ERP, e estorno repetido não duplica
 //   fase nota   : ticket 35 (F-11, F-12): nota autorizada DEPOIS de o fechamento chegar ao ERP precisa acabar com a chave no faturamento; nota autorizada com o envio ao Omie vazio é reenviada pelo job
 //   fase incerto: ticket 34 (F-08, F-09): ERP responde 502, demora além do prazo ou responde sem a saída concluída = a baixa NUNCA fica `ok` na hora; o job confere no ERP e reenvia só com prova, sem duplicar
 // Diferenças NÃO são corrigidas: viram falha (tipo conta-divergente, gravidade 1) com decomposição no relatório. Tudo só local, atrás da trava do ticket 14; o resetar desfaz.
@@ -265,6 +266,33 @@ async function vender(l: Cfg, itens: Item[], opc: { nota?: boolean; baixaTimeout
   v.baixa = op.corpo
   v.depois = await pontoErp(l.erpId)
   return v
+}
+/**
+ * Venda de BALCÃO paga e entregue, na ordem do closeCounterOrder (lib/api.ts): pagamento (/api/orders/pagamento-balcao), fechamento
+ * (close_counter_order_secure) e baixa (/api/integracao/ordem-producao). Desde a 207 (A6) é o único caminho em que o Vendas aceita cancelar
+ * item DEPOIS da baixa: item de mesa paga é recusado (`pago`); balcão pago segue cancelando pelo KDS (decisão do Joaquim). O estorno por item
+ * (F-07) só acontece por aqui.
+ */
+async function venderBalcao(l: Cfg, itens: Item[]): Promise<VendaFeita | null> {
+  const loja = (await q(vendas, `select id from public.stores where slug = $1`, [l.slug]))[0]
+  const antes = await pontoErp(l.erpId)
+  const c = await rpc('create_order_secure', { p_table_id: null, p_store_id: loja.id, p_order_type: 'counter', p_customer_name: 'Robô balcão', p_items: itens.map((i) => ({ product_id: i.prod.id, quantity: i.qtd, notes: '', option_ids: [] })), p_added_by_role: 'garcom', p_added_by_name: 'Robô ERP ao vivo' })
+  const pedidoId = c.corpo?.order_id as string | undefined
+  if (c.status >= 300 || !pedidoId) {
+    const det = `create_order_secure (balcão) HTTP ${c.status} ${JSON.stringify(c.corpo).slice(0, 160)}`
+    nota(`FALHA [${l.rotulo}] ${det}`)
+    falhas.push({ tipo: 'execucao', gravidade: 2, loja: l.rotulo, cargo: 'robô', tamanho: '-', tela: 'Vendas › Balcão', passo: 'criar o pedido de balcão', esperado: 'pedido criado', mostrado: det, print: '' })
+    return null
+  }
+  const total = Number((await q(vendas, `select total from public.orders where id = $1`, [pedidoId]))[0].total)
+  const pg_ = await post(`${ORIGEM}/api/orders/pagamento-balcao`, { orderId: pedidoId, paymentMethod: 'PIX', paymentDetails: { total, methods: [{ method: 'PIX', amount: total }], emitir_nota: false } })
+  const fc = await rpc('close_counter_order_secure', { p_order_id: pedidoId })
+  const ok = pg_.status === 200 && fc.status < 300
+  conferir(l.rotulo, 'Vendas › Balcão', 'venda de balcão: pagamento e entrega', 'ok', ok ? 'ok' : `pagamento HTTP ${pg_.status} ${JSON.stringify(pg_.corpo).slice(0, 120)}; fechamento HTTP ${fc.status}`)
+  if (!ok) return null
+  const op = await post(`${ORIGEM}/api/integracao/ordem-producao`, { orderId: pedidoId }).catch((e) => ({ status: 0, corpo: { erro: String(e).slice(0, 80) } }))
+  nota(`[${l.rotulo}] balcão: /api/integracao/ordem-producao HTTP ${op.status} ${JSON.stringify(op.corpo).slice(0, 200)}`)
+  return { loja: l, mesa: 0, pedidoId, mesaId: '', total, itens, antes, depois: await pontoErp(l.erpId), baixa: op.corpo }
 }
 const baixaDoVendas = async (pedidoId: string) => (await q(vendas, `select status, tentativas, ultimo_erro, resultado, payload from public.integracao_baixas where order_id = $1 order by created_at desc limit 1`, [pedidoId]))[0]
 
@@ -619,55 +647,93 @@ async function faseEstorno(zz: Cfg) {
     const antesI = await saldoDe(zz.erpId, codsI)
     const r = await rpc('cancel_order_item_v2', { p_item_id: item.id, p_operator_user_id: dono?.id ?? null, p_operator_name: 'Robô ERP ao vivo', p_reason: 'teste do robô', p_action: 'cancelar_item', p_token: tokenDono })
     const st = (await q(vendas, `select status from public.order_items where id = $1`, [item.id]))[0]
-    await esperaSaldo(zz, codsI, antesVenda) // o estorno sai pela fila e pelo job (ciclo curto desta rodada)
+    await dormir(3000)
     const depoisI = await saldoDe(zz.erpId, codsI)
-    nota(`[ZZ] item cancelado depois de pago: RPC ${JSON.stringify(r.corpo)}; item=${st?.status}; saldo ERP antes ${mapaTexto(antesI)} | depois ${mapaTexto(depoisI)}`)
-    if (st?.status === 'canceled') conferir(zz.rotulo, 'ERP › Movimentações', 'item cancelado depois da baixa: o saldo do ERP volta ao de antes da venda', 'igual', mesmoSaldo(antesVenda, depoisI) ? 'igual' : 'diferente', `o Vendas cancelou o item (cancel_order_item_v2 success); o estorno vai ao ERP pela fila integracao_estornos: saldo antes da venda ${mapaTexto(antesVenda)}; depois da venda ${mapaTexto(antesI)}; depois de cancelar o item ${mapaTexto(depoisI)}`)
-    else regras.push(`[ZZ] item cancelado depois de pago: o Vendas recusou (${JSON.stringify(r.corpo)}); nada a estornar no ERP.`)
+    const filaI = await q(vendas, `select status from public.integracao_estornos where order_id = $1`, [vi.pedidoId])
+    nota(`[ZZ] item de mesa paga: RPC ${JSON.stringify(r.corpo)}; item=${st?.status}; saldo ERP antes ${mapaTexto(antesI)} | depois ${mapaTexto(depoisI)}`)
+    // 207 (A6): item de mesa paga não cancela (estornar o pagamento antes); nada entra na fila de estorno e a baixa fica no ERP
+    conferir(zz.rotulo, 'Vendas › Mesas', 'item de mesa paga: o Vendas recusa cancelar (A6, migration 207)', 'pago, item vivo, sem fila, saldo igual', `${r.corpo?.error ?? JSON.stringify(r.corpo)}, item ${st?.status === 'canceled' ? 'cancelado' : 'vivo'}, ${filaI.length ? `fila ${filaI.length}` : 'sem fila'}, saldo ${mesmoSaldo(antesI, depoisI) ? 'igual' : 'diferente'}`, `saldo antes da venda ${mapaTexto(antesVenda)}; depois da venda ${mapaTexto(antesI)}; depois da recusa ${mapaTexto(depoisI)}`)
   }
 }
 
 
 // ---------- ticket 33: item cancelado (F-07) e pedido cancelado (F-10) ----------
-async function faseCancelamentos(zz: Cfg, odara: Cfg | null) {
-  nota('--- cancelamentos: item parcial, item final e repetição (ZZ) ---')
-  const lojaZ = (await q(vendas, `select id from public.stores where slug = $1`, [zz.slug]))[0].id
-  const itens = await escolherProdutos(zz, 1, 1, new Set())
-  if (itens.length < 2) { falhas.push({ tipo: 'tela-vazia', gravidade: 2, loja: zz.rotulo, cargo: 'robô', tamanho: '-', tela: 'Vendas', passo: 'escolher 1 item com ficha e 1 sem ficha', esperado: '2 produtos', mostrado: String(itens.length), print: '' }); return }
+// O item é cancelado numa venda de BALCÃO paga e entregue (venderBalcao): desde a 207 (A6) o Vendas recusa cancelar item de mesa paga, e essa
+// recusa é conferida na fase estorno. Roda na ZZ e nas lojas reais: ODARA (estoque próprio, mesmo caminho da ZZ) e Sertão (Omie, abaixo).
+async function cancelamentoDeItem(l: Cfg) {
+  nota(`--- cancelamentos no balcão: item parcial, item final e repetição (${l.rotulo}) ---`)
+  const lojaId = (await q(vendas, `select id from public.stores where slug = $1`, [l.slug]))[0].id
+  const itens = await escolherProdutos(l, 1, 1, new Set())
+  if (itens.length < 2) { falhas.push({ tipo: 'tela-vazia', gravidade: 2, loja: l.rotulo, cargo: 'robô', tamanho: '-', tela: 'Vendas', passo: 'escolher 1 item com ficha e 1 sem ficha', esperado: '2 produtos', mostrado: String(itens.length), print: '' }); return }
   const [comFicha, semFicha] = itens
   const cods = [...new Set(itens.flatMap((i) => [i.prod.omie_codigo, ...(i.ficha?.itens.map((x) => x.insumo) ?? [])]))]
-  const s0 = await saldoDe(zz.erpId, cods)
-  const v = await vender(zz, itens, { nota: false })
+  const s0 = await saldoDe(l.erpId, cods)
+  const v = await venderBalcao(l, itens)
   if (!v) return
   await ate(async () => (await baixaDoVendas(v.pedidoId))?.status === 'ok', 20000)
-  const s1 = await saldoDe(zz.erpId, cods)
-  const gab = await entradaDoGabarito(v, await lojaGabDoErp(zz.erpId))
+  const s1 = await saldoDe(l.erpId, cods)
+  const gab = await entradaDoGabarito(v, await lojaGabDoErp(l.erpId))
   const soSem = saldoLiquido(movimentosEsperados(gab.filter((g) => g.codigo === semFicha.prod.omie_codigo)).map((e) => ({ codigo: e.codigo, local: e.local, quantidade: e.quantidade })))
   const linhas = await q(vendas, `select id, product_id from public.order_items where order_id = $1`, [v.pedidoId])
-  const itemCom = linhas.find((l) => l.product_id === comFicha.prod.id), itemSem = linhas.find((l) => l.product_id === semFicha.prod.id)
+  const itemCom = linhas.find((x) => x.product_id === comFicha.prod.id), itemSem = linhas.find((x) => x.product_id === semFicha.prod.id)
   // (1) cancela o item COM ficha (o pedido segue com o outro): saldo = só o item sem ficha vendido
-  const c1 = await cancelarItemDoPedido(lojaZ, itemCom.id)
-  nota(`[ZZ] cancelou o item com ficha: ${JSON.stringify(c1.corpo)}`)
+  const c1 = await cancelarItemDoPedido(lojaId, itemCom.id)
+  nota(`[${l.rotulo}] cancelou o item com ficha: ${JSON.stringify(c1.corpo)}`)
   const esp1 = saldoMais(s0, soSem)
-  const ok1 = await esperaSaldo(zz, cods, esp1)
-  const s2 = await saldoDe(zz.erpId, cods)
-  conferir(zz.rotulo, 'ERP › Movimentações', 'item com ficha cancelado (pedido segue com o outro): o saldo fica só com o item que ficou', 'igual', ok1 ? 'igual' : 'diferente', `antes da venda ${mapaTexto(s0)}; depois da venda ${mapaTexto(s1)}; depois do cancelamento ${mapaTexto(s2)}; esperado ${mapaTexto(esp1)}`)
+  const ok1 = await esperaSaldo(l, cods, esp1)
+  const s2 = await saldoDe(l.erpId, cods)
+  conferir(l.rotulo, 'ERP › Movimentações', 'item com ficha cancelado (pedido segue com o outro): o saldo fica só com o item que ficou', 'igual', ok1 ? 'igual' : 'diferente', `antes da venda ${mapaTexto(s0)}; depois da venda ${mapaTexto(s1)}; depois do cancelamento ${mapaTexto(s2)}; esperado ${mapaTexto(esp1)}`)
   // (2) cancela o último item: o saldo volta ao de antes da venda
-  const c2 = await cancelarItemDoPedido(lojaZ, itemSem.id)
-  nota(`[ZZ] cancelou o último item: ${JSON.stringify(c2.corpo)}`)
-  const ok2 = await esperaSaldo(zz, cods, s0)
-  const s3 = await saldoDe(zz.erpId, cods)
-  conferir(zz.rotulo, 'ERP › Movimentações', 'último item cancelado: o saldo volta ao de antes da venda', 'igual', ok2 ? 'igual' : 'diferente', `antes da venda ${mapaTexto(s0)}; depois do último cancelamento ${mapaTexto(s3)}`)
+  const c2 = await cancelarItemDoPedido(lojaId, itemSem.id)
+  nota(`[${l.rotulo}] cancelou o último item: ${JSON.stringify(c2.corpo)}`)
+  const ok2 = await esperaSaldo(l, cods, s0)
+  const s3 = await saldoDe(l.erpId, cods)
+  conferir(l.rotulo, 'ERP › Movimentações', 'último item cancelado: o saldo volta ao de antes da venda', 'igual', ok2 ? 'igual' : 'diferente', `antes da venda ${mapaTexto(s0)}; depois do último cancelamento ${mapaTexto(s3)}`)
   // (3) estorno repetido (como o job faria se a resposta se perdesse): parcial e inteiro, o saldo não muda
-  const r1 = await estornarNoErp(zz.erpId, { pedidoRef: v.pedidoId, estornoRef: itemCom.id, itens: [{ codigo: comFicha.prod.omie_codigo, quantidade: comFicha.qtd }] })
-  const r2 = await estornarNoErp(zz.erpId, { pedidoRef: v.pedidoId })
-  const r3 = await estornarNoErp(zz.erpId, { pedidoRef: v.pedidoId })
+  const r1 = await estornarNoErp(l.erpId, { pedidoRef: v.pedidoId, estornoRef: itemCom.id, itens: [{ codigo: comFicha.prod.omie_codigo, quantidade: comFicha.qtd }] })
+  const r2 = await estornarNoErp(l.erpId, { pedidoRef: v.pedidoId })
+  const r3 = await estornarNoErp(l.erpId, { pedidoRef: v.pedidoId })
   await dormir(1500)
-  const s4 = await saldoDe(zz.erpId, cods)
-  nota(`[ZZ] estorno repetido: parcial HTTP ${r1.status} ${JSON.stringify(r1.corpo).slice(0, 160)}; inteiro HTTP ${r2.status}/${r3.status}`)
-  conferir(zz.rotulo, 'ERP › Movimentações', 'estorno repetido (parcial e da venda inteira) não duplica: o saldo continua o de antes da venda', 'igual', mesmoSaldo(s0, s4) ? 'igual' : 'diferente', `antes da venda ${mapaTexto(s0)}; depois de repetir ${mapaTexto(s4)}`)
+  const s4 = await saldoDe(l.erpId, cods)
+  nota(`[${l.rotulo}] estorno repetido: parcial HTTP ${r1.status} ${JSON.stringify(r1.corpo).slice(0, 160)}; inteiro HTTP ${r2.status}/${r3.status}`)
+  conferir(l.rotulo, 'ERP › Movimentações', 'estorno repetido (parcial e da venda inteira) não duplica: o saldo continua o de antes da venda', 'igual', mesmoSaldo(s0, s4) ? 'igual' : 'diferente', `antes da venda ${mapaTexto(s0)}; depois de repetir ${mapaTexto(s4)}`)
   const fila = await q(vendas, `select tipo, status, tentativas from public.integracao_estornos where order_id = $1 order by created_at`, [v.pedidoId]).catch(() => [])
-  conferir(zz.rotulo, 'Vendas › Integrações', 'fila de estorno: 2 itens, todos ok', '2 ok', `${fila.length} ${[...new Set(fila.map((f) => f.status))].join('/') || 'sem fila'}`)
+  conferir(l.rotulo, 'Vendas › Integrações', 'fila de estorno: 2 itens, todos ok', '2 ok', `${fila.length} ${[...new Set(fila.map((f) => f.status))].join('/') || 'sem fila'}`)
+  nota(`[${l.rotulo}] saldos do balcão: antes da venda ${mapaTexto(s0)} | depois da venda ${mapaTexto(s1)} | depois do item com ficha ${mapaTexto(s2)} (esperado ${mapaTexto(esp1)}) | depois do último ${mapaTexto(s3)} | fila ${fila.map((f) => `${f.tipo}:${f.status}`).join(', ')}`)
+}
+
+/**
+ * Sertão (loja Omie, Omie bloqueado na cópia local): o item cancelado entra na fila de estorno, mas o estorno de ITEM não existe em loja Omie
+ * (o ERP responde parcial_nao_suportado e o Vendas marca `manual`, para o gerente conferir no Omie). Com o Omie bloqueado a baixa fica `incerto`,
+ * então a linha espera a baixa. Em nenhum caso vira `ok` sozinha nem escreve no Omie.
+ */
+async function cancelamentoDeItemOmie(l: Cfg) {
+  nota(`--- cancelamento de item no balcão (${l.rotulo}, loja Omie) ---`)
+  const lojaId = (await q(vendas, `select id from public.stores where slug = $1`, [l.slug]))[0].id
+  const itens = await escolherProdutos(l, 0, 2, new Set())
+  if (itens.length < 2) { falhas.push({ tipo: 'tela-vazia', gravidade: 2, loja: l.rotulo, cargo: 'robô', tamanho: '-', tela: 'Vendas', passo: 'escolher 2 itens', esperado: '2 produtos', mostrado: String(itens.length), print: '' }); return }
+  const v = await venderBalcao(l, itens)
+  if (!v) return
+  const b = await ate(async () => { const x = await baixaDoVendas(v.pedidoId); return x && x.status !== 'pending' ? x : null }, 20000)
+  const saidas0 = await q(erpDb, `select count(*)::int n from public.movimentos where loja_id = $1 and obs like $2`, [l.erpId, `%${v.pedidoId}%`])
+  const item = (await q(vendas, `select id from public.order_items where order_id = $1 and product_id = $2`, [v.pedidoId, itens[0].prod.id]))[0]
+  const c = await cancelarItemDoPedido(lojaId, item.id)
+  nota(`[${l.rotulo}] baixa=${b?.status}; cancelou um item do balcão: ${JSON.stringify(c.corpo)}`)
+  conferir(l.rotulo, 'Vendas › Balcão', 'item de balcão pago (depois da baixa) cancela', 'true', String(c.corpo?.success))
+  const fila = await ate(async () => { const f = await q(vendas, `select tipo, status, ultimo_erro from public.integracao_estornos where order_id = $1`, [v.pedidoId]); return f.length && f.every((x) => x.status !== 'pending' || x.ultimo_erro) ? f : null }, 30000, 1500)
+    ?? await q(vendas, `select tipo, status, ultimo_erro from public.integracao_estornos where order_id = $1`, [v.pedidoId])
+  conferir(l.rotulo, 'Vendas › Integrações', 'fila de estorno da loja Omie: 1 item, nunca ok sozinho', '1 item, não ok', `${fila.length} ${[...new Set(fila.map((f) => f.tipo))].join('/')}, ${fila.some((f) => f.status === 'ok') ? 'ok' : 'não ok'}`, fila.map((f) => `${f.status}: ${String(f.ultimo_erro ?? '').slice(0, 120)}`).join('; '))
+  nota(`[${l.rotulo}] fila de estorno: ${fila.map((f) => `${f.tipo}:${f.status} (${String(f.ultimo_erro ?? '').slice(0, 120)})`).join('; ')}`)
+  const r = await estornarNoErp(l.erpId, { pedidoRef: v.pedidoId, estornoRef: item.id, itens: [{ codigo: itens[0].prod.omie_codigo, quantidade: itens[0].qtd }] })
+  conferir(l.rotulo, 'ERP › Integração', 'estorno de item em loja Omie: o ERP recusa (parcial_nao_suportado) sem chamar o Omie', 'true', String(r.corpo?.parcial_nao_suportado), JSON.stringify(r.corpo).slice(0, 200))
+  const saidas1 = await q(erpDb, `select count(*)::int n from public.movimentos where loja_id = $1 and obs like $2`, [l.erpId, `%${v.pedidoId}%`])
+  conferir(l.rotulo, 'ERP › Movimentações (espelho do Omie)', 'cancelar o item não mexe nas saídas da venda no espelho do Omie', String(saidas0[0].n), String(saidas1[0].n))
+}
+
+async function faseCancelamentos(zz: Cfg, odara: Cfg | null, sertao: Cfg | null) {
+  await cancelamentoDeItem(zz)
+  if (odara) await cancelamentoDeItem(odara)
+  if (sertao) await cancelamentoDeItemOmie(sertao)
 
   if (!odara) return
   nota('--- pedido cancelado (ODARA, F-10) ---')
@@ -747,7 +813,7 @@ try {
   await garantirApps(precisaQueda || precisaIncerto ? { ...retry, BAIXA_RETRY_INTERVALO_MS: '10000', BAIXA_ESTOQUE_TIMEOUT_MS: '8000' } : precisaEstorno || precisaNota ? { ...retry, BAIXA_RETRY_INTERVALO_MS: '5000', BAIXA_ESTOQUE_TIMEOUT_MS: '60000' } : {}, true)
   if (FASES.has('lojas')) await faseLojas(sim, alvo)
   if (FASES.has('estorno') && LOJAS_ALVO.has('zz')) await faseEstorno(LOJAS[0])
-  if (FASES.has('estorno') && LOJAS_ALVO.has('zz')) await faseCancelamentos(LOJAS[0], LOJAS_ALVO.has('odara') ? LOJAS[1] : null)
+  if (FASES.has('estorno') && LOJAS_ALVO.has('zz')) await faseCancelamentos(LOJAS[0], LOJAS_ALVO.has('odara') ? LOJAS[1] : null, LOJAS_ALVO.has('sertao') ? LOJAS[2] : null)
   if (precisaIncerto && LOJAS_ALVO.has('zz')) await faseIncerto(LOJAS[0])
   if (precisaNota && LOJAS_ALVO.has('zz')) await faseNota(LOJAS[0])
   if (precisaQueda && LOJAS_ALVO.has('zz')) await faseQueda(LOJAS[0])
