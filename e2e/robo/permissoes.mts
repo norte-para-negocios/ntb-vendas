@@ -225,7 +225,7 @@ async function faseRpc(loja: { slug: string; rotulo: string }, outrasSenhas: { g
   const REASON = 'teste do robô'
   const tally: Record<string, number> = {}
   const v3 = async (itens0: unknown[], senha: string, acao = 'cancelar_item', solicitante: string | null = gar.nome) => {
-    // solicitante nulo = o Aberto (o app manda p_modo_aberto: true nesse caso, migration 210)
+    // solicitante nulo = o Aberto (o app manda p_modo_aberto: true nesse caso, migration 211)
     const r = await rpc('cancelar_itens_v3', { p_itens: itens0.map((i) => (typeof i === 'string' ? { id: i } : i)), p_password: senha, p_reason: REASON, p_action: acao, p_solicitado_por: solicitante, ...(solicitante === null ? { p_modo_aberto: true } : {}) })
     const k = String(r.corpo?.success ? 'ok' : r.corpo?.error ?? `http ${r.status} ${JSON.stringify(r.corpo).slice(0, 80)}`)
     tally[k] = (tally[k] ?? 0) + 1
@@ -342,7 +342,7 @@ async function faseRpc(loja: { slug: string; rotulo: string }, outrasSenhas: { g
     const { a: a2 } = await fab.comPedido(1, 1)
     const r5 = await v3([a2.id], ger.senha, 'cancelar_item', null)
     celula(L, 'Aberto', 'cancelar item', 'RPC', true, aceitou(r5), 'RPC cancelar_itens_v3', 'Aberto + senha do gerente (sem "solicitado por")', 'no Aberto quem autoriza é a senha')
-    // B19 (migration 210): o rótulo do modo Aberto só vale quando a chamada diz que é o Aberto; nome vazio sem isso não leva rótulo
+    // B19 (migration 211): o rótulo do modo Aberto só vale quando a chamada diz que é o Aberto; nome vazio sem isso não leva rótulo
     {
       const { a: a3 } = await fab.comPedido(1, 1)
       const r6 = await rpc('cancelar_itens_v3', { p_itens: [{ id: a3.id }], p_password: ger.senha, p_reason: REASON, p_action: 'cancelar_item', p_solicitado_por: null })
@@ -483,7 +483,7 @@ async function faseRpc(loja: { slug: string; rotulo: string }, outrasSenhas: { g
         celula(L, p.rotulo, 'cancelar item (matriz da loja alterada)', 'RPC', esp, aceitou(r), 'RPC cancelar_itens_v3', `matriz salva: caixa sem cancelar item / garçom com cancelar item`, 'só na ZZ, config restaurada depois')
       }
       // esgotar: a matriz manda (decisão do Joaquim, ticket 36): o caixa com "esgotar" ligado consegue, pelo token (v3);
-      // o garçom, que a matriz não liga, não consegue. A v2 (por uuid) saiu da chave anônima na 204 (revisão do Vendas, C3).
+      // o garçom, que a matriz não liga, não consegue. A v2 (por uuid) saiu da chave anônima na 205 (revisão do Vendas, C3).
       const cx = por('caixa-puro')
       const so = await rpc('set_product_sold_out_v2', { p_store_id: lojaDb.id, p_product_id: A.id, p_sold_out: true, p_operator_user_id: cx.id })
       conferir(L, cx.rotulo, 'RPC set_product_sold_out_v2', 'esgotar produto pelo uuid enviado (função antiga) NÃO funciona mais, nem para quem a matriz liga', 'recusado', aceitou(so) ? 'aceitou' : 'recusado', 'furo-de-acesso')
@@ -570,7 +570,7 @@ async function curioso(L: string, db: D.Banco, lojaDb: D.LojaTeste, fab: Fabrica
     const r1 = await rpc('fetch_cancelamentos_secure', { p_store_id: lojaDb.id, p_inicio: null, p_fim: null, p_token: null })
     const n = Array.isArray(r1.corpo) ? r1.corpo.length : 0
     furo('ler o relatório de cancelamentos da loja (quem cancelou, quem autorizou, valores) sem login', 'RPC fetch_cancelamentos_secure', r1.ok && n > 0, `devolveu ${n} cancelamento(s)`)
-    // revisão do Vendas (C2, migration 203): o histórico de vendas exige sessão; PIN da mesa nunca sai; custo só para gestor
+    // revisão do Vendas (C2, migration 204): o histórico de vendas exige sessão; PIN da mesa nunca sai; custo só para gestor
     const rh = await rpc('fetch_sales_history_secure', { p_store_id: lojaDb.id, p_start_date: null, p_end_date: null, p_token: null })
     furo('ler o histórico de vendas da loja (cliente, PIN da mesa, custo dos produtos) sem login', 'RPC fetch_sales_history_secure', rh.ok && Array.isArray(rh.corpo) && rh.corpo.length > 0, `devolveu ${Array.isArray(rh.corpo) ? rh.corpo.length : '?'} venda(s)`)
     for (const c of ['dono', 'gerente', 'caixa', 'garcom'] as Cargo[]) {
@@ -604,7 +604,7 @@ async function curioso(L: string, db: D.Banco, lojaDb: D.LojaTeste, fab: Fabrica
     } else {
       conferir(L, 'dono (com login)', 'RPC open_cash_shift_secure', 'o dono abre o próprio turno (prepara a prova de fechar)', 'abriu', `recusou (${JSON.stringify(sh.corpo).slice(0, 80)})`, 'permissao-divergente')
     }
-    // revisão do Vendas (A6, migration 207): item de mesa já PAGA não cancela pelo KDS/Caixa (cancel_order_item_v2), como já não cancelava pela senha
+    // revisão do Vendas (A6, migration 208): item de mesa já PAGA não cancela pelo KDS/Caixa (cancel_order_item_v2), como já não cancelava pela senha
     {
       const mp = await fab.comPedido(1, 1)
       const wp = await D.conectar(RAIZ, true)
@@ -612,7 +612,7 @@ async function curioso(L: string, db: D.Banco, lojaDb: D.LojaTeste, fab: Fabrica
       const rp = await rpc('cancel_order_item_v2', { p_item_id: mp.a.id, p_operator_user_id: por('dono').id, p_operator_name: 'robô', p_reason: 'robo item pago', p_action: 'cancelar_item', p_token: por('dono').token })
       conferir(L, 'dono (com login)', 'RPC cancel_order_item_v2', 'cancelar item de mesa já PAGA (estornar o pagamento antes)', 'recusado', aceitou(rp) ? 'cancelou item de conta paga' : 'recusado', 'furo-de-acesso')
     }
-    // revisão do Vendas (C3, migration 204): nada de ação por uuid enviado, nem por quem tem a chave anônima nem por quem tem login de outro cargo
+    // revisão do Vendas (C3, migration 205): nada de ação por uuid enviado, nem por quem tem a chave anônima nem por quem tem login de outro cargo
     if (aceitou(sh) && sh.corpo?.id) {
       const rfx = await rpc('close_cash_shift_secure', { p_shift_id: sh.corpo.id, p_closing_counted_cash: 0, p_closing_cash_breakdown: null, p_max_tolerance: 1000, p_approved_by_user_id: por('dono').id, p_token: por('dono').token })
       furo('fechar o turno pela função antiga (aceita o uuid do supervisor) com o login do dono', 'RPC close_cash_shift_secure (antiga)', rfx.ok, 'a função antiga ainda é chamável pela chave anônima')
@@ -702,7 +702,7 @@ async function curioso(L: string, db: D.Banco, lojaDb: D.LojaTeste, fab: Fabrica
         const pg2 = (await db.query('select role from public.store_users where id = $1', [alvo.id])).rows[0].role
         conferir(L, 'garçom (com login)', 'RPC update_store_user_secure', 'o garçom NÃO promove ninguém a gerente', 'recusado', pg2 === 'manager' && aceitou(rpg) ? 'promoveu' : 'recusado', 'furo-de-acesso')
       }
-      // revisão do Vendas (C4, migration 205): gerente não mexe no dono. Os valores enviados são os que já valem (nada muda se o servidor aceitar).
+      // revisão do Vendas (C4, migration 206): gerente não mexe no dono. Os valores enviados são os que já valem (nada muda se o servidor aceitar).
       {
         const rgp = await rpc('update_store_user_password_secure', { p_user_id: dono.id, p_new_password: dono.senha, p_token: gerP.token })
         conferir(L, 'gerente (com login)', 'RPC update_store_user_password_secure', 'o gerente NÃO troca a senha do dono', 'recusado', rgp.ok ? 'trocou a senha do dono' : 'recusado', 'furo-de-acesso')
@@ -855,7 +855,7 @@ async function faseTela(browser: Awaited<ReturnType<typeof chromium.launch>>, lo
       await fecharJanelas(apars[apars.length - 1] ?? ({ page: paginaAtiva } as any)).catch(() => {})
     }
   }
-  infos.push(`${L}: o garçom que entra no PC cai na tela livre de Mesas (modo Aberto): na tela ele não tem nome, e o cancelamento que ele pede grava quem autorizou e o rótulo "Pedido pelo modo Aberto" em solicitado_por (migration 202).`)
+  infos.push(`${L}: o garçom que entra no PC cai na tela livre de Mesas (modo Aberto): na tela ele não tem nome, e o cancelamento que ele pede grava quem autorizou e o rótulo "Pedido pelo modo Aberto" em solicitado_por (migration 203).`)
   const mesaPed = await fab.comPedido(2, 1) // para as leituras de botões (não é consumida)
 
   // ---- 1) por cargo: cadeados do menu, botões da comanda, cortesia ----

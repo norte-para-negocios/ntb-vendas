@@ -1,5 +1,5 @@
--- Volta atrás da 202: devolve cancelar_itens_v3 e cancel_order_items_autorizado_secure ao corpo da 201 (modo Aberto volta a gravar auditoria sem solicitado_por).
--- Rodar só se a 202 precisar sair. Não apaga nem altera nenhum dado (ocorrências já gravadas com o rótulo ficam como estão).
+-- Volta atrás da 202: devolve cancelar_itens_v3 (201) e cancel_order_items_autorizado_secure (180) ao corpo de antes (com nome e cargo no 'sem_permissao').
+-- Rodar só se a 202 precisar sair. Não apaga nem altera nenhum dado.
 begin;
 
 create or replace function public.cancelar_itens_v3(
@@ -53,7 +53,7 @@ begin
     return jsonb_build_object('success', false, 'error', 'faturado');
   end if;
 
-  -- 200 (F-22): item de pedido de MESA já PAGO não se cancela por aqui (a tela não oferece; o pagamento precisa ser estornado antes).
+  -- 201 (F-22): item de pedido de MESA já PAGO não se cancela por aqui (a tela não oferece; o pagamento precisa ser estornado antes).
   -- Balcão pago segue como hoje (a Cozinha/Bar cancela item de balcão pago antes de a cozinha terminar; decisão do Joaquim).
   -- Vem antes da conferência de senha: não gasta tentativa nem mostra quem é o dono da senha.
   if exists (select 1 from order_items oi join orders po on po.id = oi.order_id
@@ -107,7 +107,7 @@ begin
     delete from store_open_mode_attempts where store_id = v_store;
 
     if not operator_can_secure(v_store, v_uid, p_action) then
-      return jsonb_build_object('success', false, 'error', 'sem_permissao');
+      return jsonb_build_object('success', false, 'error', 'sem_permissao', 'name', v_nome, 'role', v_role);
     end if;
   end if;
 
@@ -227,7 +227,7 @@ begin
   delete from store_open_mode_attempts where store_id = v_store;
 
   if not operator_can_secure(v_store, v_uid, p_action) then
-    return jsonb_build_object('success', false, 'error', 'sem_permissao');
+    return jsonb_build_object('success', false, 'error', 'sem_permissao', 'name', v_nome, 'role', v_role);
   end if;
 
   v_extra := jsonb_build_object('autorizado_por', v_nome)

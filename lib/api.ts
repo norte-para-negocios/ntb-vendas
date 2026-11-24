@@ -122,8 +122,8 @@ const tokenDoMaster = () => tokenAdmin() || tokenLoja();
 
 // Servidor ainda sem a 191 (PGRST202): cai no caminho antigo, para o deploy do app não depender da ordem da migration.
 const semFuncaoNova = (error: unknown) => (error as { code?: string } | null)?.code === 'PGRST202';
-// Migration 195: leituras e edições sensíveis conferem a sessão no servidor (sempre, sem depender de exigir_sessao).
-// Tenta o token do lojista e depois o do Master (o servidor aceita o que vale para a loja). Servidor sem a 195 (PGRST202
+// Migration 196: leituras e edições sensíveis conferem a sessão no servidor (sempre, sem depender de exigir_sessao).
+// Tenta o token do lojista e depois o do Master (o servidor aceita o que vale para a loja). Servidor sem a 196 (PGRST202
 // porque a função ainda não tem p_token): chama sem o token, como antes, para o deploy do app não depender da ordem.
 export const rpcComSessao = async (nome: string, args: Record<string, unknown>, nomeAntigo?: string) => {
   const tokens = Array.from(new Set([tokenLoja(), tokenAdmin()].filter((t): t is string => !!t)));
@@ -1144,7 +1144,7 @@ export const addFeeItem = async (params: {
   /** Taxa de serviço editável: percentual digitado (0 a 100). Não combina com `amount`. */
   percent?: number | null;
 }): Promise<{ success: boolean; message?: string; price?: number; updated?: boolean; removed?: boolean }> => {
-  // Migration 204: quem lança a taxa é o dono do token (o uuid enviado não vale). Servidor sem a 204 (PGRST202): cai na chamada sem token.
+  // Migration 205: quem lança a taxa é o dono do token (o uuid enviado não vale). Servidor sem a 205 (PGRST202): cai na chamada sem token.
   const { data, error } = await rpcComSessao('add_fee_item_secure', {
     p_store_id: params.storeId,
     p_table_id: params.tableId,
@@ -1257,7 +1257,7 @@ export const transferItems = async (storeId: string, itemIds: string[], targetTa
 export const setProductSoldOut = async (storeId: string, productId: string, soldOut: boolean, operatorUserId?: string | null): Promise<boolean> => {
   // Só gerente/dono (migration 165): com o operador conhecido usa a função que valida o papel no servidor.
   // Servidor sem a 165 (PGRST202) cai na antiga; conta universal manda null e usa a antiga (já é equipe interna).
-  // Migration 195: pela sessão (cobre também a conta universal, que não tem uuid na tela).
+  // Migration 196: pela sessão (cobre também a conta universal, que não tem uuid na tela).
   const v3 = await rpcComSessao('set_product_sold_out_v3', { p_store_id: storeId, p_product_id: productId, p_sold_out: soldOut });
   if (!v3.error) return v3.data === true;
   if (v3.error.code !== 'PGRST202') { console.error('setProductSoldOut falhou:', v3.error); return false; }
@@ -1464,7 +1464,7 @@ export const fetchSalesHistory = async (
   endDate?: string,
   onError?: (error: unknown) => void,
 ): Promise<Order[]> => {
-  // Migration 203: o histórico exige a sessão da loja (token do login); servidor sem a 203 (PGRST202) cai na função antiga sem token.
+  // Migration 204: o histórico exige a sessão da loja (token do login); servidor sem a 204 (PGRST202) cai na função antiga sem token.
   const { data, error } = await rpcComSessao('fetch_sales_history_secure', {
     p_store_id: storeId,
     p_start_date: startDate || null,
@@ -1797,7 +1797,7 @@ export const dismissWaiterRequest = async (tableId: string) => {
 };
 
 export const toggleTableServiceFee = async (tableId: string, removed: boolean) => {
-  // Migration 197: o servidor confere a sessão (token do login). Servidor sem a 197 cai na função de antes (PGRST202).
+  // Migration 198: o servidor confere a sessão (token do login). Servidor sem a 198 cai na função de antes (PGRST202).
   const { error } = await rpcComSessao('toggle_service_fee_secure', { p_table_id: tableId, p_removed: removed });
   if (error) throw error;
 };
@@ -1844,7 +1844,7 @@ export const createOrder = async (
     // Identidade única deste pedido: se ele for reenviado (fila offline depois de a resposta se perder), o servidor
     // reconhece e não cria outro (create_order_v3, migration 162).
     p_client_request_id: crypto.randomUUID(),
-    // Migration 197: pedido de garçom no nome de alguém da equipe leva a sessão dela (ou a prova da senha, modo Aberto).
+    // Migration 198: pedido de garçom no nome de alguém da equipe leva a sessão dela (ou a prova da senha, modo Aberto).
     // Guardado aqui para a fila sem internet reenviar com a prova de quem lançou.
     ...(addedByRole === 'garcom' ? { p_token: tokenDaLoja(), p_prova: provaDoLancador(storeId, addedByName ?? customerName) } : {}),
   };
@@ -1920,7 +1920,7 @@ export const updateOrderItemStatus = async (itemId: string, status: OrderStatus)
 
 // Migration 159: o servidor confere o papel do operador (cancel_order_item_v2). Sem operador = recusado.
 export const cancelSpecificOrderItem = async (itemId: string, operatorUserId?: string | null, operatorName?: string, reason?: string | null, acao: 'cancelar_item' | 'cancelar_pedido' = 'cancelar_item'): Promise<boolean> => {
-  // Migration 197: quem cancela é o dono do token (o uuid do operador só vale se for o mesmo).
+  // Migration 198: quem cancela é o dono do token (o uuid do operador só vale se for o mesmo).
   const { data, error } = await rpcComSessao('cancel_order_item_v2', {
     p_item_id: itemId,
     p_operator_user_id: operatorUserId ?? null,
@@ -1941,8 +1941,8 @@ export type ResultadoCancelarComSenha =
   | { success: false; error: 'invalid' | 'locked' | 'ambiguous' | 'sem_permissao' | 'motivo' | 'itens' | 'rede' | 'precisa_senha' | 'faturado' | 'pago' | 'versao'; name?: string; seconds?: number; minutos?: number };
 export const cancelarItensComSenha = async (itens: ItemACancelar[], senha: string, motivo: string, acao: 'cancelar_item' | 'cancelar_pedido' = 'cancelar_item', solicitadoPor?: string | null, modoAberto = false): Promise<ResultadoCancelarComSenha> => {
   const lista = itens.map((i) => (typeof i === 'string' ? { id: i } : i));
-  // Migration 210: `p_modo_aberto` diz que o pedido do cancelamento veio do modo Aberto (conta do computador do salão, sem nome de quem pediu); só com ele
-  // a auditoria grava "Pedido pelo modo Aberto". Servidor sem a 210 (PGRST202 por causa do argumento novo): repete sem ele.
+  // Migration 211: `p_modo_aberto` diz que o pedido do cancelamento veio do modo Aberto (conta do computador do salão, sem nome de quem pediu); só com ele
+  // a auditoria grava "Pedido pelo modo Aberto". Servidor sem a 211 (PGRST202 por causa do argumento novo): repete sem ele.
   const corpo = { p_itens: lista, p_password: senha, p_reason: motivo, p_action: acao, p_solicitado_por: solicitadoPor ?? null };
   let { data, error } = await supabase.rpc('cancelar_itens_v3', modoAberto ? { ...corpo, p_modo_aberto: true } : corpo);
   if (modoAberto && error?.code === 'PGRST202') ({ data, error } = await supabase.rpc('cancelar_itens_v3', corpo));
@@ -2482,7 +2482,7 @@ export const closeCashShift = async (
   closingCountedCash: number,
   closingCashBreakdown?: Record<string, number> | null,
   maxTolerance?: number | null,
-  /** Código de aprovação do supervisor (verifyCashSupervisor, migration 204): nunca o uuid dele. */
+  /** Código de aprovação do supervisor (verifyCashSupervisor, migration 205): nunca o uuid dele. */
   aprovacao?: string | null,
 ): Promise<{ success: boolean; requires_approval?: boolean; expected_cash?: number; closing_counted_cash?: number; difference?: number; message?: string }> => {
   try {
@@ -2493,7 +2493,7 @@ export const closeCashShift = async (
       p_max_tolerance: maxTolerance ?? null,
       p_aprovacao: aprovacao ?? null,
     });
-    // Servidor ainda sem a 204 (PGRST202): a função antiga recebia o uuid do supervisor (a verificação antiga devolve o uuid como aprovação).
+    // Servidor ainda sem a 205 (PGRST202): a função antiga recebia o uuid do supervisor (a verificação antiga devolve o uuid como aprovação).
     if (semFuncaoNova(error)) {
       ({ data, error } = await rpcComSessao('close_cash_shift_secure', {
         p_shift_id: shiftId,
@@ -2534,7 +2534,7 @@ export const verifyCashSupervisor = async (
   }, 'verify_cash_supervisor_secure');
   if (error) return { success: false, message: error.message };
   const r = data as { success: boolean; aprovacao?: string; user_id?: string; name?: string; message?: string };
-  // Servidor sem a 204: a verificação antiga devolve o uuid, e o fechamento antigo o aceita.
+  // Servidor sem a 205: a verificação antiga devolve o uuid, e o fechamento antigo o aceita.
   return { ...r, aprovacao: r.aprovacao ?? r.user_id };
 };
 
@@ -4083,7 +4083,7 @@ export const criarLocalEstoque = async (storeId: string, descricao: string): Pro
 // Modo Aberto (30/09, migration 135): confere só a senha contra as contas da loja, sem
 // criar sessão. Bateu com uma conta = o pedido sai no nome dela.
 export type ResultadoSenhaEquipe =
-  | { success: true; user_id: string; name: string; role: string; /** Migration 197: prova da senha (não é sessão), guardada neste aparelho para o pedido. */ prova?: string; /** Sem internet e senha nunca conferida neste aparelho. */ semConferencia?: boolean }
+  | { success: true; user_id: string; name: string; role: string; /** Migration 198: prova da senha (não é sessão), guardada neste aparelho para o pedido. */ prova?: string; /** Sem internet e senha nunca conferida neste aparelho. */ semConferencia?: boolean }
   | { success: false; error: 'invalid' | 'ambiguous' | 'locked' | 'offline' | 'conta_aberta'; seconds?: number };
 
 // Cache local das senhas JÁ conferidas neste aparelho (nunca a senha: PBKDF2 com salt aleatório por entrada): sem

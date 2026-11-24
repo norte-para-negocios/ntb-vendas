@@ -56,7 +56,7 @@ export async function ciclarBaixasDeEstoque(opts: { soLoja?: string } = {}): Pro
       } catch (e) { console.error('Baixa de estoque: erro ao conferir incertos no Estoque:', e); }
     }
 
-    // Estorno no ERP de item/pedido cancelado depois da baixa (migration 199, ticket 33). ESTORNO_SO_LOJAS (ids separados por vírgula)
+    // Estorno no ERP de item/pedido cancelado depois da baixa (migration 200, ticket 33). ESTORNO_SO_LOJAS (ids separados por vírgula)
     // restringe o ciclo nos testes; sem ela vale a mesma restrição da baixa.
     try {
       const lojasEstorno = process.env.ESTORNO_SO_LOJAS ? process.env.ESTORNO_SO_LOJAS.split(',').map((x) => x.trim()).filter(Boolean) : soLoja ? [soLoja] : null;

@@ -1,5 +1,5 @@
 // lib/estornoEstoque.ts — regras PURAS do estorno no ERP quando item/pedido já baixado é cancelado (F-07, F-10, ticket 33).
-// Fila: tabela integracao_estornos (migration 199). Servidor: lib/estornoEstoqueServidor.ts.
+// Fila: tabela integracao_estornos (migration 200). Servidor: lib/estornoEstoqueServidor.ts.
 // O ERP confere o que já saiu (estorno repetido não devolve em dobro); aqui só se decide O QUE mandar e como ler a resposta.
 import { proximaTentativa, MAX_TENTATIVAS as MAX_TENTATIVAS_BAIXA } from '@/lib/baixaEstoque';
 

@@ -1,4 +1,4 @@
-// Ticket 28 (migration 196, F-20): escrita em `stores` e funções de configuração e equipe só com sessão provada no servidor.
+// Ticket 28 (migration 197, F-20): escrita em `stores` e funções de configuração e equipe só com sessão provada no servidor.
 // Rodar com: npx tsx --test scripts/testes/segurancaStoresEquipe.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const ler = (p: string) => readFileSync(join(process.cwd(), p), 'utf8');
-const mig = ler('supabase/migrations/196_seguranca_stores_configuracao_e_equipe.sql');
+const mig = ler('supabase/migrations/197_seguranca_stores_configuracao_e_equipe.sql');
 const aplicavel = mig.split('PLANO DE VOLTA ATRÁS')[0];
 const volta = mig.split('PLANO DE VOLTA ATRÁS')[1] ?? '';
 const corpo = (f: string) => {
@@ -16,7 +16,7 @@ const corpo = (f: string) => {
   return aplicavel.slice(i, j);
 };
 
-test('196 troca a policy allow_all_anon de stores por leitura só', () => {
+test('197 troca a policy allow_all_anon de stores por leitura só', () => {
   assert.match(aplicavel, /drop policy if exists "allow_all_anon" on public\.stores/);
   assert.match(aplicavel, /create policy "stores_leitura_publica" on public\.stores for select to anon, authenticated using \(true\)/);
   assert.match(aplicavel, /revoke (insert, update, delete|insert, update, delete, truncate)[^;]* on public\.stores from anon, authenticated/);
@@ -36,7 +36,7 @@ test('só dono/Master dá o papel de dono e só Master/universal troca a pessoa 
   assert.match(corpo('update_store_user_secure'), /store_id/);
 });
 
-test('196 tem plano de volta atrás que devolve a policy e as funções', () => {
+test('197 tem plano de volta atrás que devolve a policy e as funções', () => {
   assert.match(volta, /create policy "allow_all_anon" on public\.stores for all to anon, authenticated using \(true\) with check \(true\)/);
   for (const f of ['update_store_config_secure', 'create_store_team_member_secure', 'update_store_user_password_secure', 'update_store_user_secure']) {
     assert.ok(volta.includes(f), f);

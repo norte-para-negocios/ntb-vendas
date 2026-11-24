@@ -1,5 +1,5 @@
 // lib/estornoEstoqueServidor.ts — lado servidor da fila de estorno no ERP (service role; nunca importar do browser).
-// Regras puras em lib/estornoEstoque.ts; tabela e gatilhos na migration 199. Chamado pelo ciclo da baixa (baixaEstoqueRetry).
+// Regras puras em lib/estornoEstoque.ts; tabela e gatilhos na migration 200. Chamado pelo ciclo da baixa (baixaEstoqueRetry).
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { itensDoEstorno, montarCorpoEstorno, interpretarRespostaEstorno, proximaTentativaEstorno, decidirEsperaDaBaixa, MAX_TENTATIVAS_ESTORNO, type LinhaItemEstorno, type ResultadoEnvioEstorno } from '@/lib/estornoEstoque';
 
@@ -62,7 +62,7 @@ export async function processarEstorno(admin: SupabaseClient, l: LinhaEstorno): 
 export interface ResumoEstornos { processados: number; ok: number; erro: number; manual: number; adiados: number; reenfileirados: number }
 
 /**
- * Varredura (migration 208): enfileira o estorno que o gatilho da 199 deixou de gravar (ele engole erro para nunca derrubar o cancelamento).
+ * Varredura (migration 209): enfileira o estorno que o gatilho da 200 deixou de gravar (ele engole erro para nunca derrubar o cancelamento).
  * Devolve quantas linhas criou. Erro na varredura nunca impede de processar a fila que já existe.
  */
 export async function varrerEstornosFaltando(admin: SupabaseClient, soLojas: string[] | null): Promise<number> {

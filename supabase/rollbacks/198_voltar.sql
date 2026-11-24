@@ -1,8 +1,14 @@
--- Volta atrás da 198: devolve _create_order_secure_base, _close_table_orders_v2_base e fetch_sales_history_secure ao corpo de antes (21/11/2026).
--- Rodar só se a 198 precisar sair. Não apaga nem altera nenhum pedido.
+-- Volta atrás da 198: devolve toggle_service_fee_secure, cancel_order_item_v2, move_table_v2, open_cash_shift_secure, close_cash_shift_secure, close_table_orders_v2,
+-- verify_store_staff_password_secure, create_order_secure e create_order_v3 aos corpos de antes (sem token e sem prova) e devolve close_table_orders_secure à
+-- chave anônima. Apaga as funções de apoio e a tabela provas_lancador (as provas de senha do modo Aberto, que valem 30 dias). Reabre F-15, F-17, F-18 e F-21.
+-- Os corpos abaixo são os que estavam no banco de produção (backup de 21/11/2026) antes da 198. Rodar só na ORDEM de supabase/rollbacks/ORDEM.md. Não altera dados de venda.
 begin;
 
-CREATE OR REPLACE FUNCTION public._create_order_secure_base(p_table_id uuid, p_store_id uuid, p_order_type text, p_customer_name text, p_items jsonb, p_added_by_role text DEFAULT 'cliente'::text, p_added_by_name text DEFAULT NULL::text)
+-- pedido: sai a v3 de 10 argumentos e a create_order_secure de 9, voltam as de antes
+drop function if exists public.create_order_v3(uuid, uuid, text, text, jsonb, text, text, uuid, text, text);
+drop function if exists public.create_order_secure(uuid, uuid, text, text, jsonb, text, text, text, text);
+drop function if exists public._create_order_secure_base(uuid, uuid, text, text, jsonb, text, text);
+CREATE OR REPLACE FUNCTION public.create_order_secure(p_table_id uuid, p_store_id uuid, p_order_type text, p_customer_name text, p_items jsonb, p_added_by_role text DEFAULT 'cliente'::text, p_added_by_name text DEFAULT NULL::text)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -185,8 +191,224 @@ exception when others then
   return jsonb_build_object('success', false, 'message', SQLERRM);
 end;
 $function$;
+revoke all on function public.create_order_secure(uuid, uuid, text, text, jsonb, text, text) from public, anon, authenticated;
+grant execute on function public.create_order_secure(uuid, uuid, text, text, jsonb, text, text) to public, anon, authenticated;
+CREATE OR REPLACE FUNCTION public.create_order_v3(p_table_id uuid, p_store_id uuid, p_order_type text, p_customer_name text, p_items jsonb, p_added_by_role text, p_added_by_name text, p_client_request_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_prev jsonb;
+  v_res jsonb;
+begin
+  if p_client_request_id is null then
+    return create_order_secure(p_table_id, p_store_id, p_order_type, p_customer_name, p_items, p_added_by_role, p_added_by_name);
+  end if;
 
-CREATE OR REPLACE FUNCTION public._close_table_orders_v2_base(p_table_id uuid, p_payment_method text DEFAULT NULL::text, p_payment_details jsonb DEFAULT NULL::jsonb, p_operator_user_id uuid DEFAULT NULL::uuid, p_token text DEFAULT NULL::text)
+  -- serializa tentativas com o mesmo id (reenvio simultâneo)
+  perform pg_advisory_xact_lock(hashtextextended(p_client_request_id::text, 0));
+
+  select response into v_prev from order_requests
+   where client_request_id = p_client_request_id and store_id = p_store_id;
+  if v_prev is not null then
+    return v_prev || jsonb_build_object('duplicado', true);
+  end if;
+
+  v_res := create_order_secure(p_table_id, p_store_id, p_order_type, p_customer_name, p_items, p_added_by_role, p_added_by_name);
+
+  if coalesce((v_res->>'success')::boolean, false) then
+    insert into order_requests (client_request_id, store_id, order_id, response)
+    values (p_client_request_id, p_store_id, nullif(v_res->>'order_id', '')::uuid, v_res)
+    on conflict (client_request_id) do nothing;
+  end if;
+
+  -- limpeza barata: no máximo 50 linhas com mais de 14 dias por chamada
+  delete from order_requests where ctid in (
+    select ctid from order_requests where created_at < now() - interval '14 days' limit 50);
+
+  return v_res;
+end;
+$function$;
+revoke all on function public.create_order_v3(uuid, uuid, text, text, jsonb, text, text, uuid) from public, anon, authenticated;
+grant execute on function public.create_order_v3(uuid, uuid, text, text, jsonb, text, text, uuid) to public, anon, authenticated;
+
+-- taxa, cancelar item e trocar de mesa
+drop function if exists public.toggle_service_fee_secure(uuid, boolean, text);
+CREATE OR REPLACE FUNCTION public.toggle_service_fee_secure(p_table_id uuid, p_removed boolean)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+begin
+  update tables set service_fee_removed = p_removed where id = p_table_id;
+end;
+$function$;
+revoke all on function public.toggle_service_fee_secure(uuid, boolean) from public, anon, authenticated;
+grant execute on function public.toggle_service_fee_secure(uuid, boolean) to public, anon, authenticated;
+drop function if exists public.cancel_order_item_v2(uuid, uuid, text, text, text, text);
+CREATE OR REPLACE FUNCTION public.cancel_order_item_v2(p_item_id uuid, p_operator_user_id uuid, p_operator_name text DEFAULT NULL::text, p_reason text DEFAULT NULL::text, p_action text DEFAULT 'cancelar_item'::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare v_store uuid;
+begin
+  select store_id into v_store from order_items where id = p_item_id;
+  if v_store is null then return jsonb_build_object('success', false, 'message', 'Item não encontrado.'); end if;
+  if p_action not in ('cancelar_item', 'cancelar_pedido') then p_action := 'cancelar_item'; end if;
+  if not operator_can_secure(v_store, p_operator_user_id, p_action) then
+    return jsonb_build_object('success', false, 'message', 'Sem permissão: só o gerente (ou quem tem a permissão de trocas) cancela item ou pedido.');
+  end if;
+  perform cancel_order_item_secure(p_item_id, p_operator_user_id, p_operator_name, p_reason);
+  return jsonb_build_object('success', true);
+end;
+$function$;
+revoke all on function public.cancel_order_item_v2(uuid, uuid, text, text, text) from public, anon, authenticated;
+grant execute on function public.cancel_order_item_v2(uuid, uuid, text, text, text) to public, anon, authenticated;
+drop function if exists public.move_table_v2(uuid, uuid, uuid, text);
+CREATE OR REPLACE FUNCTION public.move_table_v2(p_source_table_id uuid, p_target_table_id uuid, p_operator_user_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare v_store uuid; v_store_t uuid;
+begin
+  select store_id into v_store from tables where id = p_source_table_id;
+  select store_id into v_store_t from tables where id = p_target_table_id;
+  if v_store is null or v_store is distinct from v_store_t then
+    return jsonb_build_object('success', false, 'message', 'Mesa inválida.');
+  end if;
+  if not operator_can_secure(v_store, p_operator_user_id, 'trocar_mesa') then
+    return jsonb_build_object('success', false, 'message', 'Sem permissão: só o gerente (ou quem tem a permissão de trocas) troca de mesa.');
+  end if;
+  perform set_config('ntb.trocar_mesa_ok', '1', true);
+  return move_table_secure(p_source_table_id, p_target_table_id);
+end;
+$function$;
+revoke all on function public.move_table_v2(uuid, uuid, uuid) from public, anon, authenticated;
+grant execute on function public.move_table_v2(uuid, uuid, uuid) to public, anon, authenticated;
+
+-- turno de caixa
+drop function if exists public.open_cash_shift_secure(uuid, uuid, numeric, text, text);
+drop function if exists public._open_cash_shift_secure_base(uuid, uuid, numeric, text);
+CREATE OR REPLACE FUNCTION public.open_cash_shift_secure(p_store_id uuid, p_operator_user_id uuid, p_opening_float numeric, p_notes text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_id uuid;
+begin
+  if exists (
+    select 1 from cash_shifts
+    where store_id = p_store_id and status = 'open'
+      and operator_user_id is not distinct from p_operator_user_id
+  ) then
+    return jsonb_build_object('success', false, 'message', 'Você já tem um turno de caixa aberto.');
+  end if;
+
+  insert into cash_shifts (store_id, operator_user_id, opening_float, notes)
+  values (p_store_id, p_operator_user_id, p_opening_float, p_notes)
+  returning id into v_id;
+
+  return jsonb_build_object('success', true, 'id', v_id);
+exception when unique_violation then
+  return jsonb_build_object('success', false, 'message', 'Você já tem um turno de caixa aberto.');
+when foreign_key_violation then
+  return jsonb_build_object('success', false, 'message', 'Não foi possível identificar o operador para abrir o turno.');
+end;
+$function$;
+revoke all on function public.open_cash_shift_secure(uuid, uuid, numeric, text) from public, anon, authenticated;
+grant execute on function public.open_cash_shift_secure(uuid, uuid, numeric, text) to public, anon, authenticated;
+drop function if exists public.close_cash_shift_secure(uuid, numeric, jsonb, numeric, uuid, text);
+drop function if exists public._close_cash_shift_secure_base(uuid, numeric, jsonb, numeric, uuid);
+CREATE OR REPLACE FUNCTION public.close_cash_shift_secure(p_shift_id uuid, p_closing_counted_cash numeric, p_closing_cash_breakdown jsonb DEFAULT NULL::jsonb, p_max_tolerance numeric DEFAULT NULL::numeric, p_approved_by_user_id uuid DEFAULT NULL::uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_shift cash_shifts%rowtype;
+  v_expected numeric;
+  v_difference numeric;
+  v_approver store_users%rowtype;
+  v_max_tolerance numeric;
+  v_operator_name text;
+begin
+  select * into v_shift from cash_shifts where id = p_shift_id;
+  if not found then
+    return jsonb_build_object('success', false, 'message', 'Turno não encontrado.');
+  end if;
+  if v_shift.status = 'closed' then
+    return jsonb_build_object('success', false, 'message', 'Este turno já está fechado.');
+  end if;
+
+  select (config->>'cash_shift_max_tolerance')::numeric into v_max_tolerance
+  from stores where id = v_shift.store_id;
+
+  v_expected := public._cash_shift_expected_cash(p_shift_id);
+  v_difference := p_closing_counted_cash - v_expected;
+
+  -- `v_max_tolerance > 0` (não só `is not null`) — 0 é "desligado", mesma
+  -- convenção já usada em todo o resto do sistema pra este campo.
+  if v_max_tolerance is not null and v_max_tolerance > 0 and abs(v_difference) > v_max_tolerance then
+    select coalesce(name, 'Conta universal') into v_operator_name
+    from store_users where id = v_shift.operator_user_id;
+
+    insert into cash_shift_audit_events (store_id, shift_id, operator_user_id, operator_name, event_type, details)
+    values (
+      v_shift.store_id, p_shift_id, v_shift.operator_user_id, coalesce(v_operator_name, 'Operador'),
+      'tolerancia_excedida',
+      jsonb_build_object('esperado', v_expected, 'contado', p_closing_counted_cash, 'diferenca', v_difference, 'tolerancia', v_max_tolerance)
+    );
+
+    if p_approved_by_user_id is null then
+      return jsonb_build_object(
+        'success', false,
+        'requires_approval', true,
+        'message', 'Diferença acima do limite — precisa de aprovação de um supervisor.',
+        'expected_cash', v_expected,
+        'closing_counted_cash', p_closing_counted_cash,
+        'difference', v_difference
+      );
+    end if;
+    select * into v_approver from store_users
+      where id = p_approved_by_user_id and store_id = v_shift.store_id;
+    if not found or not (v_approver.role in ('owner', 'universal') or (v_approver.permissions->>'supervisiona_caixa')::boolean is true) then
+      return jsonb_build_object('success', false, 'message', 'Usuário informado não tem permissão de supervisor.');
+    end if;
+  end if;
+
+  update cash_shifts set
+    closing_counted_cash = p_closing_counted_cash,
+    closing_cash_breakdown = p_closing_cash_breakdown,
+    approved_by_user_id = p_approved_by_user_id,
+    closed_at = now(),
+    status = 'closed'
+  where id = p_shift_id;
+
+  return jsonb_build_object(
+    'success', true,
+    'expected_cash', v_expected,
+    'closing_counted_cash', p_closing_counted_cash,
+    'difference', v_difference
+  );
+end;
+$function$;
+revoke all on function public.close_cash_shift_secure(uuid, numeric, jsonb, numeric, uuid) from public, anon, authenticated;
+grant execute on function public.close_cash_shift_secure(uuid, numeric, jsonb, numeric, uuid) to public, anon, authenticated;
+
+-- fechar conta: a v2 volta ao corpo de antes e a antiga (sem conferência) volta à chave anônima
+drop function if exists public.close_table_orders_v2(uuid, text, jsonb, uuid, text);
+drop function if exists public._close_table_orders_v2_base(uuid, text, jsonb, uuid, text);
+CREATE OR REPLACE FUNCTION public.close_table_orders_v2(p_table_id uuid, p_payment_method text DEFAULT NULL::text, p_payment_details jsonb DEFAULT NULL::jsonb, p_operator_user_id uuid DEFAULT NULL::uuid, p_token text DEFAULT NULL::text)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -252,30 +474,72 @@ begin
 
   return jsonb_build_object('success', true, 'fechados', array_length(v_ids, 1));
 end $function$;
+revoke all on function public.close_table_orders_v2(uuid, text, jsonb, uuid, text) from public, anon, authenticated;
+grant execute on function public.close_table_orders_v2(uuid, text, jsonb, uuid, text) to public, anon, authenticated;
+grant execute on function public.close_table_orders_secure(uuid, text, jsonb) to public, anon, authenticated;
 
-CREATE OR REPLACE FUNCTION public.fetch_sales_history_secure(p_store_id uuid, p_start_date timestamp with time zone DEFAULT NULL::timestamp with time zone, p_end_date timestamp with time zone DEFAULT NULL::timestamp with time zone)
+-- conferência de senha do modo Aberto (sem a prova)
+CREATE OR REPLACE FUNCTION public.verify_store_staff_password_secure(p_store_id uuid, p_password text)
  RETURNS jsonb
- LANGUAGE sql
- STABLE SECURITY DEFINER
+ LANGUAGE plpgsql
+ SECURITY DEFINER
  SET search_path TO 'public'
 AS $function$
-  select coalesce(jsonb_agg(row_to_json(t)), '[]'::jsonb) from (
-    select o.*,
-      (select coalesce(jsonb_agg(oi_row), '[]'::jsonb) from (
-        select oi.*, to_jsonb(p) as product
-        from order_items oi left join products p on p.id = oi.product_id
-        where oi.order_id = o.id
-      ) oi_row) as order_items,
-      (select to_jsonb(tb) from tables tb where tb.id = o.table_id) as tables
-    from orders o
-    where o.store_id = p_store_id and o.status = 'delivered'
-      and (p_start_date is null or o.created_at >= p_start_date)
-      and (p_end_date is null or o.created_at <= p_end_date)
-    order by o.created_at desc
-    limit 2000
-  ) t;
-$function$;
+declare
+  v_locked timestamptz;
+  v_count int;
+  v_user record;
+  v_attempts int;
+begin
+  if p_store_id is null or coalesce(p_password, '') = '' then
+    return jsonb_build_object('success', false, 'error', 'invalid');
+  end if;
 
-drop function if exists public._pago_em_seguro(jsonb);
+  select locked_until into v_locked from store_open_mode_attempts where store_id = p_store_id;
+  if v_locked is not null and v_locked > now() then
+    return jsonb_build_object('success', false, 'error', 'locked', 'seconds', ceil(extract(epoch from v_locked - now())));
+  end if;
+
+  select count(*) into v_count from store_users
+   where store_id = p_store_id and role <> 'open' and password = p_password;
+
+  if v_count = 1 then
+    select id, name, role into v_user from store_users
+     where store_id = p_store_id and role <> 'open' and password = p_password;
+    delete from store_open_mode_attempts where store_id = p_store_id;
+    return jsonb_build_object('success', true, 'user_id', v_user.id, 'name', v_user.name, 'role', v_user.role);
+  end if;
+
+  if v_count > 1 then
+    return jsonb_build_object('success', false, 'error', 'ambiguous');
+  end if;
+
+  if exists (select 1 from store_users where store_id = p_store_id and role = 'open' and password = p_password) then
+    return jsonb_build_object('success', false, 'error', 'conta_aberta');
+  end if;
+
+  insert into store_open_mode_attempts (store_id, attempts) values (p_store_id, 1)
+  on conflict (store_id) do update set attempts = store_open_mode_attempts.attempts + 1
+  returning attempts into v_attempts;
+  if v_attempts >= 10 then
+    update store_open_mode_attempts set attempts = 0, locked_until = now() + interval '1 minute' where store_id = p_store_id;
+  end if;
+  return jsonb_build_object('success', false, 'error', 'invalid');
+end;
+$function$;
+revoke all on function public.verify_store_staff_password_secure(uuid, text) from public, anon, authenticated;
+grant execute on function public.verify_store_staff_password_secure(uuid, text) to public, anon, authenticated;
+
+drop table if exists public.provas_lancador;
+
+-- funções de apoio da 198
+drop function if exists public._ator_cortesia(jsonb, uuid);
+drop function if exists public._ator_caixa(jsonb);
+drop function if exists public._ator_pode(jsonb, uuid, text);
+drop function if exists public._ator_dono(jsonb);
+drop function if exists public._ator_master(jsonb);
+drop function if exists public._ator_ok(jsonb);
+drop function if exists public._sessao_ator(text, uuid);
+
 notify pgrst, 'reload schema';
 commit;

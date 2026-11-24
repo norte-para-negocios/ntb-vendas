@@ -28,7 +28,7 @@ export function applySalesFilters(orders: Order[], f: SalesFilters): Order[] {
     if (f.brand && !methods.some((m) => m.brand === f.brand)) return false;
     if (f.table && String((o as any).tables?.number ?? '') !== f.table) return false;
     if (f.status !== 'all' && o.status !== f.status) return false;
-    // "Com nota" = nota fiscal autorizada de fato (ticket 36, F-28), não o marcador emitir_nota do pagamento. Servidor sem a migration 200
+    // "Com nota" = nota fiscal autorizada de fato (ticket 36, F-28), não o marcador emitir_nota do pagamento. Servidor sem a migration 201
     // não manda o campo: nesse caso vale o marcador de antes.
     if (f.invoice !== 'all') {
       const comNota = typeof o.nota_autorizada === 'boolean' ? o.nota_autorizada : pd?.emitir_nota === true;

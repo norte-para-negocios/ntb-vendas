@@ -3,7 +3,7 @@
 //   fase lojas : baixa e OP no ledger (ZZ e ODARA, estoque próprio), fila do Omie sem Omie (Sertão), faturamento (vendas_proprio) e NFC-e no simulador (ZZ)
 //   fase queda : ERP fora do ar (derrubado) = outbox `erro` e reenvio pelo job; ERP travado no meio = outbox `incerto` que o job NÃO reenvia; sem baixa em dobro
 //   fase estorno: cancelamento da nota em "produção" (só no simulador local) estorna a baixa e o saldo volta; em homologação só a nota é cancelada (regra do código);
-//                 ticket 33: item cancelado depois da baixa (F-07, venda de balcão: item de mesa paga é recusado desde a 207) na ZZ, ODARA e Sertão (Omie: fila manual)
+//                 ticket 33: item cancelado depois da baixa (F-07, venda de balcão: item de mesa paga é recusado desde a 208) na ZZ, ODARA e Sertão (Omie: fila manual)
 //                 e pedido cancelado na ODARA (F-10) estornam no ERP, e estorno repetido não duplica
 //   fase nota   : ticket 35 (F-11, F-12): nota autorizada DEPOIS de o fechamento chegar ao ERP precisa acabar com a chave no faturamento; nota autorizada com o envio ao Omie vazio é reenviada pelo job
 //   fase incerto: ticket 34 (F-08, F-09): ERP responde 502, demora além do prazo ou responde sem a saída concluída = a baixa NUNCA fica `ok` na hora; o job confere no ERP e reenvia só com prova, sem duplicar
@@ -245,7 +245,7 @@ async function vender(l: Cfg, itens: Item[], opc: { nota?: boolean; baixaTimeout
   const total = Number(ped.total)
   const emitir = opc.nota ?? l.nota
   const pg_ = await rpc('close_table_orders_v2', { p_table_id: mesa.id, p_payment_method: 'PIX', p_payment_details: { total, methods: [{ method: 'PIX', amount: total }], payment_id: crypto.randomUUID(), operador_nome: 'Robô ERP ao vivo', emitir_nota: emitir } })
-  // migration 197: close_table_orders_v2 passou a devolver jsonb (HTTP 200) em vez de void (204); sucesso = 200/204 sem erro no corpo
+  // migration 198: close_table_orders_v2 passou a devolver jsonb (HTTP 200) em vez de void (204); sucesso = 200/204 sem erro no corpo
   const fechou = (pg_.status === 200 || pg_.status === 204) && !(pg_.corpo && pg_.corpo.success === false)
   conferir(l.rotulo, 'Vendas', `venda na mesa ${mesa.number}: fechamento da conta`, 'ok', fechou ? 'ok' : `HTTP ${pg_.status} ${JSON.stringify(pg_.corpo).slice(0, 120)}`)
   const v: VendaFeita = { loja: l, mesa: mesa.number, pedidoId: ped.id, mesaId: mesa.id, total, itens, antes, depois: antes }
@@ -269,7 +269,7 @@ async function vender(l: Cfg, itens: Item[], opc: { nota?: boolean; baixaTimeout
 }
 /**
  * Venda de BALCÃO paga e entregue, na ordem do closeCounterOrder (lib/api.ts): pagamento (/api/orders/pagamento-balcao), fechamento
- * (close_counter_order_secure) e baixa (/api/integracao/ordem-producao). Desde a 207 (A6) é o único caminho em que o Vendas aceita cancelar
+ * (close_counter_order_secure) e baixa (/api/integracao/ordem-producao). Desde a 208 (A6) é o único caminho em que o Vendas aceita cancelar
  * item DEPOIS da baixa: item de mesa paga é recusado (`pago`); balcão pago segue cancelando pelo KDS (decisão do Joaquim). O estorno por item
  * (F-07) só acontece por aqui.
  */
@@ -567,7 +567,7 @@ const saldoDe = async (erpId: number, codigos: string[]) => {
 const mesmoSaldo = (a: Map<string, number>, b: Map<string, number>) => [...new Set([...a.keys(), ...b.keys()])].every((k) => Math.abs((a.get(k) ?? 0) - (b.get(k) ?? 0)) < 1e-9)
 const mapaTexto = (m: Map<string, number>) => [...m].map(([k, v]) => `${k}=${v}`).join(', ')
 
-/** ticket 29 (migration 197): quem cancela é provado pelo token do login do dono (a senha vem da própria cópia local). */
+/** ticket 29 (migration 198): quem cancela é provado pelo token do login do dono (a senha vem da própria cópia local). */
 async function donoDaLoja(lojaId: string) {
   const dono = (await q(vendas, `select id, email, password from public.store_users where store_id = $1 and role = 'owner' limit 1`, [lojaId]))[0] ?? (await q(vendas, `select id, email, password from public.store_users where store_id = $1 limit 1`, [lojaId]))[0]
   const login = dono ? await rpc('authenticate_store_user_secure', { p_email: dono.email, p_password: dono.password, p_store_id: lojaId }) : null
@@ -652,13 +652,13 @@ async function faseEstorno(zz: Cfg) {
     const filaI = await q(vendas, `select status from public.integracao_estornos where order_id = $1`, [vi.pedidoId])
     nota(`[ZZ] item de mesa paga: RPC ${JSON.stringify(r.corpo)}; item=${st?.status}; saldo ERP antes ${mapaTexto(antesI)} | depois ${mapaTexto(depoisI)}`)
     // 207 (A6): item de mesa paga não cancela (estornar o pagamento antes); nada entra na fila de estorno e a baixa fica no ERP
-    conferir(zz.rotulo, 'Vendas › Mesas', 'item de mesa paga: o Vendas recusa cancelar (A6, migration 207)', 'pago, item vivo, sem fila, saldo igual', `${r.corpo?.error ?? JSON.stringify(r.corpo)}, item ${st?.status === 'canceled' ? 'cancelado' : 'vivo'}, ${filaI.length ? `fila ${filaI.length}` : 'sem fila'}, saldo ${mesmoSaldo(antesI, depoisI) ? 'igual' : 'diferente'}`, `saldo antes da venda ${mapaTexto(antesVenda)}; depois da venda ${mapaTexto(antesI)}; depois da recusa ${mapaTexto(depoisI)}`)
+    conferir(zz.rotulo, 'Vendas › Mesas', 'item de mesa paga: o Vendas recusa cancelar (A6, migration 208)', 'pago, item vivo, sem fila, saldo igual', `${r.corpo?.error ?? JSON.stringify(r.corpo)}, item ${st?.status === 'canceled' ? 'cancelado' : 'vivo'}, ${filaI.length ? `fila ${filaI.length}` : 'sem fila'}, saldo ${mesmoSaldo(antesI, depoisI) ? 'igual' : 'diferente'}`, `saldo antes da venda ${mapaTexto(antesVenda)}; depois da venda ${mapaTexto(antesI)}; depois da recusa ${mapaTexto(depoisI)}`)
   }
 }
 
 
 // ---------- ticket 33: item cancelado (F-07) e pedido cancelado (F-10) ----------
-// O item é cancelado numa venda de BALCÃO paga e entregue (venderBalcao): desde a 207 (A6) o Vendas recusa cancelar item de mesa paga, e essa
+// O item é cancelado numa venda de BALCÃO paga e entregue (venderBalcao): desde a 208 (A6) o Vendas recusa cancelar item de mesa paga, e essa
 // recusa é conferida na fase estorno. Roda na ZZ e nas lojas reais: ODARA (estoque próprio, mesmo caminho da ZZ) e Sertão (Omie, abaixo).
 async function cancelamentoDeItem(l: Cfg) {
   nota(`--- cancelamentos no balcão: item parcial, item final e repetição (${l.rotulo}) ---`)

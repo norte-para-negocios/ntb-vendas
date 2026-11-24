@@ -1,115 +1,121 @@
--- Volta atrás da 196: devolve a policy allow_all_anon e a escrita da chave anônima em `stores`, e devolve update_store_config_secure,
--- create_store_team_member_secure, update_store_user_password_secure e update_store_user_secure aos corpos de antes (182: conferência de sessão que
--- cede quando seg_flags.exigir_sessao está desligada). Apaga as funções de apoio da 196. Reabre F-20.
--- Os corpos abaixo são os que estavam no banco de produção (backup de 21/11/2026) antes da 196. Rodar só na ORDEM de supabase/rollbacks/ORDEM.md. Não altera dados.
+-- Volta atrás da 196: devolve move_table_secure, cancel_pending_table_items_secure, update_product_secure e set_product_sold_out_secure à chave anônima,
+-- devolve fetch_cancelamentos_secure, fetch_store_team_members_secure e fetch_cash_shifts_history_secure aos corpos de antes (sem conferência de sessão)
+-- e apaga update_product_v2, set_product_sold_out_v3 e as funções de apoio da 196. Reabre F-14, F-16 e F-19.
+-- Os corpos abaixo são os que estavam no banco de produção (backup de 21/11/2026) antes da 196. Rodar só na ORDEM de supabase/rollbacks/ORDEM.md
+-- (204 a 196, de trás para frente). Não apaga nem altera nenhum dado.
 begin;
 
-drop policy if exists "stores_leitura_publica" on public.stores;
-create policy "allow_all_anon" on public.stores for all to anon, authenticated using (true) with check (true);
-grant insert, update, delete, truncate on public.stores to anon, authenticated;
+grant execute on function public.move_table_secure(uuid, uuid) to public, anon, authenticated;
+grant execute on function public.cancel_pending_table_items_secure(uuid) to public, anon, authenticated;
+grant execute on function public.update_product_secure(uuid, uuid, text, text, numeric, uuid, text, integer, text, boolean, numeric, boolean, boolean, text[], text, numeric, boolean, integer, boolean) to public, anon, authenticated;
+grant execute on function public.set_product_sold_out_secure(uuid, uuid, boolean) to public, anon, authenticated;
 
-CREATE OR REPLACE FUNCTION public.update_store_config_secure(p_store_id uuid, p_config jsonb, p_token text DEFAULT NULL::text)
+drop function if exists public.update_product_v2(uuid, uuid, text, text, numeric, uuid, text, integer, text, boolean, numeric, boolean, boolean, text[], text, numeric, boolean, integer, boolean, text);
+drop function if exists public.set_product_sold_out_v3(uuid, uuid, boolean, text);
+
+CREATE OR REPLACE FUNCTION public.fetch_cancelamentos_secure(p_store_id uuid, p_inicio timestamp with time zone DEFAULT NULL::timestamp with time zone, p_fim timestamp with time zone DEFAULT NULL::timestamp with time zone, p_token text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+begin
+  if not _sessao_equipe_ok(p_token, p_store_id, false) then raise exception 'sessao'; end if;
+  return coalesce((
+    select jsonb_agg(row_to_json(t) order by t.cancelado_em desc) from (
+      select e.id, e.created_at as cancelado_em,
+        coalesce(e.details->>'produto', p.name, 'Produto') as produto,
+        coalesce((e.details->>'quantidade')::numeric, oi.quantity) as quantidade,
+        coalesce((e.details->>'valor')::numeric, 0) as valor,
+        e.details->>'motivo' as motivo,
+        coalesce(e.details->>'autorizado_por', case when (e.details->>'sem_senha')::boolean then null else e.operator_name end) as autorizado_por,
+        coalesce(e.details->>'solicitado_por', e.operator_name) as cancelado_por,
+        coalesce((e.details->>'sem_senha')::boolean, false) as sem_senha,
+        coalesce((e.details->>'parcial')::boolean, false) as parcial,
+        e.details->>'status_anterior' as status_anterior,
+        coalesce(e.details->>'tipo', o.order_type) as tipo,
+        coalesce((e.details->>'mesa')::int, (select tb.number from tables tb where tb.id = o.table_id)) as mesa,
+        coalesce(e.details->>'cliente', nullif(btrim(coalesce(o.customer_name, '')), '')) as cliente,
+        coalesce((e.details->>'pedido_em')::timestamptz, oi.created_at) as pedido_em,
+        coalesce(e.details->>'lancado_por', oi.added_by_name) as lancado_por,
+        coalesce(e.details->>'lancado_papel', oi.added_by_role) as lancado_papel,
+        coalesce(ps.name, case coalesce(p.destination, '') when 'bar' then 'Bar' when 'kitchen' then 'Cozinha' else null end) as setor
+      from cash_shift_audit_events e
+      left join order_items oi on oi.id = case when coalesce(e.details->>'item_id', '') ~ '^[0-9a-f-]{36}$' then (e.details->>'item_id')::uuid end
+      left join orders o on o.id = oi.order_id
+      left join products p on p.id = oi.product_id
+      left join categories c on c.id = p.category_id
+      left join print_sectors ps on ps.id = coalesce(p.sector_id, c.sector_id)
+      where e.store_id = p_store_id and e.event_type = 'item_cancelado'
+        and (p_inicio is null or e.created_at >= p_inicio)
+        and (p_fim is null or e.created_at < p_fim)
+      order by e.created_at desc
+      limit 2000
+    ) t), '[]'::jsonb);
+end $function$;
+revoke all on function public.fetch_cancelamentos_secure(uuid, timestamptz, timestamptz, text) from public, anon, authenticated;
+grant execute on function public.fetch_cancelamentos_secure(uuid, timestamptz, timestamptz, text) to public, anon, authenticated;
+
+drop function if exists public.fetch_store_team_members_secure(uuid, text);
+CREATE OR REPLACE FUNCTION public.fetch_store_team_members_secure(p_store_id uuid)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO 'public'
 AS $function$
 begin
-  if not _sessao_equipe_ok(p_token, p_store_id, false) then return jsonb_build_object('success', false, 'message', 'Sessão vencida. Saia e entre de novo.'); end if;
-  if p_config is null or jsonb_typeof(p_config) <> 'object' then return jsonb_build_object('success', false, 'message', 'Configuração inválida.'); end if;
-  update stores set config = p_config where id = p_store_id;
-  if not found then return jsonb_build_object('success', false, 'message', 'Loja não encontrada.'); end if;
-  return jsonb_build_object('success', true);
-end $function$;
-revoke all on function public.update_store_config_secure(uuid, jsonb, text) from public, anon, authenticated;
-grant execute on function public.update_store_config_secure(uuid, jsonb, text) to public, anon, authenticated;
-
-CREATE OR REPLACE FUNCTION public.create_store_team_member_secure(p_store_id uuid, p_name text, p_email text, p_password text, p_role text, p_permissions jsonb, p_assigned_table_ids uuid[] DEFAULT NULL::uuid[], p_token text DEFAULT NULL::text)
- RETURNS jsonb
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'public'
-AS $function$
-declare v_id uuid;
-begin
-  if not _sessao_ok(p_token, p_store_id) then return jsonb_build_object('success', false, 'message', 'Sessão vencida. Saia e entre de novo.'); end if;
-  insert into store_users (store_id, name, email, password, role, permissions, must_change_password, assigned_table_ids)
-  values (p_store_id, p_name, p_email, p_password, p_role, p_permissions, p_role <> 'waiter', p_assigned_table_ids)
-  returning id into v_id;
-  return jsonb_build_object('success', true, 'id', v_id);
-exception when unique_violation then
-  return jsonb_build_object('success', false, 'message', 'Este e-mail já está cadastrado nesta loja.');
-end $function$;
-revoke all on function public.create_store_team_member_secure(uuid, text, text, text, text, jsonb, uuid[], text) from public, anon, authenticated;
-grant execute on function public.create_store_team_member_secure(uuid, text, text, text, text, jsonb, uuid[], text) to public, anon, authenticated;
-
-CREATE OR REPLACE FUNCTION public.update_store_user_password_secure(p_user_id uuid, p_new_password text, p_token text DEFAULT NULL::text)
- RETURNS void
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'public'
-AS $function$
-begin
-  if not _sessao_ok(p_token, (select store_id from store_users where id = p_user_id), p_user_id, true) then raise exception 'sessao_invalida'; end if;
-  update store_users set password = p_new_password, must_change_password = false where id = p_user_id;
-end $function$;
-revoke all on function public.update_store_user_password_secure(uuid, text, text) from public, anon, authenticated;
-grant execute on function public.update_store_user_password_secure(uuid, text, text) to public, anon, authenticated;
-
-CREATE OR REPLACE FUNCTION public.update_store_user_secure(p_user_id uuid, p_updates jsonb, p_token text DEFAULT NULL::text)
- RETURNS jsonb
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'public'
-AS $function$
-begin
-  if not _sessao_ok(p_token, (select store_id from store_users where id = p_user_id), p_user_id,
-       (select not exists (select 1 from jsonb_object_keys(p_updates) k where k <> 'photo_url'))) then
-    return jsonb_build_object('success', false, 'message', 'Sessão vencida. Saia e entre de novo.');
-  end if;
-  update store_users set
-    name = coalesce(p_updates->>'name', name),
-    email = coalesce(p_updates->>'email', email),
-    store_id = coalesce((p_updates->>'store_id')::uuid, store_id),
-    role = coalesce(p_updates->>'role', role),
-    permissions = coalesce(p_updates->'permissions', permissions),
-    password = coalesce(p_updates->>'password', password),
-    photo_url = case when p_updates ? 'photo_url' then p_updates->>'photo_url' else photo_url end,
-    assigned_table_ids = case
-      when p_updates ? 'assigned_table_ids' then (
-        case
-          when p_updates->'assigned_table_ids' is null
-            or jsonb_typeof(p_updates->'assigned_table_ids') = 'null'
-            or jsonb_array_length(p_updates->'assigned_table_ids') = 0
-          then null
-          else (select array_agg(x::uuid) from jsonb_array_elements_text(p_updates->'assigned_table_ids') x)
-        end
-      )
-      else assigned_table_ids
-    end,
-    must_change_password = case
-      when p_updates ? 'password' then coalesce(p_updates->>'role', role) <> 'waiter'
-      when p_updates ? 'must_change_password' then (p_updates->>'must_change_password')::boolean
-      else must_change_password
-    end
-  where id = p_user_id;
-
-  if not found then
-    return jsonb_build_object('success', false, 'message', 'Usuário não encontrado.');
-  end if;
-  return jsonb_build_object('success', true);
-exception when unique_violation then
-  return jsonb_build_object('success', false, 'message', 'Este e-mail já está em uso.');
+  return coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'id', id, 'store_id', store_id, 'name', name, 'email', email,
+      'role', role, 'must_change_password', must_change_password, 'permissions', permissions,
+      'assigned_table_ids', assigned_table_ids, 'photo_url', photo_url
+    ) order by name)
+    from store_users where store_id = p_store_id
+  ), '[]'::jsonb);
 end;
 $function$;
-revoke all on function public.update_store_user_secure(uuid, jsonb, text) from public, anon, authenticated;
-grant execute on function public.update_store_user_secure(uuid, jsonb, text) to public, anon, authenticated;
+revoke all on function public.fetch_store_team_members_secure(uuid) from public, anon, authenticated;
+grant execute on function public.fetch_store_team_members_secure(uuid) to public, anon, authenticated;
 
--- funções de apoio da 196
-drop function if exists public._sessao_alvo_estrita(text, uuid, boolean);
-drop function if exists public._sessao_gestao(text, uuid, text);
-drop function if exists public._sessao_dono(text, uuid);
-drop function if exists public._sessao_master(text);
+drop function if exists public.fetch_cash_shifts_history_secure(uuid, integer, text);
+CREATE OR REPLACE FUNCTION public.fetch_cash_shifts_history_secure(p_store_id uuid, p_limit integer DEFAULT 30)
+ RETURNS jsonb
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select coalesce(jsonb_agg(row_to_json(t)), '[]'::jsonb)
+  from (
+    select
+      cs.id,
+      cs.opened_at,
+      cs.closed_at,
+      cs.opening_float,
+      cs.closing_counted_cash,
+      cs.status,
+      cs.notes,
+      su.name as operator_name,
+      -- Diferença só faz sentido pra turno já fechado; turno aberto (no
+      -- máximo 1 por loja, migration 051) nunca aparece aqui com diferença
+      -- calculada — evita rodar _cash_shift_expected_cash à toa pra ele.
+      case when cs.status = 'closed'
+        then cs.closing_counted_cash - public._cash_shift_expected_cash(cs.id)
+        else null
+      end as difference
+    from cash_shifts cs
+    left join store_users su on su.id = cs.operator_user_id
+    where cs.store_id = p_store_id
+    order by cs.opened_at desc
+    limit least(coalesce(p_limit, 30), 100)
+  ) t;
+$function$;
+revoke all on function public.fetch_cash_shifts_history_secure(uuid, integer) from public, anon, authenticated;
+grant execute on function public.fetch_cash_shifts_history_secure(uuid, integer) to public, anon, authenticated;
+
+-- funções de apoio da 196 (nenhuma função das migrations seguintes, já desfeitas, chama estas)
+drop function if exists public._sessao_estrita(text, uuid, text[]);
+drop function if exists public._usuario_da_sessao(text);
+drop function if exists public._sessao_pode_cardapio(text, uuid, text);
 
 notify pgrst, 'reload schema';
 commit;

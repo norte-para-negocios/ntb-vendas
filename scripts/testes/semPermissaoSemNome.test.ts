@@ -1,19 +1,19 @@
-// Ticket 39 (migration 201, F-25): "sem_permissao" do cancelamento com senha não devolve nome nem cargo de quem é dono da senha.
+// Ticket 39 (migration 202, F-25): "sem_permissao" do cancelamento com senha não devolve nome nem cargo de quem é dono da senha.
 // Rodar com: npx tsx --test scripts/testes/semPermissaoSemNome.test.ts
-// O comportamento no banco é provado por scripts/testes-sql/sem_permissao_sem_nome_201.sql; aqui só travamos a migration, a volta atrás e o app.
+// O comportamento no banco é provado por scripts/testes-sql/sem_permissao_sem_nome_203.sql; aqui só travamos a migration, a volta atrás e o app.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const ler = (p: string) => readFileSync(join(process.cwd(), p), 'utf8');
-const mig = ler('supabase/migrations/201_sem_permissao_sem_nome.sql');
-const volta = ler('supabase/rollbacks/201_voltar.sql');
+const mig = ler('supabase/migrations/202_sem_permissao_sem_nome.sql');
+const volta = ler('supabase/rollbacks/202_voltar.sql');
 const api = ler('lib/api.ts');
 // só linhas de código (comentário pode citar nome e cargo)
 const codigo = (sql: string) => sql.split('\n').filter((l) => !l.trim().startsWith('--')).join('\n');
 
-test('201: sem_permissao não devolve name nem role nas duas funções', () => {
+test('202: sem_permissao não devolve name nem role nas duas funções', () => {
   const linhas = codigo(mig).split('\n').filter((l) => l.includes("'sem_permissao'"));
   assert.equal(linhas.length, 2, 'cancelar_itens_v3 e cancel_order_items_autorizado_secure');
   for (const l of linhas) assert.doesNotMatch(l, /'name'|'role'|v_nome|v_role/, l.trim());
@@ -21,11 +21,11 @@ test('201: sem_permissao não devolve name nem role nas duas funções', () => {
   assert.match(mig, /function public\.cancel_order_items_autorizado_secure\(/i);
 });
 
-test('201: a resposta de sucesso segue com nome e cargo (a tela mostra "autorizado por")', () => {
+test('202: a resposta de sucesso segue com nome e cargo (a tela mostra "autorizado por")', () => {
   assert.equal((codigo(mig).match(/'success', true, 'user_id', v_uid, 'name', v_nome, 'role', v_role/g) ?? []).length, 2);
 });
 
-test('201: volta atrás devolve as duas funções com nome e cargo', () => {
+test('202: volta atrás devolve as duas funções com nome e cargo', () => {
   const linhas = codigo(volta).split('\n').filter((l) => l.includes("'sem_permissao'"));
   assert.equal(linhas.length, 2);
   for (const l of linhas) assert.match(l, /'name', v_nome, 'role', v_role/);

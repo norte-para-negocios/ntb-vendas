@@ -1,4 +1,4 @@
-// Migration 197: a conferência de senha do modo Aberto devolve uma PROVA (não é sessão) de que aquela pessoa digitou a senha dela.
+// Migration 198: a conferência de senha do modo Aberto devolve uma PROVA (não é sessão) de que aquela pessoa digitou a senha dela.
 // Guardada por loja + nome neste aparelho (30 dias, como a cópia das senhas) para o pedido, inclusive o da fila sem internet.
 // Módulo à parte (sem importar lib/api.ts) para a fila offline usar sem ciclo de importação.
 import { CHAVE_TOKEN_LOJA, CHAVE_TOKEN_ADMIN } from './atorAtual';

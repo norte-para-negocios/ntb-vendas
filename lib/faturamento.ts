@@ -19,9 +19,9 @@ export type VendaLike = {
   table_id?: string | null;
   status?: string;
   created_at?: string;
-  /** Instante da conta que o servidor usou para achar a venda (fetch_sales_history_secure, migration 198). */
+  /** Instante da conta que o servidor usou para achar a venda (fetch_sales_history_secure, migration 199). */
   pago_em_conta?: string | null;
-  /** Existe nota fiscal AUTORIZADA ligada ao pedido (fetch_sales_history_secure, migration 200). Ausente em servidor sem a 200. */
+  /** Existe nota fiscal AUTORIZADA ligada ao pedido (fetch_sales_history_secure, migration 201). Ausente em servidor sem a 201. */
   nota_autorizada?: boolean;
   coupon_discount?: number | string | null;
   payment_details?: Pd | Record<string, unknown> | null;

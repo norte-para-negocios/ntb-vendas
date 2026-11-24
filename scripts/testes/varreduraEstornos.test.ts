@@ -1,4 +1,4 @@
-// Revisão do Vendas, A9 (migration 208): o job reenfileira o estorno que o gatilho engoliu. Rodar com: npx tsx --test scripts/testes/varreduraEstornos.test.ts
+// Revisão do Vendas, A9 (migration 209): o job reenfileira o estorno que o gatilho engoliu. Rodar com: npx tsx --test scripts/testes/varreduraEstornos.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

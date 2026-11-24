@@ -94,13 +94,13 @@ test('tentativas: espera crescente e para na última', () => {
   assert.equal(proximaTentativaEstorno(MAX_TENTATIVAS_ESTORNO, t0), null);
 });
 
-test('o gatilho e a fila existem na migration 199 e a volta atrás também', async () => {
+test('o gatilho e a fila existem na migration 200 e a volta atrás também', async () => {
   const fs = await import('node:fs');
-  const m = fs.readFileSync('supabase/migrations/199_estorno_no_erp_outbox.sql', 'utf8');
+  const m = fs.readFileSync('supabase/migrations/200_estorno_no_erp_outbox.sql', 'utf8');
   assert.match(m, /create table if not exists public\.integracao_estornos/);
   assert.match(m, /integracao_estornos_um_por_item/);
   assert.match(m, /trg_estorno_fila_item[\s\S]*order_items/);
   assert.match(m, /trg_estorno_fila_pedido[\s\S]*orders/);
   assert.match(m, /PLANO DE VOLTA ATRÁS/);
-  assert.match(fs.readFileSync('supabase/rollbacks/199_voltar.sql', 'utf8'), /drop table if exists public\.integracao_estornos/);
+  assert.match(fs.readFileSync('supabase/rollbacks/200_voltar.sql', 'utf8'), /drop table if exists public\.integracao_estornos/);
 });

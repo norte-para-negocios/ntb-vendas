@@ -332,7 +332,7 @@ export interface Order {
   order_items?: OrderItem[];
   payment_method?: string;
   payment_details?: any;
-  /** Há nota fiscal autorizada ligada à venda (só no histórico de vendas, migration 200). */
+  /** Há nota fiscal autorizada ligada à venda (só no histórico de vendas, migration 201). */
   nota_autorizada?: boolean;
 }
 

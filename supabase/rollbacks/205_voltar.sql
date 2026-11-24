@@ -1,21 +1,21 @@
--- Volta atrás da 205: devolve _sessao_alvo_estrita ao corpo da 196 (gestão da loja mexe em qualquer pessoa, inclusive no dono).
--- Rodar só se a 205 precisar sair. Reabre o achado C4 da revisão do Vendas. Não altera nenhum dado.
+-- Volta atrás da 205: devolve taxa (add_fee_item_secure por uuid), esgotar (v2 por uuid), verificar supervisor e fechar caixa (por uuid) à chave anônima
+-- e apaga as funções novas (close_cash_shift_v2, verify_cash_supervisor_v2) e a tabela de aprovações. Reabre o furo C3 da revisão do Vendas.
+-- Rodar só se a 205 precisar sair. Só apaga as aprovações de supervisor pendentes (valem 24 horas); nenhum outro dado.
 begin;
 
-create or replace function public._sessao_alvo_estrita(p_token text, p_alvo uuid, p_proprio boolean default false) returns boolean
-language plpgsql stable security definer set search_path to 'public' as $$
-declare v_loja uuid; v_user uuid;
-begin
-  if p_token is null or p_alvo is null then return false; end if;
-  select store_id into v_loja from store_users where id = p_alvo;
-  if not found then return false; end if;
-  if p_proprio then
-    select user_id into v_user from sessoes_app where token = p_token and expira_em > now() and tipo = 'loja';
-    if v_user is not null and v_user = p_alvo then return true; end if;
-  end if;
-  return public._sessao_gestao(p_token, v_loja, null);
-end $$;
-revoke all on function public._sessao_alvo_estrita(text, uuid, boolean) from public, anon, authenticated;
+-- taxa: a base volta a ser a função de 8 argumentos (corpo intacto, é a mesma função renomeada)
+drop function if exists public.add_fee_item_secure(uuid, uuid, uuid, integer, uuid, text, numeric, numeric, text);
+alter function public._add_fee_item_secure_base(uuid, uuid, uuid, integer, uuid, text, numeric, numeric) rename to add_fee_item_secure;
+grant execute on function public.add_fee_item_secure(uuid, uuid, uuid, integer, uuid, text, numeric, numeric) to public, anon, authenticated;
+
+-- esgotar, supervisor e fechar caixa por uuid voltam às grants de antes
+grant execute on function public.set_product_sold_out_v2(uuid, uuid, boolean, uuid) to public, anon, authenticated;
+grant execute on function public.verify_cash_supervisor_secure(uuid, text, text) to public, anon, authenticated;
+grant execute on function public.close_cash_shift_secure(uuid, numeric, jsonb, numeric, uuid, text) to anon, authenticated;
+
+drop function if exists public.close_cash_shift_v2(uuid, numeric, jsonb, numeric, text, text);
+drop function if exists public.verify_cash_supervisor_v2(uuid, text, text, text);
+drop table if exists public.aprovacoes_caixa;
 
 notify pgrst, 'reload schema';
 commit;

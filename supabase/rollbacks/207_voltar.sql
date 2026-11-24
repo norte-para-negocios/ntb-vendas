@@ -1,117 +1,79 @@
--- Volta atrás da 207: devolve cancel_order_item_v2 (197) e cancel_order_items_autorizado_secure (202) aos corpos de antes (sem as recusas
--- `pago` e `faturado`) e devolve a função antiga à chave anônima. Reabre o achado A6 da revisão do Vendas. Não altera nenhum dado.
+-- Volta atrás da 207: devolve create_store_team_member_secure, update_store_user_secure e _ator_dono aos corpos da 197/198 (cargo sem validação,
+-- "universal" de loja vale como dono) e tira o CHECK de cargo. Rodar só se a 207 precisar sair. Reabre o achado A5 da revisão do Vendas. Não altera dados.
 begin;
 
-CREATE OR REPLACE FUNCTION public.cancel_order_item_v2(p_item_id uuid, p_operator_user_id uuid, p_operator_name text DEFAULT NULL::text, p_reason text DEFAULT NULL::text, p_action text DEFAULT 'cancelar_item'::text, p_token text DEFAULT NULL::text)
- RETURNS jsonb
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'public'
-AS $function$
-declare v_store uuid; a jsonb; v_user uuid; v_nome text;
+alter table public.store_users drop constraint if exists store_users_role_valido;
+
+create or replace function public._ator_dono(p_ator jsonb) returns boolean
+language sql immutable as $$ select _ator_master(p_ator) or p_ator->>'role' in ('owner', 'universal') $$;
+
+create or replace function public.create_store_team_member_secure(p_store_id uuid, p_name text, p_email text, p_password text, p_role text, p_permissions jsonb, p_assigned_table_ids uuid[] default null, p_token text default null)
+returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v_id uuid;
 begin
-  select store_id into v_store from order_items where id = p_item_id;
-  if v_store is null then return jsonb_build_object('success', false, 'message', 'Item não encontrado.'); end if;
-  if p_action not in ('cancelar_item', 'cancelar_pedido') then p_action := 'cancelar_item'; end if;
-  a := _sessao_ator(p_token, v_store);
-  if not _ator_ok(a) then return jsonb_build_object('success', false, 'message', 'Sessão vencida. Saia e entre de novo.'); end if;
-  v_user := (a->>'user_id')::uuid;
-  if not _ator_master(a) and p_operator_user_id is distinct from v_user then
-    return jsonb_build_object('success', false, 'message', 'Sem permissão: o operador não é quem está logado.');
+  if not _sessao_gestao(p_token, p_store_id, null) then return jsonb_build_object('success', false, 'message', 'Sessão vencida. Saia e entre de novo.'); end if;
+  if p_role = 'owner' and not _sessao_dono(p_token, p_store_id) then
+    return jsonb_build_object('success', false, 'message', 'Só o dono da loja pode criar outro dono.');
   end if;
-  if not _ator_pode(a, v_store, p_action) then
-    return jsonb_build_object('success', false, 'message', 'Sem permissão: só o gerente (ou quem tem a permissão de trocas) cancela item ou pedido.');
+  insert into store_users (store_id, name, email, password, role, permissions, must_change_password, assigned_table_ids)
+  values (p_store_id, p_name, p_email, p_password, p_role, p_permissions, p_role <> 'waiter', p_assigned_table_ids)
+  returning id into v_id;
+  return jsonb_build_object('success', true, 'id', v_id);
+exception when unique_violation then
+  return jsonb_build_object('success', false, 'message', 'Este e-mail já está cadastrado nesta loja.');
+end $$;
+
+create or replace function public.update_store_user_secure(p_user_id uuid, p_updates jsonb, p_token text default null)
+returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v_loja uuid; v_so_foto boolean;
+begin
+  select store_id into v_loja from store_users where id = p_user_id;
+  v_so_foto := not exists (select 1 from jsonb_object_keys(p_updates) k where k <> 'photo_url');
+  if not _sessao_alvo_estrita(p_token, p_user_id, v_so_foto) then
+    return jsonb_build_object('success', false, 'message', 'Sessão vencida. Saia e entre de novo.');
   end if;
-  select name into v_nome from store_users where id = v_user;
-  perform cancel_order_item_secure(p_item_id, case when _ator_master(a) then p_operator_user_id else v_user end, coalesce(v_nome, p_operator_name), p_reason);
+  if p_updates->>'role' = 'owner' and not _sessao_dono(p_token, v_loja) then
+    return jsonb_build_object('success', false, 'message', 'Só o dono da loja pode dar o papel de dono.');
+  end if;
+  if p_updates ? 'store_id' and (p_updates->>'store_id')::uuid is distinct from v_loja and not _sessao_master(p_token) then
+    return jsonb_build_object('success', false, 'message', 'Só o Master muda a pessoa de loja.');
+  end if;
+  update store_users set
+    name = coalesce(p_updates->>'name', name),
+    email = coalesce(p_updates->>'email', email),
+    store_id = coalesce((p_updates->>'store_id')::uuid, store_id),
+    role = coalesce(p_updates->>'role', role),
+    permissions = coalesce(p_updates->'permissions', permissions),
+    password = coalesce(p_updates->>'password', password),
+    photo_url = case when p_updates ? 'photo_url' then p_updates->>'photo_url' else photo_url end,
+    assigned_table_ids = case
+      when p_updates ? 'assigned_table_ids' then (
+        case
+          when p_updates->'assigned_table_ids' is null
+            or jsonb_typeof(p_updates->'assigned_table_ids') = 'null'
+            or jsonb_array_length(p_updates->'assigned_table_ids') = 0
+          then null
+          else (select array_agg(x::uuid) from jsonb_array_elements_text(p_updates->'assigned_table_ids') x)
+        end
+      )
+      else assigned_table_ids
+    end,
+    must_change_password = case
+      when p_updates ? 'password' then coalesce(p_updates->>'role', role) <> 'waiter'
+      when p_updates ? 'must_change_password' then (p_updates->>'must_change_password')::boolean
+      else must_change_password
+    end
+  where id = p_user_id;
+
+  if not found then
+    return jsonb_build_object('success', false, 'message', 'Usuário não encontrado.');
+  end if;
   return jsonb_build_object('success', true);
-end;
-$function$;
+exception when unique_violation then
+  return jsonb_build_object('success', false, 'message', 'Este e-mail já está em uso.');
+end $$;
 
-CREATE OR REPLACE FUNCTION public.cancel_order_items_autorizado_secure(p_item_ids uuid[], p_password text, p_reason text, p_action text DEFAULT 'cancelar_item'::text, p_solicitado_por text DEFAULT NULL::text)
- RETURNS jsonb
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'public'
-AS $function$
-declare
-  v_lojas uuid[];
-  v_store uuid;
-  v_locked timestamptz;
-  v_count int;
-  v_uid uuid;
-  v_nome text;
-  v_role text;
-  v_attempts int;
-  v_extra jsonb;
-  v_id uuid;
-  v_cancelados int := 0;
-begin
-  if p_action not in ('cancelar_item', 'cancelar_pedido') then p_action := 'cancelar_item'; end if;
-  if coalesce(array_length(p_item_ids, 1), 0) = 0 or array_length(p_item_ids, 1) > 200 then
-    return jsonb_build_object('success', false, 'error', 'itens');
-  end if;
-  if length(btrim(coalesce(p_reason, ''))) < 3 then
-    return jsonb_build_object('success', false, 'error', 'motivo');
-  end if;
-  if coalesce(p_password, '') = '' then
-    return jsonb_build_object('success', false, 'error', 'invalid');
-  end if;
-
-  select array_agg(distinct store_id) into v_lojas from order_items where id = any(p_item_ids);
-  if coalesce(array_length(v_lojas, 1), 0) <> 1 then
-    return jsonb_build_object('success', false, 'error', 'itens');
-  end if;
-  v_store := v_lojas[1];
-
-  select locked_until into v_locked from store_open_mode_attempts where store_id = v_store;
-  if v_locked is not null and v_locked > now() then
-    return jsonb_build_object('success', false, 'error', 'locked', 'seconds', ceil(extract(epoch from v_locked - now())));
-  end if;
-
-  -- Quem é o dono da senha (mesma regra de verify_store_staff_password_secure); senão, a conta universal.
-  select count(*) into v_count from store_users
-   where store_id = v_store and role <> 'open' and password = p_password;
-  if v_count > 1 then
-    return jsonb_build_object('success', false, 'error', 'ambiguous');
-  elsif v_count = 1 then
-    select id, name, role into v_uid, v_nome, v_role from store_users
-     where store_id = v_store and role <> 'open' and password = p_password;
-  else
-    select id, name, 'universal' into v_uid, v_nome, v_role from universal_users
-     where password = p_password
-     order by created_at limit 1;
-  end if;
-
-  if v_uid is null then
-    insert into store_open_mode_attempts (store_id, attempts) values (v_store, 1)
-    on conflict (store_id) do update set attempts = store_open_mode_attempts.attempts + 1
-    returning attempts into v_attempts;
-    if v_attempts >= 10 then
-      update store_open_mode_attempts set attempts = 0, locked_until = now() + interval '1 minute' where store_id = v_store;
-    end if;
-    return jsonb_build_object('success', false, 'error', 'invalid');
-  end if;
-  delete from store_open_mode_attempts where store_id = v_store;
-
-  if not operator_can_secure(v_store, v_uid, p_action) then
-    return jsonb_build_object('success', false, 'error', 'sem_permissao');
-  end if;
-
-  v_extra := jsonb_build_object('autorizado_por', v_nome)
-          || case when nullif(btrim(coalesce(p_solicitado_por, '')), '') is null then jsonb_build_object('solicitado_por', 'Pedido pelo modo Aberto')
-                  when btrim(p_solicitado_por) <> v_nome then jsonb_build_object('solicitado_por', btrim(p_solicitado_por))
-                  else '{}'::jsonb end;
-  foreach v_id in array p_item_ids loop
-    if _cancelar_item_registrado(v_id, case when v_role = 'universal' then null else v_uid end, v_nome, btrim(p_reason), v_extra) then
-      v_cancelados := v_cancelados + 1;
-    end if;
-  end loop;
-
-  return jsonb_build_object('success', true, 'user_id', v_uid, 'name', v_nome, 'role', v_role, 'cancelados', v_cancelados);
-end;
-$function$;
-grant execute on function public.cancel_order_items_autorizado_secure(uuid[], text, text, text, text) to public, anon, authenticated;
+drop function if exists public._cargo_valido(text);
 
 notify pgrst, 'reload schema';
 commit;
