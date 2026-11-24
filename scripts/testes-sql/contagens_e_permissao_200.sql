@@ -2,6 +2,7 @@
 -- Roda dentro de BEGIN ... ROLLBACK; nada fica no banco.
 -- Uso: docker exec -i ntb-vendas-local-db psql -U supabase_admin -d ntb_vendas -v ON_ERROR_STOP=1 < scripts/testes-sql/contagens_e_permissao_200.sql
 begin;
+insert into sessoes_app (token, tipo, user_id) values ('tk-hist', 'admin', gen_random_uuid());
 do $$
 declare
   s uuid := '00000000-0000-0000-0000-00000000a200'; s2 uuid := '00000000-0000-0000-0000-00000000b200';
@@ -77,13 +78,13 @@ begin
   insert into orders (store_id, table_id, order_type, status, created_at, payment_details) values
     (s, mesa, 'table', 'delivered', now(), jsonb_build_object('payment_id', 'pg200n', 'total', 10, 'emitir_nota', true, 'methods', jsonb_build_array(jsonb_build_object('method', 'PIX', 'amount', 10)))) returning id into nota_ped;
   insert into order_items (order_id, product_id, quantity, status, price_at_time, store_id) values (nota_ped, prod, 1, 'delivered', 10, s);
-  h := fetch_sales_history_secure(s, now() - interval '1 day', now() + interval '1 day');
+  h := fetch_sales_history_secure(s, now() - interval '1 day', now() + interval '1 day', 'tk-hist');
   assert (select bool_and((x->>'nota_autorizada')::boolean = false) from jsonb_array_elements(h) x), 'sem nota: nota_autorizada=false (inclusive marcada com emitir_nota)';
   insert into fiscal_notas (store_id, order_id, modelo, ambiente, status) values (s, nota_ped, '65', 'homologacao', 'rejeitada');
-  h := fetch_sales_history_secure(s, now() - interval '1 day', now() + interval '1 day');
+  h := fetch_sales_history_secure(s, now() - interval '1 day', now() + interval '1 day', 'tk-hist');
   assert (select (x->>'nota_autorizada')::boolean from jsonb_array_elements(h) x where x->>'id' = nota_ped::text) = false, 'nota rejeitada não vale';
   insert into fiscal_notas (store_id, order_id, modelo, ambiente, status) values (s, nota_ped, '65', 'homologacao', 'autorizada');
-  h := fetch_sales_history_secure(s, now() - interval '1 day', now() + interval '1 day');
+  h := fetch_sales_history_secure(s, now() - interval '1 day', now() + interval '1 day', 'tk-hist');
   assert (select (x->>'nota_autorizada')::boolean from jsonb_array_elements(h) x where x->>'id' = nota_ped::text) = true, 'F-28: nota autorizada vale';
   assert (select count(*) from jsonb_array_elements(h) x) = 2, 'o histórico traz as 2 vendas pagas (sem duplicar por nota)';
   raise notice 'contagens_e_permissao_200: ok';

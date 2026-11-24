@@ -1,6 +1,7 @@
 -- Teste da 198 (pedido pending só do mesmo dia; relatórios pela data do pagamento). Roda dentro de BEGIN ... ROLLBACK; nada fica no banco.
 -- Uso: docker exec -i ntb-vendas-local-db psql -U supabase_admin -d ntb_vendas -v ON_ERROR_STOP=1 < scripts/testes-sql/pedido_pending_e_pagamento_198.sql
 begin;
+insert into sessoes_app (token, tipo, user_id) values ('tk-hist', 'admin', gen_random_uuid());
 do $$
 declare
   s uuid := '00000000-0000-0000-0000-00000000a198';
@@ -42,39 +43,39 @@ begin
   assert (select count(distinct payment_details->>'pago_em') from orders where table_id = mesa) = 1, 'mesmo instante nos dois pedidos da conta';
 
   -- relatório de HOJE traz a conta inteira (os 2 pedidos), uma vez; o dia da abertura do pedido velho não traz nada
-  h := fetch_sales_history_secure(s, date_trunc('day', now() at time zone 'America/Sao_Paulo') at time zone 'America/Sao_Paulo', (date_trunc('day', now() at time zone 'America/Sao_Paulo') + interval '1 day - 1 second') at time zone 'America/Sao_Paulo');
+  h := fetch_sales_history_secure(s, date_trunc('day', now() at time zone 'America/Sao_Paulo') at time zone 'America/Sao_Paulo', (date_trunc('day', now() at time zone 'America/Sao_Paulo') + interval '1 day - 1 second') at time zone 'America/Sao_Paulo', 'tk-hist');
   assert jsonb_array_length(h) = 2, 'hoje: os 2 pedidos da conta, achei ' || jsonb_array_length(h);
   assert (select count(distinct x->>'pago_em_conta') from jsonb_array_elements(h) x) = 1, 'a conta tem um instante só';
-  h := fetch_sales_history_secure(s, now() - interval '3 days 12 hours', now() - interval '2 days 12 hours');
+  h := fetch_sales_history_secure(s, now() - interval '3 days 12 hours', now() - interval '2 days 12 hours', 'tk-hist');
   assert jsonb_array_length(h) = 0, 'o dia em que o pedido velho abriu não conta a venda paga hoje';
 
   -- ---------- F-02 com pago_em: pedido aberto em 18/11, pago em 21/11 ----------
   insert into orders (store_id, table_id, order_type, status, created_at, payment_details) values
     (s, mesa2, 'table', 'delivered', '2026-11-18T15:00:00Z', jsonb_build_object('payment_id', 'pg198b', 'total', 50, 'pago_em', '2026-11-21T15:00:00Z', 'methods', jsonb_build_array(jsonb_build_object('method', 'PIX', 'amount', 50))));
-  assert jsonb_array_length(fetch_sales_history_secure(s, '2026-11-21T03:00:00Z', '2026-11-22T02:59:59Z')) = 1, 'a venda é do dia 21/11 (pagamento)';
-  assert jsonb_array_length(fetch_sales_history_secure(s, '2026-11-18T03:00:00Z', '2026-11-19T02:59:59Z')) = 0, 'e não do dia 18/11 (abertura)';
+  assert jsonb_array_length(fetch_sales_history_secure(s, '2026-11-21T03:00:00Z', '2026-11-22T02:59:59Z', 'tk-hist')) = 1, 'a venda é do dia 21/11 (pagamento)';
+  assert jsonb_array_length(fetch_sales_history_secure(s, '2026-11-18T03:00:00Z', '2026-11-19T02:59:59Z', 'tk-hist')) = 0, 'e não do dia 18/11 (abertura)';
 
   -- ---------- F-03: virada do mês (21h de 31/10 em São Paulo = 00h de 01/11 em UTC) ----------
   insert into orders (store_id, order_type, status, created_at, payment_details) values
     (s, 'counter', 'delivered', '2026-11-01T00:00:00Z', jsonb_build_object('payment_id', 'pg198c', 'total', 8, 'methods', jsonb_build_array(jsonb_build_object('method', 'PIX', 'amount', 8))));
-  assert jsonb_array_length(fetch_sales_history_secure(s, '2026-10-01T03:00:00Z', '2026-11-01T02:59:59.999Z')) = 1, 'outubro (SP) tem a venda das 21h de 31/10';
-  assert jsonb_array_length(fetch_sales_history_secure(s, '2026-11-01T03:00:00Z', '2026-11-02T02:59:59.999Z')) = 0, 'o dia 01/11 (SP) não a recebe';
+  assert jsonb_array_length(fetch_sales_history_secure(s, '2026-10-01T03:00:00Z', '2026-11-01T02:59:59.999Z', 'tk-hist')) = 1, 'outubro (SP) tem a venda das 21h de 31/10';
+  assert jsonb_array_length(fetch_sales_history_secure(s, '2026-11-01T03:00:00Z', '2026-11-02T02:59:59.999Z', 'tk-hist')) = 0, 'o dia 01/11 (SP) não a recebe';
 
   -- ---------- F-04: conta com pedidos em dois dias entra uma vez só ----------
   insert into orders (store_id, table_id, order_type, status, created_at, payment_details) values
     (s, mesa, 'table', 'delivered', '2026-10-01T22:00:00Z', jsonb_build_object('payment_id', 'pg198d', 'total', 65, 'methods', jsonb_build_array(jsonb_build_object('method', 'PIX', 'amount', 65)))),
     (s, mesa, 'table', 'delivered', '2026-10-02T15:00:00Z', jsonb_build_object('payment_id', 'pg198d', 'total', 65, 'methods', jsonb_build_array(jsonb_build_object('method', 'PIX', 'amount', 65))));
-  assert jsonb_array_length(fetch_sales_history_secure(s, '2026-10-02T03:00:00Z', '2026-10-03T02:59:59Z')) = 0, 'dia 02/10 não conta a conta aberta em 01/10 (sem pago_em: vale o pedido mais antigo)';
-  h := fetch_sales_history_secure(s, '2026-10-01T03:00:00Z', '2026-10-02T02:59:59Z');
+  assert jsonb_array_length(fetch_sales_history_secure(s, '2026-10-02T03:00:00Z', '2026-10-03T02:59:59Z', 'tk-hist')) = 0, 'dia 02/10 não conta a conta aberta em 01/10 (sem pago_em: vale o pedido mais antigo)';
+  h := fetch_sales_history_secure(s, '2026-10-01T03:00:00Z', '2026-10-02T02:59:59Z', 'tk-hist');
   assert jsonb_array_length(h) = 2, 'dia 01/10 traz a conta inteira (2 pedidos)';
 
   -- sem janela: devolve tudo, uma conta por instante (ordem do mais novo para o mais antigo)
-  n := jsonb_array_length(fetch_sales_history_secure(s));
+  n := jsonb_array_length(fetch_sales_history_secure(s, null, null, 'tk-hist'));
   assert n = 2 + 1 + 1 + 2, 'sem janela: 2 (hoje) + 1 (21/11) + 1 (31/10) + 2 (01/10) = 6, achei ' || n;
 
   -- pago_em com lixo não derruba a consulta
   insert into orders (store_id, order_type, status, created_at, payment_details) values
     (s, 'counter', 'delivered', '2026-09-10T15:00:00Z', jsonb_build_object('payment_id', 'pg198e', 'total', 5, 'pago_em', 'lixo', 'methods', jsonb_build_array(jsonb_build_object('method', 'PIX', 'amount', 5))));
-  assert jsonb_array_length(fetch_sales_history_secure(s, '2026-09-10T03:00:00Z', '2026-09-11T02:59:59Z')) = 1, 'pago_em inválido vale o dia do pedido';
+  assert jsonb_array_length(fetch_sales_history_secure(s, '2026-09-10T03:00:00Z', '2026-09-11T02:59:59Z', 'tk-hist')) = 1, 'pago_em inválido vale o dia do pedido';
 end $$;
 rollback;

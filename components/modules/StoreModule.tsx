@@ -1739,7 +1739,7 @@ const KdsView: React.FC<{ destination: 'kitchen' | 'bar'; store: Store; fixedLoc
       if (motivo.length < 3) { toast.error('Escreva o motivo do cancelamento.'); return; }
       if (!dlg.senha && !dlg.livre) { toast.error('Digite a senha de quem autoriza.'); return; }
       setCancellingIds(prev => new Set(prev).add(dlg.itemId));
-      const r = await cancelarItensComSenha([dlg.itemId], dlg.senha, motivo, 'cancelar_item', loggedUser && loggedUser.role !== 'open' ? loggedUser.name : null);
+      const r = await cancelarItensComSenha([dlg.itemId], dlg.senha, motivo, 'cancelar_item', loggedUser && loggedUser.role !== 'open' ? loggedUser.name : null, loggedUser?.role === 'open');
       setCancellingIds(prev => { const n = new Set(prev); n.delete(dlg.itemId); return n; });
       if (!r.success) { toast.error(mensagemCancelarComSenha(r)); setKdsCancelar({ ...dlg, senha: '', livre: r.error === 'precisa_senha' ? false : dlg.livre }); return; }
       setKdsCancelar(null);
@@ -4988,7 +4988,7 @@ NOTIFY pgrst, 'reload schema';`;
         const itemAlvo = selectedTable ? getTableSummary(selectedTable.id).allItems.find((i: any) => i.id === dlg.itemId) : undefined;
         const qtd = limitarQuantidade(dlg.qtd, dlg.total);
         try {
-            const r = await cancelarItensComSenha([qtd < dlg.total ? { id: dlg.itemId, qtd } : dlg.itemId], dlg.senha, motivoFinal, 'cancelar_item', isAberto ? null : loggedUser.name);
+            const r = await cancelarItensComSenha([qtd < dlg.total ? { id: dlg.itemId, qtd } : dlg.itemId], dlg.senha, motivoFinal, 'cancelar_item', isAberto ? null : loggedUser.name, isAberto);
             if (!r.success) {
                 toast.error(mensagemCancelarComSenha(r));
                 // Passou o tempo livre enquanto a janela estava aberta: agora pede a senha.
@@ -5029,7 +5029,7 @@ NOTIFY pgrst, 'reload schema';`;
         }
         setCancelandoPedido(true);
         try {
-            const r = await cancelarItensComSenha(itens.map((i) => i.id), cancelarSenha, cancelarMotivo.trim(), 'cancelar_pedido', isAberto ? null : loggedUser.name);
+            const r = await cancelarItensComSenha(itens.map((i) => i.id), cancelarSenha, cancelarMotivo.trim(), 'cancelar_pedido', isAberto ? null : loggedUser.name, isAberto);
             if (!r.success) { toast.error(mensagemCancelarComSenha(r)); setCancelarSenha(''); return; }
             await imprimirCancelamento(itens, selectedTable.number, cancelarMotivo.trim());
             toast.success(r.sem_senha ? 'Pedido cancelado.' : `Pedido cancelado (autorizado por ${r.name}).`);
@@ -7011,7 +7011,7 @@ const CounterView: React.FC<{
         if (!dlg.senha && !balcaoNoTempoLivre) { toast.error('Digite a senha de quem autoriza.'); return; }
         setCancelarBalcao({ ...dlg, enviando: true });
         const todos = dlg.ids.length === itensVivos(dlg.order).length;
-        const r = await cancelarItensComSenha(dlg.ids, dlg.senha, motivo, todos ? 'cancelar_pedido' : 'cancelar_item', loggedUser.role === 'open' ? null : loggedUser.name);
+        const r = await cancelarItensComSenha(dlg.ids, dlg.senha, motivo, todos ? 'cancelar_pedido' : 'cancelar_item', loggedUser.role === 'open' ? null : loggedUser.name, loggedUser.role === 'open');
         if (!r.success) {
             toast.error(mensagemCancelarComSenha(r));
             setCancelarBalcao({ ...dlg, senha: '', enviando: false });

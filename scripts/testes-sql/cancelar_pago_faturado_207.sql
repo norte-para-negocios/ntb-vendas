@@ -56,12 +56,12 @@ begin
   r := cancel_order_items_autorizado_secure(array[i_bal2], 'pw-ger207', 'teste balcao pago', 'cancelar_item', null);
   assert (r->>'success')::boolean = true, 'autorizado: balcão pago segue cancelando: ' || r::text;
   -- o rótulo da 202 continua: modo Aberto (nulo) grava "Pedido pelo modo Aberto"
-  r := cancel_order_items_autorizado_secure(array[i_ab2], 'pw-ger207', 'teste aberto', 'cancelar_item', null);
+  r := cancel_order_items_autorizado_secure(array[i_ab2], 'pw-ger207', 'teste aberto', 'cancelar_item', null, true);
   assert (r->>'success')::boolean = true, 'autorizado: pedido aberto cancela: ' || r::text;
   assert (select details->>'solicitado_por' from cash_shift_audit_events where store_id = s and event_type = 'item_cancelado' and details->>'motivo' = 'teste aberto' and details->>'autorizado_por' is not null limit 1) = rot, 'o rótulo do modo Aberto sumiu';
 
   -- a função antiga (para banco sem a 183) não fica aberta à chave anônima
-  assert not has_function_privilege('anon', 'public.cancel_order_items_autorizado_secure(uuid[], text, text, text, text)', 'execute'), 'autorizado ainda aberta à anon';
+  assert not has_function_privilege('anon', 'public.cancel_order_items_autorizado_secure(uuid[], text, text, text, text, boolean)', 'execute'), 'autorizado ainda aberta à anon';
   raise notice '207 CANCELAR PAGO E FATURADO OK';
 end $$;
 rollback;

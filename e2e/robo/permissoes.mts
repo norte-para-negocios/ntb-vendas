@@ -225,7 +225,8 @@ async function faseRpc(loja: { slug: string; rotulo: string }, outrasSenhas: { g
   const REASON = 'teste do robô'
   const tally: Record<string, number> = {}
   const v3 = async (itens0: unknown[], senha: string, acao = 'cancelar_item', solicitante: string | null = gar.nome) => {
-    const r = await rpc('cancelar_itens_v3', { p_itens: itens0.map((i) => (typeof i === 'string' ? { id: i } : i)), p_password: senha, p_reason: REASON, p_action: acao, p_solicitado_por: solicitante })
+    // solicitante nulo = o Aberto (o app manda p_modo_aberto: true nesse caso, migration 210)
+    const r = await rpc('cancelar_itens_v3', { p_itens: itens0.map((i) => (typeof i === 'string' ? { id: i } : i)), p_password: senha, p_reason: REASON, p_action: acao, p_solicitado_por: solicitante, ...(solicitante === null ? { p_modo_aberto: true } : {}) })
     const k = String(r.corpo?.success ? 'ok' : r.corpo?.error ?? `http ${r.status} ${JSON.stringify(r.corpo).slice(0, 80)}`)
     tally[k] = (tally[k] ?? 0) + 1
     return r
@@ -341,6 +342,17 @@ async function faseRpc(loja: { slug: string; rotulo: string }, outrasSenhas: { g
     const { a: a2 } = await fab.comPedido(1, 1)
     const r5 = await v3([a2.id], ger.senha, 'cancelar_item', null)
     celula(L, 'Aberto', 'cancelar item', 'RPC', true, aceitou(r5), 'RPC cancelar_itens_v3', 'Aberto + senha do gerente (sem "solicitado por")', 'no Aberto quem autoriza é a senha')
+    // B19 (migration 210): o rótulo do modo Aberto só vale quando a chamada diz que é o Aberto; nome vazio sem isso não leva rótulo
+    {
+      const { a: a3 } = await fab.comPedido(1, 1)
+      const r6 = await rpc('cancelar_itens_v3', { p_itens: [{ id: a3.id }], p_password: ger.senha, p_reason: REASON, p_action: 'cancelar_item', p_solicitado_por: null })
+      const e6 = (await db.query(`select details from public.cash_shift_audit_events where store_id = $1 and details->>'item_id' = $2 limit 1`, [lojaDb.id, a3.id])).rows[0]?.details
+      conferir(L, 'Aberto', 'auditoria (cash_shift_audit_events)', 'nome vazio SEM o modo Aberto (p_modo_aberto ausente) não grava o rótulo "Pedido pelo modo Aberto"', 'sem rótulo', !aceitou(r6) ? 'não cancelou' : e6?.solicitado_por === P.ROTULO_MODO_ABERTO ? 'gravou o rótulo' : 'sem rótulo', 'permissao-divergente')
+      const { a: a4 } = await fab.comPedido(1, 1)
+      await rpc('cancelar_itens_v3', { p_itens: [{ id: a4.id }], p_password: ger.senha, p_reason: REASON, p_action: 'cancelar_item', p_solicitado_por: null, p_modo_aberto: true })
+      const e7 = (await db.query(`select details from public.cash_shift_audit_events where store_id = $1 and details->>'item_id' = $2 limit 1`, [lojaDb.id, a4.id])).rows[0]?.details
+      conferir(L, 'Aberto', 'auditoria (cash_shift_audit_events)', 'modo Aberto de verdade (p_modo_aberto = true) grava o rótulo "Pedido pelo modo Aberto"', P.ROTULO_MODO_ABERTO, String(e7?.solicitado_por ?? 'sem rótulo'), 'permissao-divergente')
+    }
   }
 
   // ---- (d) cancelamento com senha: errada, vazia, de outra loja, sem permissão, sem senha ----

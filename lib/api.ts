@@ -1939,15 +1939,13 @@ export type ItemACancelar = string | { id: string; qtd?: number };
 export type ResultadoCancelarComSenha =
   | { success: true; name: string; role: string; cancelados: number; sem_senha?: boolean }
   | { success: false; error: 'invalid' | 'locked' | 'ambiguous' | 'sem_permissao' | 'motivo' | 'itens' | 'rede' | 'precisa_senha' | 'faturado' | 'pago' | 'versao'; name?: string; seconds?: number; minutos?: number };
-export const cancelarItensComSenha = async (itens: ItemACancelar[], senha: string, motivo: string, acao: 'cancelar_item' | 'cancelar_pedido' = 'cancelar_item', solicitadoPor?: string | null): Promise<ResultadoCancelarComSenha> => {
+export const cancelarItensComSenha = async (itens: ItemACancelar[], senha: string, motivo: string, acao: 'cancelar_item' | 'cancelar_pedido' = 'cancelar_item', solicitadoPor?: string | null, modoAberto = false): Promise<ResultadoCancelarComSenha> => {
   const lista = itens.map((i) => (typeof i === 'string' ? { id: i } : i));
-  const { data, error } = await supabase.rpc('cancelar_itens_v3', {
-    p_itens: lista,
-    p_password: senha,
-    p_reason: motivo,
-    p_action: acao,
-    p_solicitado_por: solicitadoPor ?? null,
-  });
+  // Migration 210: `p_modo_aberto` diz que o pedido do cancelamento veio do modo Aberto (conta do computador do salão, sem nome de quem pediu); só com ele
+  // a auditoria grava "Pedido pelo modo Aberto". Servidor sem a 210 (PGRST202 por causa do argumento novo): repete sem ele.
+  const corpo = { p_itens: lista, p_password: senha, p_reason: motivo, p_action: acao, p_solicitado_por: solicitadoPor ?? null };
+  let { data, error } = await supabase.rpc('cancelar_itens_v3', modoAberto ? { ...corpo, p_modo_aberto: true } : corpo);
+  if (modoAberto && error?.code === 'PGRST202') ({ data, error } = await supabase.rpc('cancelar_itens_v3', corpo));
   if (!error && data) return data as ResultadoCancelarComSenha;
   if (error?.code !== 'PGRST202') { console.error('cancelarItensComSenha falhou:', error); return { success: false, error: 'rede' }; }
   // Banco ainda sem a 183.
