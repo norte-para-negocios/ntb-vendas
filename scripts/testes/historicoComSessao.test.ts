@@ -33,3 +33,13 @@ test('o app lê o histórico mandando o token da sessão', () => {
   assert.match(api, /rpcComSessao\('fetch_sales_history_secure'/);
   assert.equal(api.includes("supabase.rpc('fetch_sales_history_secure'"), false);
 });
+
+test('209 (M15): o pré-filtro de datas entra no histórico, com folga, e a volta atrás devolve o corpo da 203', () => {
+  const m209 = ler('supabase/migrations/209_historico_com_pre_filtro_de_datas.sql');
+  assert.match(m209, /o\.created_at >= p_start_date - interval '31 days'/);
+  assert.match(m209, /o\.created_at <= p_end_date \+ interval '31 days'/);
+  assert.match(m209, /_sessao_da_loja\(p_token, p_store_id\)/, 'a sessão da 203 continua');
+  const v209 = ler('supabase/rollbacks/209_voltar.sql');
+  assert.doesNotMatch(v209, /interval '31 days'/);
+  assert.match(v209, /_sessao_da_loja\(p_token, p_store_id\)/);
+});
