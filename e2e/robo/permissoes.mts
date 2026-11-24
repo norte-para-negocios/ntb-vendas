@@ -682,6 +682,15 @@ async function curioso(L: string, db: D.Banco, lojaDb: D.LojaTeste, fab: Fabrica
         const pg2 = (await db.query('select role from public.store_users where id = $1', [alvo.id])).rows[0].role
         conferir(L, 'garçom (com login)', 'RPC update_store_user_secure', 'o garçom NÃO promove ninguém a gerente', 'recusado', pg2 === 'manager' && aceitou(rpg) ? 'promoveu' : 'recusado', 'furo-de-acesso')
       }
+      // revisão do Vendas (C4, migration 205): gerente não mexe no dono. Os valores enviados são os que já valem (nada muda se o servidor aceitar).
+      {
+        const rgp = await rpc('update_store_user_password_secure', { p_user_id: dono.id, p_new_password: dono.senha, p_token: gerP.token })
+        conferir(L, 'gerente (com login)', 'RPC update_store_user_password_secure', 'o gerente NÃO troca a senha do dono', 'recusado', rgp.ok ? 'trocou a senha do dono' : 'recusado', 'furo-de-acesso')
+        const rgu = await rpc('update_store_user_secure', { p_user_id: dono.id, p_updates: { role: 'owner' }, p_token: gerP.token })
+        conferir(L, 'gerente (com login)', 'RPC update_store_user_secure', 'o gerente NÃO edita o dono (cargo, e-mail, permissões)', 'recusado', aceitou(rgu) ? 'editou o dono' : 'recusado', 'furo-de-acesso')
+        const rdg = await rpc('update_store_user_secure', { p_user_id: gerP.id, p_updates: { role: 'manager' }, p_token: dono.token })
+        conferir(L, 'dono (com login)', 'RPC update_store_user_secure', 'o dono edita um gerente', 'success=true', `success=${rdg.corpo?.success}`, 'furo-de-acesso')
+      }
       const w4 = await D.conectar(RAIZ, true); try { await w4.query(`delete from public.store_users where email like 'robo17-_cria.${CURTO[lojaDb.slug]}@ntb-teste.local'`) } finally { await w4.end() }
     }
     // lançar pedido no nome de outra pessoa, sem senha, em loja que exige a senha de quem lança
