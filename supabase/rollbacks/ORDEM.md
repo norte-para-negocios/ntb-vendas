@@ -32,7 +32,7 @@ Todas rodam em `begin ... commit`, não apagam pedido, venda nem pagamento. Roda
 - 200 e 202 reescrevem `cancelar_itens_v3` (193); 201, 202 e 207 reescrevem `cancel_order_items_autorizado_secure` (180).
 - As funções de apoio (`_sessao_*`, `_ator_*`, `_usuario_da_sessao`) só são apagadas pela volta da migration que as criou, quando nenhuma migration posterior ainda está aplicada.
 
-## Como foi conferido (copia local, 24/11/2026)
+## Como foi conferido (cópia local, 24/11/2026)
 
 Banco `ntb_rb` restaurado do esquema da cópia local com 195 a 210 aplicadas; rodadas as 16 voltas na ordem acima; o `md5` do corpo e as permissões de
 TODAS as funções do esquema `public` ficaram iguais às do dump de produção de 21/11/2026 (a única diferença é espaço em branco em `fetch_sales_history_secure`).

@@ -155,8 +155,7 @@ begin
                             'sem_senha', v_role = 'tempo_livre');
 end;
 $function$;
-revoke all on function public.cancelar_itens_v3(jsonb, text, text, text, text) from public;
-grant execute on function public.cancelar_itens_v3(jsonb, text, text, text, text) to anon, authenticated;
+grant execute on function public.cancelar_itens_v3(jsonb, text, text, text, text) to public, anon, authenticated;
 
 drop function if exists public.cancel_order_items_autorizado_secure(uuid[], text, text, text, text, boolean);
 CREATE OR REPLACE FUNCTION public.cancel_order_items_autorizado_secure(p_item_ids uuid[], p_password text, p_reason text, p_action text DEFAULT 'cancelar_item'::text, p_solicitado_por text DEFAULT NULL::text)
