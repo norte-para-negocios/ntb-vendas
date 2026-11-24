@@ -46,11 +46,19 @@ export function assinaturaNota(notas: NotaFechamento[]): string {
 /**
  * O fechamento já foi enviado e a nota (chave ou status) de agora não é a que o Estoque recebeu: reenviar. Sem o primeiro envio quem cuida é o caminho normal;
  * sem nota válida não há o que acrescentar. Converge: depois do reenvio a assinatura gravada é igual e o pedido sai da lista.
+ * `notas` são TODAS as notas do pedido (qualquer status), as mesmas que o envio usa para gravar a assinatura (B20 da revisão do Vendas: comparar só as
+ * autorizadas com uma assinatura gravada a partir de todas reenviava em todo ciclo). Só vale reenviar se existe nota autorizada ou em contingência.
  */
 export function precisaReenviarFechamentoPorNota(paymentDetails: Record<string, unknown> | null | undefined, notas: NotaFechamento[]): boolean {
   if (!paymentDetails?.faturamento_enviado_em) return false;
+  if (!notas.some((n) => n.status === 'autorizada' || n.status === 'contingencia')) return false;
   const atual = assinaturaNota(notas);
   return atual !== '' && atual !== (typeof paymentDetails.faturamento_nota === 'string' ? paymentDetails.faturamento_nota : '');
+}
+
+/** Dos pedidos entregues, os que precisam de novo envio por causa da nota (no máximo `limite`). Função pura do job `reenviarFechamentosComNotaNova`. */
+export function pedidosParaReenviarPorNota(pedidos: { id: string; payment_details: Record<string, unknown> | null }[], notasPorPedido: Map<string, NotaFechamento[]>, limite: number): string[] {
+  return pedidos.filter((p) => precisaReenviarFechamentoPorNota(p.payment_details, notasPorPedido.get(p.id) ?? [])).map((p) => p.id).slice(0, limite);
 }
 
 /** Data e hora de Brasília (America/Sao_Paulo) de um instante ISO. */
@@ -222,13 +230,14 @@ export async function reenviarFechamentosComNotaNova(admin: SupabaseClient, stor
   const desde = new Date(Date.now() - horas * 3600 * 1000).toISOString();
   const { data: notas } = await admin.from('fiscal_notas').select('order_id, chave_acesso, numero, serie, status, created_at')
     .eq('store_id', storeId).not('order_id', 'is', null).gt('updated_at', desde).in('status', ['autorizada', 'contingencia']).order('updated_at', { ascending: false }).limit(500);
+  const candidatos = [...new Set(((notas ?? []) as { order_id: string }[]).map((n) => n.order_id))];
+  if (!candidatos.length) return { enviados: 0, falhas: 0 };
+  // Todas as notas desses pedidos, de qualquer status: a assinatura gravada no envio vem de todas (B20).
+  const { data: todasNotas } = await admin.from('fiscal_notas').select('order_id, chave_acesso, numero, serie, status, created_at').in('order_id', candidatos);
   const porPedido = new Map<string, NotaFechamento[]>();
-  for (const n of (notas ?? []) as (NotaFechamento & { order_id: string })[]) porPedido.set(n.order_id, [...(porPedido.get(n.order_id) ?? []), n]);
-  if (!porPedido.size) return { enviados: 0, falhas: 0 };
-  const { data: pedidos } = await admin.from('orders').select('id, payment_details').eq('status', 'delivered').in('id', [...porPedido.keys()]);
-  const ids = ((pedidos ?? []) as { id: string; payment_details: Record<string, unknown> | null }[])
-    .filter((p) => precisaReenviarFechamentoPorNota(p.payment_details, porPedido.get(p.id) ?? []))
-    .map((p) => p.id).slice(0, limite);
+  for (const n of (todasNotas ?? []) as (NotaFechamento & { order_id: string })[]) porPedido.set(n.order_id, [...(porPedido.get(n.order_id) ?? []), n]);
+  const { data: pedidos } = await admin.from('orders').select('id, payment_details').eq('status', 'delivered').in('id', candidatos);
+  const ids = pedidosParaReenviarPorNota((pedidos ?? []) as { id: string; payment_details: Record<string, unknown> | null }[], porPedido, limite);
   if (!ids.length) return { enviados: 0, falhas: 0 };
   return enviarFechamentos(admin, storeId, ids, { reenviar: true });
 }
