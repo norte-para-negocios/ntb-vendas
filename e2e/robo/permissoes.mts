@@ -559,6 +559,15 @@ async function curioso(L: string, db: D.Banco, lojaDb: D.LojaTeste, fab: Fabrica
     const r1 = await rpc('fetch_cancelamentos_secure', { p_store_id: lojaDb.id, p_inicio: null, p_fim: null, p_token: null })
     const n = Array.isArray(r1.corpo) ? r1.corpo.length : 0
     furo('ler o relatório de cancelamentos da loja (quem cancelou, quem autorizou, valores) sem login', 'RPC fetch_cancelamentos_secure', r1.ok && n > 0, `devolveu ${n} cancelamento(s)`)
+    // revisão do Vendas (C2, migration 203): o histórico de vendas exige sessão; PIN da mesa nunca sai; custo só para gestor
+    const rh = await rpc('fetch_sales_history_secure', { p_store_id: lojaDb.id, p_start_date: null, p_end_date: null, p_token: null })
+    furo('ler o histórico de vendas da loja (cliente, PIN da mesa, custo dos produtos) sem login', 'RPC fetch_sales_history_secure', rh.ok && Array.isArray(rh.corpo) && rh.corpo.length > 0, `devolveu ${Array.isArray(rh.corpo) ? rh.corpo.length : '?'} venda(s)`)
+    for (const c of ['dono', 'gerente', 'caixa', 'garcom'] as Cargo[]) {
+      const rl = await rpc('fetch_sales_history_secure', { p_store_id: lojaDb.id, p_start_date: new Date(Date.now() - 30 * 86400000).toISOString(), p_end_date: null, p_token: por(c).token })
+      const txt = JSON.stringify(rl.corpo ?? '')
+      conferir(L, `${c} (com login)`, 'RPC fetch_sales_history_secure', 'o histórico de vendas lê com o próprio login e NÃO traz o PIN da mesa', 'sem PIN', !rl.ok ? `recusou (${txt.slice(0, 60)})` : /"pin"|"pin_attempts"/.test(txt) ? 'trouxe o PIN da mesa' : 'sem PIN', 'furo-de-acesso')
+      if (c === 'caixa' || c === 'garcom') conferir(L, `${c} (com login)`, 'RPC fetch_sales_history_secure', 'o histórico de vendas NÃO traz o custo do produto', 'sem custo', /"cost_price"/.test(txt) ? 'trouxe o custo' : 'sem custo', 'furo-de-acesso')
+    }
     const r2 = await rpc('fetch_cash_shifts_history_secure', { p_store_id: lojaDb.id, p_limit: 5 })
     furo('ler o histórico de turnos de caixa (valores contados, diferenças) sem login', 'RPC fetch_cash_shifts_history_secure', r2.ok && Array.isArray(r2.corpo) && r2.corpo.length > 0, `devolveu ${Array.isArray(r2.corpo) ? r2.corpo.length : '?'} turno(s)`)
   }

@@ -1463,7 +1463,8 @@ export const fetchSalesHistory = async (
   endDate?: string,
   onError?: (error: unknown) => void,
 ): Promise<Order[]> => {
-  const { data, error } = await supabase.rpc('fetch_sales_history_secure', {
+  // Migration 203: o histórico exige a sessão da loja (token do login); servidor sem a 203 (PGRST202) cai na função antiga sem token.
+  const { data, error } = await rpcComSessao('fetch_sales_history_secure', {
     p_store_id: storeId,
     p_start_date: startDate || null,
     p_end_date: endDate || null,
