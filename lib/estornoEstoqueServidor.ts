@@ -57,11 +57,28 @@ export async function processarEstorno(admin: SupabaseClient, l: LinhaEstorno): 
   return r.status;
 }
 
-export interface ResumoEstornos { processados: number; ok: number; erro: number; manual: number; adiados: number }
+export interface ResumoEstornos { processados: number; ok: number; erro: number; manual: number; adiados: number; reenfileirados: number }
+
+/**
+ * Varredura (migration 208): enfileira o estorno que o gatilho da 199 deixou de gravar (ele engole erro para nunca derrubar o cancelamento).
+ * Devolve quantas linhas criou. Erro na varredura nunca impede de processar a fila que já existe.
+ */
+export async function varrerEstornosFaltando(admin: SupabaseClient, soLojas: string[] | null): Promise<number> {
+  let n = 0;
+  for (const loja of soLojas?.length ? soLojas : [null]) {
+    try {
+      const { data, error } = await admin.rpc('varrer_estornos_faltando_secure', { p_store_id: loja });
+      if (error) { console.error('Estorno no Estoque: erro na varredura:', error.message); continue; }
+      n += Number(data) || 0;
+    } catch (e) { console.error('Estorno no Estoque: erro na varredura:', e); }
+  }
+  return n;
+}
 
 /** Ciclo do job: linhas prontas (pendentes ou com erro e já na hora), uma por vez, na ordem em que foram canceladas. */
 export async function processarEstornosPendentes(admin: SupabaseClient, soLojas: string[] | null, limite = 20): Promise<ResumoEstornos> {
-  const resumo: ResumoEstornos = { processados: 0, ok: 0, erro: 0, manual: 0, adiados: 0 };
+  const resumo: ResumoEstornos = { processados: 0, ok: 0, erro: 0, manual: 0, adiados: 0, reenfileirados: 0 };
+  resumo.reenfileirados = await varrerEstornosFaltando(admin, soLojas);
   const agora = new Date();
   let q = admin.from('integracao_estornos').select('id, store_id, order_id, item_id, tipo, tentativas, updated_at')
     .in('status', ['pending', 'erro']).lt('tentativas', MAX_TENTATIVAS_ESTORNO)

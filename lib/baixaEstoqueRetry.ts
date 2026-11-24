@@ -62,6 +62,7 @@ export async function ciclarBaixasDeEstoque(opts: { soLoja?: string } = {}): Pro
       const lojasEstorno = process.env.ESTORNO_SO_LOJAS ? process.env.ESTORNO_SO_LOJAS.split(',').map((x) => x.trim()).filter(Boolean) : soLoja ? [soLoja] : null;
       const e = await processarEstornosPendentes(admin, lojasEstorno);
       if (e.processados - e.adiados) resumo.estornos = e.processados - e.adiados;
+      if (e.reenfileirados) console.warn(`Estorno no Estoque: a varredura enfileirou ${e.reenfileirados} estorno(s) que o gatilho não gravou.`);
     } catch (e) { console.error('Estorno no Estoque: erro no ciclo:', e); }
 
     // Lojas de estoque próprio: reenvia ao Estoque a venda fechada que ainda não foi confirmada (faturamento e lucro).
