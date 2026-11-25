@@ -646,6 +646,14 @@ async function curioso(L: string, db: D.Banco, lojaDb: D.LojaTeste, fab: Fabrica
     const rc = await rpc('update_store_config_secure', { p_store_id: lojaDb.id, p_config: cfgNova, p_token: null })
     const c2 = (await db.query('select config from public.stores where id = $1', [lojaDb.id])).rows[0].config
     furo('trocar a configuração da loja (inclui a matriz de permissões) sem login', 'RPC update_store_config_secure', c2?.robo17_marca === 'x', 'configuração gravada sem login')
+    {
+      const origM = (await db.query('select maquininhas from public.stores where id = $1', [lojaDb.id])).rows[0].maquininhas as string[]
+      const marcaM = origM.includes('sumup') ? ['cielo'] : ['sumup']
+      await rpc('update_store_maquininhas_secure', { p_store_id: lojaDb.id, p_maquininhas: marcaM, p_token: null })
+      const gravouM = JSON.stringify((await db.query('select maquininhas from public.stores where id = $1', [lojaDb.id])).rows[0].maquininhas) === JSON.stringify(marcaM)
+      furo('trocar as maquininhas da loja sem login', 'RPC update_store_maquininhas_secure', gravouM, 'maquininhas gravadas sem login')
+      const wm = await D.conectar(RAIZ, true); try { await wm.query('update public.stores set maquininhas = $2::text[] where id = $1', [lojaDb.id, origM]) } finally { await wm.end() }
+    }
     const pa = await rest('PATCH', `stores?id=eq.${lojaDb.id}`, { config: original ?? {} })
     void pa
     const rp = await rest('PATCH', `stores?id=eq.${lojaDb.id}`, { config: { ...(original ?? {}), robo17_marca: 'y' } })
@@ -710,6 +718,24 @@ async function curioso(L: string, db: D.Banco, lojaDb: D.LojaTeste, fab: Fabrica
         conferir(L, 'gerente (com login)', 'RPC update_store_user_secure', 'o gerente NÃO edita o dono (cargo, e-mail, permissões)', 'recusado', aceitou(rgu) ? 'editou o dono' : 'recusado', 'furo-de-acesso')
         const rdg = await rpc('update_store_user_secure', { p_user_id: gerP.id, p_updates: { role: 'manager' }, p_token: dono.token })
         conferir(L, 'dono (com login)', 'RPC update_store_user_secure', 'o dono edita um gerente', 'success=true', `success=${rdg.corpo?.success}`, 'furo-de-acesso')
+      }
+      // revisão do Vendas (migration 212): as maquininhas da loja só mudam com sessão de gestão (dono e gerente); caixa e garçom não. Cada tentativa manda uma lista
+      // diferente da atual e confere no banco se ela ficou; no fim a lista original volta pela conexão de escrita do robô.
+      {
+        const origM = (await db.query('select maquininhas from public.stores where id = $1', [lojaDb.id])).rows[0].maquininhas as string[]
+        const marcaM = origM.includes('sumup') ? ['cielo'] : ['sumup']
+        const gravouM = async () => JSON.stringify((await db.query('select maquininhas from public.stores where id = $1', [lojaDb.id])).rows[0].maquininhas) === JSON.stringify(marcaM)
+        const voltarM = async () => { const wm = await D.conectar(RAIZ, true); try { await wm.query('update public.stores set maquininhas = $2::text[] where id = $1', [lojaDb.id, origM]) } finally { await wm.end() } }
+        for (const [rotulo, quem] of [['garçom (com login)', gar], ['caixa (com login)', por('caixa-puro')]] as const) {
+          await rpc('update_store_maquininhas_secure', { p_store_id: lojaDb.id, p_maquininhas: marcaM, p_token: quem.token })
+          conferir(L, rotulo, 'RPC update_store_maquininhas_secure', `${rotulo.split(' ')[0]} NÃO muda as maquininhas da loja`, 'recusado', (await gravouM()) ? 'gravou' : 'recusado', 'furo-de-acesso')
+          await voltarM()
+        }
+        for (const [rotulo, quem] of [['dono (com login)', dono], ['gerente (com login)', gerP]] as const) {
+          const rm = await rpc('update_store_maquininhas_secure', { p_store_id: lojaDb.id, p_maquininhas: marcaM, p_token: quem.token })
+          conferir(L, rotulo, 'RPC update_store_maquininhas_secure', `${rotulo.split(' ')[0]} muda as maquininhas da loja`, 'success=true', `success=${rm.corpo?.success}`, 'furo-de-acesso')
+          await voltarM()
+        }
       }
       const w4 = await D.conectar(RAIZ, true); try { await w4.query(`delete from public.store_users where email like 'robo17-_cria.${CURTO[lojaDb.slug]}@ntb-teste.local'`) } finally { await w4.end() }
     }
