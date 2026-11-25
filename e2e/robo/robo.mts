@@ -310,7 +310,16 @@ async function unidadeLojista(browser: any, lg: LoginLoja, tamanho: Tamanho): Pr
     saida.feitas.push(v.id)
     await comRetentativas(v, saida, `${lg.loja} / ${lg.cargo} / ${tamanho}`, () => visitar(v), async () => {
       await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {})
-      await page.locator('h2:visible, header h1:visible').first().waitFor({ timeout: 120000 }).catch(() => {})
+      // A sessão pode ter sido descartada pelo recarregamento (erro do servidor, token vencido): a tela volta ao login e todas as
+      // visitas seguintes dariam timeout. Espera o login OU o cabeçalho; se for o login, entra de novo como o mesmo usuário.
+      const campoLogin = page.locator('input[autocomplete=username]:visible')
+      const cabecalho = page.locator('h2:visible, header h1:visible')
+      await page.locator('input[autocomplete=username]:visible, h2:visible, header h1:visible').first().waitFor({ timeout: 120000 }).catch(() => {})
+      if (await campoLogin.count().catch(() => 0)) {
+        log('recarga caiu no login: entrando de novo')
+        await d.tentarLogin(lg.ident, lg.senha)
+      }
+      await cabecalho.first().waitFor({ timeout: 120000 }).catch(() => {})
       await esperarEstabilizar(page)
       await sleep(3000)
       adminAberta = false
