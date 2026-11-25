@@ -19,6 +19,7 @@ import { turnoNaRede, juntarFilas, acoesDosOutros, idsJaSubidos } from './offlin
 import { resumoSemServidor } from './offline/resumoTurno';
 import { enqueue, getPendingActions } from './offline/queue';
 import { isNetworkError, checkRealConnectivity } from './offline/network';
+import { ErroServidorIndeterminado, ehErroServidorIndeterminado } from './erroServidor';
 import { chamarCriarPedido } from './offline/criarPedido';
 
 // App desktop (Electron, ver docs/superpowers/specs/2026-09-07-desktop-app-
@@ -328,6 +329,9 @@ export const updateStoreUserPassword = async (userId: string, newPassword: strin
 // (`isNetworkError`), cai pro último valor cacheado em vez de `null`. Erro
 // que NÃO é de rede (RPC devolveu vazio, usuário/loja realmente sumiu)
 // continua devolvendo `null` exatamente como antes.
+// 25/11/2026: `null` SÓ quando o servidor respondeu e a pessoa/loja não existe (ou a loja está inativa). Erro do servidor (tempo
+// esgotado no banco 57014, 5xx) lança ErroServidorIndeterminado: devolver `null` ali fazia a restauração do F5 apagar a sessão
+// e deslogar o operador (ver restauração em StoreModule.tsx).
 export const fetchStoreUserById = async (userId: string): Promise<(StoreUser & { store: Store }) | null> => {
   try {
     const { data, error } = await supabase.rpc('fetch_store_user_by_id_secure', { p_user_id: userId });
@@ -341,10 +345,16 @@ export const fetchStoreUserById = async (userId: string): Promise<(StoreUser & {
     setCachedSession(`store_user:${userId}`, result).catch(() => {});
     return result;
   } catch (error) {
-    if (!isNetworkError(error)) return null;
-    const cached = await getCachedSession(`store_user:${userId}`);
-    return (cached?.value as (StoreUser & { store: Store }) | null) ?? null;
+    if (ehErroServidorIndeterminado(error)) throw error;
+    if (!isNetworkError(error)) throw new ErroServidorIndeterminado('Servidor não respondeu direito ao conferir o usuário.', error);
+    const cached = await lerCacheSessao(`store_user:${userId}`);
+    return (cached as (StoreUser & { store: Store }) | null) ?? null;
   }
+};
+
+// Cache do aparelho é só reserva: sem IndexedDB (ou com ele quebrado) é o mesmo que não ter cache.
+const lerCacheSessao = async (chave: string): Promise<unknown> => {
+  try { return (await getCachedSession(chave))?.value; } catch { return undefined; }
 };
 
 // As 4 funções abaixo passam por RPC (nunca acesso direto à tabela):
@@ -451,16 +461,18 @@ export const fetchStoreBySlug = async (slug: string): Promise<{ store: Store | n
 export const fetchStoreById = async (storeId: string): Promise<Store | null> => {
   try {
     const { data, error } = await supabase.from('stores').select('*').eq('id', storeId).single();
+    // PGRST116 = nenhuma linha: a loja não existe mais (o único `null` por resposta do servidor).
+    if (error && error.code === 'PGRST116') return null;
     if (error) throw error;
     setCachedSession(`store:${storeId}`, data).catch(() => {});
     return data;
   } catch (error) {
     if (!isNetworkError(error)) {
       console.error('Error fetching store by id:', error);
-      return null;
+      throw ehErroServidorIndeterminado(error) ? error : new ErroServidorIndeterminado('Servidor não respondeu direito ao buscar a loja.', error);
     }
-    const cached = await getCachedSession(`store:${storeId}`);
-    return (cached?.value as Store | null) ?? null;
+    const cached = await lerCacheSessao(`store:${storeId}`);
+    return (cached as Store | null) ?? null;
   }
 };
 
@@ -4033,9 +4045,9 @@ export const fetchUniversalUserById = async (userId: string): Promise<UniversalU
     setCachedSession(`universal_user:${userId}`, data).catch(() => {});
     return data;
   } catch (error) {
-    if (!isNetworkError(error)) return null;
-    const cached = await getCachedSession(`universal_user:${userId}`);
-    return (cached?.value as UniversalUser | null) ?? null;
+    if (!isNetworkError(error)) throw new ErroServidorIndeterminado('Servidor não respondeu direito ao conferir a conta universal.', error);
+    const cached = await lerCacheSessao(`universal_user:${userId}`);
+    return (cached as UniversalUser | null) ?? null;
   }
 };
 

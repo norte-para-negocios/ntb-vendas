@@ -46,6 +46,7 @@ import { completarFormas, completarCartoes, ticketMedio } from '@/lib/caixaResum
 import { resolveCancelReasons } from '@/lib/excecoes';
 import { vendaDoLinkAtual, limparLinkVenda } from '@/lib/linkVenda';
 import { separarContasAguardando, contasDaMesa, idDaMesaFisica, podeLiberarMesa } from '@/lib/contasAguardando';
+import { comRetentativaDeServidor, ehErroServidorIndeterminado } from '@/lib/erroServidor';
 import { liberarMesa, reabrirContaAguardando, separarParteDaConta } from '@/lib/api';
 import { tokenLoja, limparTokenLoja, emitirNotaSemInternet, notaSemInternetPronta, enfileirarNotaSemInternet, ativarNotaSemInternet, fetchEquipePedido, verificarLoginEquipe, type PessoaEquipe, fetchFeeProducts, addFeeItem, setProductFee, fetchKitchenOrders, updateOrderItemStatus, fetchTables, authenticateStoreUser, type LojaDoLogin, updateStoreUserPassword, fetchMenu, createCategory, deleteCategory, createProduct, updateProduct, deleteProduct, fetchCounterOrders, closeCounterOrder, uploadProductImage, uploadUserPhoto, updateOrderStatus, sendOrderToKitchen, fetchActiveOrdersForTables, toggleTableBlock, closeTableSession, dismissWaiterRequest, createOrder, cancelarItensComSenha, mensagemCancelarComSenha, enfileirarCancelamento, fetchSalesHistory, fetchVendasPorConta, clearSalesHistory, moveTable, updateTablesPositions, type PosicaoMesa, setProductSoldOut, transferItems, updateStoreConfig, fetchStoreTeamMembers, createStoreTeamMember, createStoreUserInvite, linkDoConvite, updateStoreTeamMember, deleteStoreTeamMember, toggleTableServiceFee, updateCategoryOrder, updateCategorySchedule, updateProductOrder, openTableManually, fetchTableSessions, fetchStoreUserById, fetchOrderRatings, authenticateUniversalUser, entrarUniversalSemInternet, situacaoLoginSemInternet, temCopiaDeLogin, updateUniversalUserPassword, fetchUniversalUserById, fetchAllStores, fetchStoreById, syncProductOptionGroups, ProductOptionGroupInput, updateProductRecommendations, consolidateProductsIntoVariants, criarProdutoNoEstoque, setProductOmieCodigo, buscarProdutosNoEstoque, ProdutoEstoqueBusca, uploadStoreCertificate, saveStoreCertificateMetadata, saveStoreCertificateSecret, fetchStoreCertificateStatus, fetchStoreFiscalConfig, updateStoreFiscalConfig, UpdateStoreFiscalConfigParams, fetchFiscalNotas, fetchFiscalNotaPdfUrl, aguardarNotaFiscalDaVenda, descreverFalhaFiscalDaVenda, reemitirFiscalNota, cancelarFiscalNota, fetchNtbEstoqueIntegracaoStatus, saveNtbEstoqueIntegracaoConfig, NtbEstoqueIntegracaoStatus, type BaixasEstoqueResumo, fetchOmieDiretoStatus, saveOmieDiretoConfig, requestTableBill, cancelTableBillRequest, fetchOpenCashShift, fetchOpenCashShifts, openCashShift, registerCashMovement, fetchCashShiftSummary, closeCashShift, turnoIncerto, verifyCashSupervisor, verificarSenhaEquipe, registrarSenhaConferida, leituraFalhou, CashShiftSummary, CashShift, fetchCashShiftsHistory, CashShiftHistoryRow, fetchCashShiftAudit, CashShiftAuditEvent, fetchOpenCheckin, startCheckin, endCheckin, fetchCheckinsHistory, fetchOpenCheckinUserIds, subscribeToStoreOrderChanges, triggerPushForOrder, fetchReservationsByStore, updateReservationStatus, enqueueReceiptPrintJobs, enqueueFiscalCupomPrintJobs, printOfflineOrderTicket, fetchPrintSectors, printSectorsDoAparelho, fetchPrinterConfigs, fetchCategorySectors, createPrintSector, deletePrintSector, updateCategorySector, updateProductSector, hasActivePrinterForDestination, hasActivePrinterForDoc, fetchUsbPrinterForAutoprint, resolverUrlApi, registrarPagamentoBalcao, entregarPedidoBalcao, estornarPagamentoBalcao, iniciarMotorImpressaoDesktop, pararMotorImpressaoDesktop, createCategoryGroup, deleteCategoryGroup, updateCategoryGroupAssignment, toggleItemPriority } from '@/lib/api';
 import { buildTopLevelItems, TopLevelItem } from '@/lib/categoryGroups';
@@ -14619,34 +14620,45 @@ export const StoreModule: React.FC = () => {
             try {
                 const saved = JSON.parse(raw) as { userId?: string; storeId?: string; isUniversal?: boolean; aberto?: boolean };
                 let restoredUser: (StoreUser & { store: Store }) | null = null;
-
-                if (saved?.aberto && saved.storeId) {
-                    const store = await fetchStoreById(saved.storeId);
-                    if (store && store.is_active) restoredUser = usuarioAberto(store);
-                } else if (saved?.isUniversal && saved.userId && saved.storeId) {
-                    // Conta universal: reconstrói o usuário sintético a partir
-                    // de universal_users + stores, em vez de store_users (o id
-                    // salvo não existe nessa tabela).
-                    const [universalUser, store] = await Promise.all([
-                        fetchUniversalUserById(saved.userId),
-                        fetchStoreById(saved.storeId),
-                    ]);
-                    if (universalUser && store && store.is_active) {
-                        restoredUser = {
-                            id: universalUser.id,
-                            store_id: store.id,
-                            name: universalUser.name,
-                            email: universalUser.email,
-                            role: 'universal',
-                            must_change_password: false,
-                            permissions: universalPermissionsFor(store),
-                            store,
-                        };
+                // Erro do SERVIDOR (banco lento, 5xx) não é "usuário não existe": não dá para saber, então a sessão salva fica (25/11/2026).
+                let servidorIndeterminado = false;
+                const resolverSessao = async (): Promise<(StoreUser & { store: Store }) | null> => {
+                    let restoredUser: (StoreUser & { store: Store }) | null = null;
+                    if (saved?.aberto && saved.storeId) {
+                        const store = await fetchStoreById(saved.storeId);
+                        if (store && store.is_active) restoredUser = usuarioAberto(store);
+                    } else if (saved?.isUniversal && saved.userId && saved.storeId) {
+                        // Conta universal: reconstrói o usuário sintético a partir
+                        // de universal_users + stores, em vez de store_users (o id
+                        // salvo não existe nessa tabela).
+                        const [universalUser, store] = await Promise.all([
+                            fetchUniversalUserById(saved.userId),
+                            fetchStoreById(saved.storeId),
+                        ]);
+                        if (universalUser && store && store.is_active) {
+                            restoredUser = {
+                                id: universalUser.id,
+                                store_id: store.id,
+                                name: universalUser.name,
+                                email: universalUser.email,
+                                role: 'universal',
+                                must_change_password: false,
+                                permissions: universalPermissionsFor(store),
+                                store,
+                            };
+                        }
+                    } else if (saved?.userId) {
+                        restoredUser = await fetchStoreUserById(saved.userId);
+                        // Garçom não tem perfil: sessão antiga de garçom volta como a tela livre de Mesas.
+                        if (restoredUser?.role === 'waiter') restoredUser = usuarioAberto(restoredUser.store);
                     }
-                } else if (saved?.userId) {
-                    restoredUser = await fetchStoreUserById(saved.userId);
-                    // Garçom não tem perfil: sessão antiga de garçom volta como a tela livre de Mesas.
-                    if (restoredUser?.role === 'waiter') restoredUser = usuarioAberto(restoredUser.store);
+                    return restoredUser;
+                };
+                try {
+                    restoredUser = await comRetentativaDeServidor(resolverSessao);
+                } catch (e) {
+                    if (!ehErroServidorIndeterminado(e)) throw e;
+                    servidorIndeterminado = true;
                 }
 
                 if (restoredUser) {
@@ -14659,6 +14671,10 @@ export const StoreModule: React.FC = () => {
                     const accessible = computeAccessibleTabIds(modules, hasPermission);
                     setTab(vendaDoLinkAtual() && accessible.has('admin') ? 'admin'
                         : savedTab && (savedTab === 'producao' ? producaoAcessivel(accessible) : accessible.has(savedTab)) ? savedTab : pickInitialStoreTab(restoredUser));
+                } else if (servidorIndeterminado) {
+                    // O servidor não respondeu direito (banco lento, 5xx) mesmo depois das tentativas: NÃO apaga a sessão salva.
+                    // Cai na tela de login por ora; o próximo F5 (ou reabrir o app) tenta restaurar de novo sem pedir senha.
+                    toast.warning('O servidor está lento para responder. Sua sessão foi mantida: atualize a página em instantes.');
                 } else {
                     // Fix round final (C4, ver task-12-report.md): fetchStoreUserById/
                     // fetchUniversalUserById/fetchStoreById (lib/api.ts) já caem pro
