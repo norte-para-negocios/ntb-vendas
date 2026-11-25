@@ -7,7 +7,7 @@ import path from 'node:path'
 import pg from 'pg'
 import { PORTA_PG_LOCAL, exigirCopiaLimpa } from './base.ts'
 import type { LinhaGab, Horario, OpcaoGab } from './conta-gabarito.ts'
-import { centavosDeReais } from './conta-gabarito.ts'
+import { centavosDeReais, escolhaDeMaquininha } from './conta-gabarito.ts'
 
 export async function conectar(raiz: string, escrita = false) {
   const env = fs.readFileSync(path.join(raiz, '.local-data', 'env'), 'utf8')
@@ -25,13 +25,22 @@ export type OpcaoEscolhida = { grupo: string; nome: string; acrescimoCent: numbe
 export type ProdutoTeste = {
   id: string; nome: string; destino: string; precoCent: number; promoCent: number | null; horarios: Horario[]; escolhas: OpcaoEscolhida[]
 }
-export type LojaTeste = { id: string; slug: string; nome: string; taxaConfig: unknown; cobraTaxa: boolean; fusoHorario: string }
+export type LojaTeste = { id: string; slug: string; nome: string; taxaConfig: unknown; cobraTaxa: boolean; fusoHorario: string; /** stores.maquininhas (migration 195); vazio = loja sem escolha de maquininha. */ maquininhas: string[] }
 
 export async function lerLoja(db: Banco, slug: string): Promise<LojaTeste> {
-  const r = (await db.query('select id, slug, name, config from public.stores where slug = $1', [slug])).rows[0]
+  const r = (await db.query('select id, slug, name, config, maquininhas from public.stores where slug = $1', [slug])).rows[0]
   if (!r) throw new Error(`loja ${slug} não existe na cópia`)
   const tz = (await db.query('select timezone from public.price_schedules where store_id = $1 limit 1', [r.id])).rows[0]?.timezone ?? 'America/Bahia'
-  return { id: r.id, slug: r.slug, nome: r.name, taxaConfig: r.config?.service_fee_rate, cobraTaxa: !!r.config?.charge_service_fee, fusoHorario: tz }
+  return { id: r.id, slug: r.slug, nome: r.name, taxaConfig: r.config?.service_fee_rate, cobraTaxa: !!r.config?.charge_service_fee, fusoHorario: tz, maquininhas: r.maquininhas ?? [] }
+}
+
+/** Quantos pagamentos de cartão o robô já lançou em cada loja (alterna entre as maquininhas da loja, ver escolhaDeMaquininha). */
+const cartoesLancados = new Map<string, number>()
+/** Escolha da maquininha para o PRÓXIMO pagamento de cartão desta loja. */
+export function proximaMaquininha(loja: LojaTeste) {
+  const n = cartoesLancados.get(loja.id) ?? 0
+  cartoesLancados.set(loja.id, n + 1)
+  return escolhaDeMaquininha(loja.maquininhas, n)
 }
 
 /** Agora no fuso da loja (dia da semana 0=domingo e minutos), para o gabarito achar o preço por horário. */

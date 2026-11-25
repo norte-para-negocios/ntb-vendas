@@ -147,6 +147,27 @@ export function troco(totalCent: Dinheiro, pagamentos: Pagamento[]): Dinheiro {
   return Math.max(0, dinheiro - Math.max(0, totalCent - outros))
 }
 
+// ---- Maquininha do cartão (migration 195; botões "Maquininha" na tela de pagamento, abaixo da bandeira) ----
+/** Rótulos dos botões da maquininha, escritos aqui de propósito (o gabarito não importa o app). */
+const ROTULOS_MAQUININHA: Record<string, string> = { getnet: 'GetNet', rede: 'Rede', cielo: 'Cielo', stone: 'Stone', pagseguro: 'PagSeguro', mercadopago: 'Mercado Pago', sumup: 'SumUp' }
+export const rotuloMaquininha = (chave: string): string => ROTULOS_MAQUININHA[chave] ?? chave
+
+/** Regra do app: loja com 0 maquininhas não mostra a escolha; com 1 ela já vem marcada; com 2 ou mais o caixa TEM de escolher (senão a tela recusa).
+ *  `ordem` = quantos pagamentos de cartão o robô já lançou nesta loja: alterna entre as maquininhas da loja para exercitar todas. */
+export function escolhaDeMaquininha(lista: string[], ordem: number): { exigida: boolean; clicar: string | null; esperada: string | null } {
+  if (lista.length === 0) return { exigida: false, clicar: null, esperada: null }
+  if (lista.length === 1) return { exigida: false, clicar: null, esperada: lista[0] }
+  const escolhida = lista[ordem % lista.length]
+  return { exigida: true, clicar: escolhida, esperada: escolhida }
+}
+
+/** O que ficou gravado em `payment_details.methods[].acquirer` dos pagamentos de CARTÃO, na ordem lançada ("sem" = sem maquininha). */
+export function maquininhasDoPagamento(pd: unknown): string[] {
+  const methods = (pd as { methods?: { method?: string; acquirer?: string | null }[] } | null)?.methods
+  if (!Array.isArray(methods)) return []
+  return methods.filter((m) => m?.method === 'CREDIT' || m?.method === 'DEBIT').map((m) => m.acquirer || 'sem')
+}
+
 // ---- Formatação (tela do app: "R$ 1.234,56") ----
 export const brl = (c: Dinheiro): string => {
   const neg = c < 0

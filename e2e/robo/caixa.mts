@@ -256,9 +256,11 @@ async function abrirContaNoCaixa(cx: Ap, mesa: number) {
 type Modal = ReturnType<Page['getByRole']>
 const ROTULO_FORMA: Record<string, string> = { dinheiro: 'Dinheiro', credito: 'Crédito', debito: 'Débito', pix: 'PIX' }
 const ROTULO_BANDEIRA: Record<string, string> = { visa: 'Visa', mastercard: 'Mastercard', elo: 'Elo' }
-async function lancarPagamento(modal: Modal, f: C.FormaCaixa) {
+/** Loja com 2+ maquininhas: o cartão só lança depois de clicar numa maquininha (botões abaixo da bandeira). `maq` = a escolha da vez (null para dinheiro/PIX). */
+async function lancarPagamento(modal: Modal, f: C.FormaCaixa, maq: ReturnType<typeof G.escolhaDeMaquininha> | null = null) {
   await modal.getByRole('button', { name: ROTULO_FORMA[f.forma], exact: true }).click()
   if (f.bandeira) await modal.getByRole('button', { name: ROTULO_BANDEIRA[f.bandeira], exact: true }).click()
+  if (maq?.exigida) await modal.getByRole('button', { name: G.rotuloMaquininha(maq.clicar!), exact: true }).click()
   await modal.locator('input[type=number]').last().fill((f.valorCent / 100).toFixed(2))
   await modal.getByRole('button', { name: 'Lançar pagamento' }).click()
   await sleep(600)
@@ -302,13 +304,21 @@ async function receber(c: Cena, t: TurnoRobo, mesa: { id: string; numero: number
   const formas = formasDe(conta.total)
   const modal = await abrirContaNoCaixa(t.ap, mesa.numero)
   await c.comparar(`${t.nomeOperador}: total a receber da mesa ${mesa.numero}`, brl(conta.total), (await totalNoModal(modal)) != null ? brl((await totalNoModal(modal))!) : 'ilegível')
-  for (const f of formas) await lancarPagamento(modal, f)
+  // Cartão: a maquininha da vez (alterna entre as da loja; loja sem maquininha lança como sempre)
+  const escolhas = formas.map((f) => (f.forma === 'credito' || f.forma === 'debito') ? D.proximaMaquininha(c.lojaDb) : null)
+  for (const [i, f] of formas.entries()) await lancarPagamento(modal, f, escolhas[i])
   await modal.getByRole('button', { name: 'Finalizar mesa' }).click()
   await sleep(opcoes.offline ? 2500 : 4000)
   await fecharJanelas(t.ap)
   if (!opcoes.offline) {
     const gravou = Number((await c.db.query(`select count(*) c from public.orders o where o.table_id = $1 and o.payment_details->>'cash_shift_id' = $2::text`, [mesa.id, t.id])).rows[0].c)
     if (!gravou) throw new Error(`pagamento da mesa ${mesa.numero} não foi gravado no turno`)
+    // a maquininha de cada pagamento de cartão gravada em payment_details.methods[].acquirer
+    const esperadas = escolhas.filter((e) => e != null).map((e) => e!.esperada ?? 'sem')
+    if (esperadas.length) {
+      const pd = (await D.pagamentoDaMesa(c.db, mesa.id))[0]?.payment_details
+      await c.comparar(`${t.nomeOperador}: maquininha dos cartões da mesa ${mesa.numero}`, esperadas.join(','), G.maquininhasDoPagamento(pd).join(','))
+    }
   }
   const canc = cancelados.map((i) => D.linhaGab(i.produto, i.qtd))
   const cancCent = canc.reduce((s, l) => s + G.precoUnitarioDaLinha(l, ag) * l.quantidade, 0)

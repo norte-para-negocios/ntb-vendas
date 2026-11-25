@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   precoDoProduto, adicionaisCobrados, totalDaLinha, subtotal, taxaDaLoja, taxaDeServico, descontoDoCupom, contaDaMesa,
-  dividirIgual, dividirPorPessoa, faltaPagar, troco, brl, centavosDeTexto, type Agora, type LinhaGab,
+  dividirIgual, dividirPorPessoa, faltaPagar, troco, brl, centavosDeTexto, escolhaDeMaquininha, maquininhasDoPagamento, rotuloMaquininha, type Agora, type LinhaGab,
 } from './conta-gabarito.ts'
 
 const SEG_12H: Agora = { dia: 1, minutos: 12 * 60 }
@@ -138,4 +138,29 @@ test('formatação: 123456 -> 1.234,56; 5 -> 0,05; leitura de "R$ 1.234,56" e de
   assert.equal(centavosDeTexto('Total R$ 1.234,56 ok'), 123456)
   assert.equal(centavosDeTexto('R$ 46,20'), 4620)
   assert.equal(centavosDeTexto('sem valor'), null)
+})
+
+// ---- maquininha do cartão (migration 195): 0 = nada muda; 1 = já vem marcada; 2+ = o caixa precisa escolher ----
+test('maquininha: loja sem nenhuma não exige escolha e não grava maquininha', () => {
+  assert.deepEqual(escolhaDeMaquininha([], 0), { exigida: false, clicar: null, esperada: null })
+  assert.deepEqual(escolhaDeMaquininha([], 5), { exigida: false, clicar: null, esperada: null })
+})
+test('maquininha: loja com uma só não exige clique e grava essa', () => {
+  assert.deepEqual(escolhaDeMaquininha(['getnet'], 0), { exigida: false, clicar: null, esperada: 'getnet' })
+  assert.deepEqual(escolhaDeMaquininha(['getnet'], 3), { exigida: false, clicar: null, esperada: 'getnet' })
+})
+test('maquininha: loja com duas ou mais exige o clique e alterna entre as da loja a cada pagamento de cartão', () => {
+  assert.deepEqual(escolhaDeMaquininha(['getnet', 'rede'], 0), { exigida: true, clicar: 'getnet', esperada: 'getnet' })
+  assert.deepEqual(escolhaDeMaquininha(['getnet', 'rede'], 1), { exigida: true, clicar: 'rede', esperada: 'rede' })
+  assert.deepEqual(escolhaDeMaquininha(['getnet', 'rede'], 2), { exigida: true, clicar: 'getnet', esperada: 'getnet' })
+  assert.equal(escolhaDeMaquininha(['getnet', 'rede', 'stone'], 5).clicar, 'stone')
+})
+test('maquininha: rótulo do botão (o que o caixa clica) e chave desconhecida cai na própria chave', () => {
+  assert.equal(rotuloMaquininha('getnet'), 'GetNet'); assert.equal(rotuloMaquininha('mercadopago'), 'Mercado Pago'); assert.equal(rotuloMaquininha('xyz'), 'xyz')
+})
+test('maquininha gravada: só crédito e débito entram, na ordem; sem acquirer vira "sem"; PIX e dinheiro ficam de fora', () => {
+  const pd = { methods: [{ method: 'CREDIT', brand: 'visa', acquirer: 'rede' }, { method: 'PIX' }, { method: 'DEBIT', brand: 'mastercard' }, { method: 'CASH', acquirer: 'getnet' }] }
+  assert.deepEqual(maquininhasDoPagamento(pd), ['rede', 'sem'])
+  assert.deepEqual(maquininhasDoPagamento({}), [])
+  assert.deepEqual(maquininhasDoPagamento(null), [])
 })

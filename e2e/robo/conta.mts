@@ -507,12 +507,21 @@ async function abrirContaNoCaixa(cai: Ap, alvo: { mesa: number } | { aguardando:
   return modal
 }
 const aba = async (modal: ReturnType<Page['getByRole']>, nome: string, a: Ap) => { await modal.getByRole('button', { name: nome, exact: true }).first().click().catch(() => a.page.getByText(nome, { exact: true }).first().click()); await sleep(700) }
-async function lancarPagamento(modal: ReturnType<Page['getByRole']>, metodo: string, bandeira: string | null, valor: string) {
+/** Loja com 2+ maquininhas: o app recusa o cartão sem a maquininha ("Escolha a maquininha antes de lançar o pagamento."). Aqui o robô tenta primeiro
+ *  sem escolher (a tela tem de recusar), depois clica na maquininha da vez e lança. Devolve se a recusa apareceu (null = a loja não exige). */
+async function lancarPagamento(modal: ReturnType<Page['getByRole']>, metodo: string, bandeira: string | null, valor: string, maq: ReturnType<typeof G.escolhaDeMaquininha> | null = null): Promise<boolean | null> {
   await modal.getByRole('button', { name: metodo, exact: true }).click()
   if (bandeira) await modal.getByRole('button', { name: bandeira, exact: true }).click()
   await modal.locator('input[type=number]').last().fill(valor)
+  let recusou: boolean | null = null
+  if (maq?.exigida) {
+    await modal.getByRole('button', { name: 'Lançar pagamento' }).click()
+    recusou = await modal.page().getByText('Escolha a maquininha antes de lançar o pagamento.').first().waitFor({ state: 'visible', timeout: 4000 }).then(() => true, () => false)
+    await modal.getByRole('button', { name: G.rotuloMaquininha(maq.clicar!), exact: true }).click()
+  }
   await modal.getByRole('button', { name: 'Lançar pagamento' }).click()
   await sleep(600)
+  return recusou
 }
 
 async function recebimentos(c: Cena, cai: Ap, lgC: Login, m1: { id: string; numero: number }, itens: { produto: D.ProdutoTeste; qtd: number }[], A: D.ProdutoTeste, B: D.ProdutoTeste, Cp: D.ProdutoTeste) {
@@ -611,7 +620,9 @@ async function recebimentos(c: Cena, cai: Ap, lgC: Login, m1: { id: string; nume
     const faltaDin = resto.total - credito - pix
     const entregue = Math.ceil(faltaDin / 1000) * 1000 + 1000 // arredonda para cima em R$ 10 e dá mais R$ 10
     const pagos: G.Pagamento[] = [{ forma: 'credito', valorCent: credito }, { forma: 'pix', valorCent: pix }, { forma: 'dinheiro', valorCent: entregue }]
-    await lancarPagamento(modal, 'Crédito', 'Visa', (credito / 100).toFixed(2))
+    const maq = D.proximaMaquininha(lojaDb)
+    const recusou = await lancarPagamento(modal, 'Crédito', 'Visa', (credito / 100).toFixed(2), maq)
+    if (maq.exigida) await c.comparar('cartão sem maquininha escolhida é recusado (loja com 2+ maquininhas)', 'recusou', recusou ? 'recusou' : 'aceitou sem maquininha')
     await lancarPagamento(modal, 'PIX', null, (pix / 100).toFixed(2))
     await lancarPagamento(modal, 'Dinheiro', null, (entregue / 100).toFixed(2))
     await c.comparar('troco mostrado (dinheiro com crédito e PIX)', brl(G.troco(resto.total, pagos)), txtCent(await trocoNoModal(modal), 'sem troco na tela'))
@@ -619,6 +630,7 @@ async function recebimentos(c: Cena, cai: Ap, lgC: Login, m1: { id: string; nume
     const peds = await D.pagamentoDaMesa(db, m1.id)
     const pd = peds[0]?.payment_details ?? {}
     await c.comparar('pagamento gravado: total da conta', brl(resto.total), pd.total != null ? brl(G.centavosDeReais(pd.total)) : 'sem total gravado')
+    await c.comparar('pagamento gravado: maquininha do cartão', G.maquininhasDoPagamento({ methods: [{ method: 'CREDIT', acquirer: maq.esperada }] }).join(','), G.maquininhasDoPagamento(pd).join(','))
     const din = (pd.methods ?? []).filter((x: any) => x.method === 'CASH').reduce((s: number, x: any) => s + G.centavosDeReais(x.amount), 0)
     await c.comparar('pagamento gravado: dinheiro líquido (sem o troco)', brl(faltaDin), brl(din))
     const lm = await D.linhaDaMesa(db, m1.id)
