@@ -56,6 +56,7 @@ export const RelatoriosPainel: React.FC<{ storeId: string; storeName: string; st
   const [grupos, setGrupos] = useState<CategoryGroup[]>([]);
   const [carregando, setCarregando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
+  const [tentativa, setTentativa] = useState(0);
   const [aba, setAba] = useState<Aba>('geral');
   const [lista, setLista] = useState<{ titulo: string; contas: ContaResumo[] } | null>(null);
   const [gerando, setGerando] = useState(false);
@@ -94,7 +95,7 @@ export const RelatoriosPainel: React.FC<{ storeId: string; storeName: string; st
         setErro(e instanceof Error && e.message === 'periodo-longo' ? 'Escolha no máximo 366 dias.' : 'Não consegui carregar as vendas. Confira a internet e tente de novo.');
       })
       .finally(() => { if (meu === pedido.current) setCarregando(false); });
-  }, [storeId, periodo.de, periodo.ate]);
+  }, [storeId, periodo.de, periodo.ate, tentativa]);
 
   // Atividade, exceções e ponto só quando a aba Equipe (ou uma pessoa) é aberta: períodos longos pesam.
   const equipeVisivel = aba === 'equipe' || !!pessoaAberta;
@@ -183,8 +184,8 @@ export const RelatoriosPainel: React.FC<{ storeId: string; storeName: string; st
             <p className="text-[13px] text-[var(--text-muted)]">{periodo.rotulo === rotuloDoPeriodo(periodo.de, periodo.ate) ? periodo.rotulo : `${periodo.rotulo} · ${rotuloDoPeriodo(periodo.de, periodo.ate)}`}{carregando ? ' · carregando…' : ''}</p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button onClick={() => pdf(undefined, 'Relatório completo')} disabled={carregando}><FileText size={16} /> PDF completo</Button>
-            <Button variant="secondary" onClick={excel} isLoading={gerando} disabled={carregando}><Download size={16} /> Excel</Button>
+            <Button onClick={() => pdf(undefined, 'Relatório completo')} disabled={carregando || !!erro}><FileText size={16} /> PDF completo</Button>
+            <Button variant="secondary" onClick={excel} isLoading={gerando} disabled={carregando || !!erro}><Download size={16} /> Excel</Button>
           </div>
         </div>
         <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Período">
@@ -243,6 +244,13 @@ export const RelatoriosPainel: React.FC<{ storeId: string; storeName: string; st
         ))}
       </div>
 
+      {/* 26/11/2026 (robô de faturamento): com erro, os cartões mostravam R$ 0,00 (ou o período anterior) logo abaixo do aviso. Sem números até carregar de verdade. */}
+      {erro && !carregando ? (
+        <Card className="p-6 flex flex-wrap items-center gap-3 text-[15px] text-[var(--text-muted)]">
+          <span className="flex-1">Os números deste período não foram carregados.</span>
+          <Button variant="secondary" onClick={() => setTentativa((t) => t + 1)}>Tentar de novo</Button>
+        </Card>
+      ) : (
       <div className={carregando ? 'opacity-60 pointer-events-none u-motion' : 'u-motion'}>
         {aba === 'geral' && <AbaVisaoGeral {...propsAba} />}
         {aba === 'produtos' && <AbaProdutos {...propsAba} />}
@@ -253,6 +261,7 @@ export const RelatoriosPainel: React.FC<{ storeId: string; storeName: string; st
         )}
         {aba === 'contas' && <AbaContas {...propsAba} />}
       </div>
+      )}
 
       <ListaDetalhe titulo={lista?.titulo ?? null} contas={lista?.contas ?? []} meta={meta(lista?.titulo)} onClose={() => setLista(null)} />
       <PessoaDetalhe key={pessoa?.nome ?? 'nenhuma'} pessoa={pessoa} indice={pessoa ? equipe.pessoas.indexOf(pessoa) : 0} linha={linhaPessoa} periodoLabel={rotuloDoPeriodo(periodo.de, periodo.ate)}

@@ -41,6 +41,7 @@ import { RelatorioMenu } from './RelatorioMenu';
 import { StaffOfflineBanner } from '@/components/StaffOfflineBanner';
 import { canUndo } from '@/lib/undoGuard';
 import { subtituloHistorico, nomeArquivoHistorico, type FiltrosHistorico } from '@/lib/reports/historicoRotulos';
+import { carregarHistorico, type FalhaHistorico } from '@/lib/reports/carregarHistorico';
 import { applySalesFilters, describeFilters, filtrarPorPeriodoDoPagamento, EMPTY_FILTERS, type SalesFilters } from '@/lib/reports/salesFilters';
 import { completarFormas, completarCartoes, ticketMedio } from '@/lib/caixaResumo';
 import { resolveCancelReasons } from '@/lib/excecoes';
@@ -12381,7 +12382,9 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
     // cache offline (fora de escopo — não faz sentido cachear
     // relatório/gestão, só o fluxo operacional), a correção certa aqui é
     // avisar explicitamente que é falta de conexão, não perda de dado.
-    const [salesDataUnavailableOffline, setSalesDataUnavailableOffline] = useState(false);
+    // 26/11/2026 (robô de faturamento): erro do SERVIDOR (tempo esgotado, API fora) também zerava tudo sem aviso. Agora
+    // qualquer falha vira aviso ('rede' ou 'servidor') e a lista anterior fica como estava (lib/reports/carregarHistorico.ts).
+    const [falhaVendas, setFalhaVendas] = useState<FalhaHistorico | null>(null);
     const [selectedOrderDetails, setSelectedOrderDetails] = useState<Order | null>(null);
 
     // Filters
@@ -12417,17 +12420,16 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
 
     const loadSales = async (opts?: { silent?: boolean }) => {
         if (!opts?.silent) setIsLoading(true);
-        let wasNetworkError = false;
-        const [data, sessions, ratingsData] = await Promise.all([
-            fetchVendasPorConta(storeId, undefined, undefined, (e) => { if (isNetworkError(e)) wasNetworkError = true; }),
+        const [carga, sessions, ratingsData] = await Promise.all([
+            carregarHistorico((onError) => fetchVendasPorConta(storeId, undefined, undefined, onError)),
             fetchTableSessions(storeId),
             fetchOrderRatings(storeId),
         ]);
-        setSales(data);
-        setSalesLoaded(!wasNetworkError);
+        if (carga.vendas) setSales(carga.vendas);
+        setSalesLoaded(!carga.falha);
         setTableSessions(sessions);
         setRatings(ratingsData);
-        setSalesDataUnavailableOffline(wasNetworkError);
+        setFalhaVendas(carga.falha);
         setIsLoading(false);
     };
 
@@ -12823,12 +12825,21 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
                             transition={{ duration: 0.12, ease: 'easeOut' }}
                         >
 
-            {salesDataUnavailableOffline && (activeTab === 'dashboard' || activeTab === 'sales') && (
+            {falhaVendas === 'rede' && (activeTab === 'dashboard' || activeTab === 'sales') && (
                 <div className="mb-4 rounded-[14px] bg-[var(--surface)] shadow-[var(--shadow-sm)] px-4 py-3 flex items-start gap-2.5">
                     <WifiOff size={18} className="text-[var(--warn)] shrink-0 mt-0.5" />
                     <p className="text-[15px] text-[var(--text)]">
                         Sem conexão — não deu pra carregar os números reais agora (os valores abaixo NÃO refletem o dia). Isso não apaga nenhuma venda: assim que a internet voltar, é só recarregar esta tela.
                     </p>
+                </div>
+            )}
+            {falhaVendas === 'servidor' && (activeTab === 'dashboard' || activeTab === 'sales') && (
+                <div role="alert" className="mb-4 rounded-[14px] bg-[var(--surface)] shadow-[var(--shadow-sm)] px-4 py-3 flex items-start gap-2.5">
+                    <AlertTriangle size={18} className="text-[var(--err)] shrink-0 mt-0.5" />
+                    <p className="flex-1 text-[15px] text-[var(--text)]">
+                        O servidor não respondeu a tempo e as vendas não foram carregadas (os valores abaixo NÃO refletem as vendas). Nenhuma venda foi apagada: tente de novo em instantes.
+                    </p>
+                    <Button variant="secondary" onClick={() => loadSales()} disabled={isLoading}><RefreshCw size={15} /> Tentar de novo</Button>
                 </div>
             )}
 
