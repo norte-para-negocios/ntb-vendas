@@ -274,21 +274,41 @@ const CP850 = { 'á':0xA0,'é':0x82,'í':0xA1,'ó':0xA2,'ú':0xA3,'à':0x85,'è'
 // colunasDaComanda) sai em LETRA DUPLA — pedido da cozinha do Sertão (29/09: "fonte pequena").
 // Mesmos prefixos de lib/tamanhoLetra.ts (PREFIXOS_TAMANHO): Pequeno, Médio, Grande.
 const TAMANHOS_ESC = ['\x1d!\x00', '\x1d!\x01', '\x1bM\x01\x1d!\x11'];
+// QR Code nativo (GS ( k, modelo 2), 01/12/2026: cupom fiscal completo na impressora de rede (lib/fiscal/cupomTexto.ts
+// põe a URL numa linha `@@QR@@<url>`). Centralizado, módulo 5 no 80 mm e 4 no 58 mm, correção M. Igual ao
+// lib/impressaoDireta/escpos.ts (`qrEscPos`), testado byte a byte em scripts/testes/cupomFiscalRede.test.ts.
+const MARCADOR_QR = '@@QR@@';
+function qrEscPos(url, paperWidthMm) {
+  const dados = Array.from(String(url), (ch) => { const c = ch.codePointAt(0); return c < 128 ? c : 0x3F; });
+  const n = dados.length + 3;
+  return [
+    0x1B, 0x61, 0x01,
+    0x1D, 0x28, 0x6B, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00,
+    0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, colunasDoPapel(paperWidthMm) === 48 ? 5 : 4,
+    0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x45, 0x31,
+    0x1D, 0x28, 0x6B, n & 0xFF, (n >> 8) & 0xFF, 0x31, 0x50, 0x30, ...dados,
+    0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x51, 0x30,
+    0x1B, 0x61, 0x00,
+  ];
+}
 function toEscPos(content, paperWidthMm) {
   const texto = String(content).replace(/[\u2013\u2014]/g, '-').replace(/\u2026/g, '...').replace(/\r/g, '');
-  const maior = texto.split('\n').reduce((m, l) => Math.max(m, l.length), 0);
+  const maior = texto.split('\n').filter((l) => !l.startsWith(MARCADOR_QR)).reduce((m, l) => Math.max(m, l.length), 0);
   // Pedido com tamanho de letra escolhido pela loja (lib/tamanhoLetra.ts, 01/12/2026): o texto já começa com o comando
   // ESC/POS do tamanho, então não liga a letra dupla automática.
   const comTamanho = TAMANHOS_ESC.some((p) => texto.startsWith(p));
   const letraDupla = !comTamanho && maior > 0 && maior <= colunasDoPapel(paperWidthMm) / 2;
   const out = [0x1B, 0x40, 0x1B, 0x74, 0x02, 0x1B, 0x61, 0x00, 0x1B, 0x45, 0x01];
   if (letraDupla) out.push(0x1D, 0x21, 0x11);
-  for (const ch of texto) {
-    const c = ch.codePointAt(0);
-    if (c === 10) out.push(0x0A);
-    else if (c < 128) out.push(c);
-    else out.push(CP850[ch] !== undefined ? CP850[ch] : 0x3F);
-  }
+  texto.split('\n').forEach((linha, i) => {
+    if (i > 0) out.push(0x0A);
+    if (linha.startsWith(MARCADOR_QR)) { out.push(...qrEscPos(linha.slice(MARCADOR_QR.length), paperWidthMm)); return; }
+    for (const ch of linha) {
+      const c = ch.codePointAt(0);
+      if (c < 128) out.push(c);
+      else out.push(CP850[ch] !== undefined ? CP850[ch] : 0x3F);
+    }
+  });
   out.push(0x0A, 0x0A, 0x0A, 0x0A, 0x1D, 0x56, 0x42, 0x00); // avanca e corta
   return Buffer.from(out);
 }
@@ -904,4 +924,4 @@ async function listarImpressorasLocais() {
   return { hostname: os.hostname(), impressoras: nomesLocais };
 }
 
-module.exports = { start, stop, folgaDaImpressora, detectNetworkPrinters, toEscPos, printDirectNetwork: printViaNetwork, printDirectUsb, resolverAlvoUsb, listarImpressorasLocais, resolverNomeLocal };
+module.exports = { start, stop, folgaDaImpressora, detectNetworkPrinters, toEscPos, qrEscPos, printDirectNetwork: printViaNetwork, printDirectUsb, resolverAlvoUsb, listarImpressorasLocais, resolverNomeLocal };

@@ -3,6 +3,7 @@
 // Teste: scripts/testes/impressaoDiretaAparelho.test.ts compara byte a byte com o do Windows.
 
 import { temPrefixoDeTamanho } from '@/lib/tamanhoLetra';
+import { MARCADOR_QR } from '@/lib/fiscal/cupomTexto';
 
 const CP850: Record<string, number> = {
   'á': 0xA0, 'é': 0x82, 'í': 0xA1, 'ó': 0xA2, 'ú': 0xA3, 'à': 0x85, 'è': 0x8A, 'ã': 0xC6, 'õ': 0xE4, 'â': 0x83, 'ê': 0x88, 'ô': 0x93, 'ç': 0x87, 'ü': 0x81,
@@ -11,19 +12,37 @@ const CP850: Record<string, number> = {
 
 export const colunasDoPapel = (mm?: number | null) => (mm === 58 || mm === 48 ? 32 : 48);
 
-/** init, CP850, alinhado à esquerda, negrito; pedido estreito sai em letra dupla; avança e corta. */
+/** QR Code nativo (GS ( k, modelo 2), centralizado; igual ao `qrEscPos` do app do Windows. Ver lib/fiscal/cupomTexto.ts. */
+export function qrEscPos(url: string, paperWidthMm?: number | null): number[] {
+  const dados = Array.from(String(url), (ch) => { const c = ch.codePointAt(0)!; return c < 128 ? c : 0x3F; });
+  const n = dados.length + 3;
+  return [
+    0x1B, 0x61, 0x01,
+    0x1D, 0x28, 0x6B, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00,
+    0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, colunasDoPapel(paperWidthMm) === 48 ? 5 : 4,
+    0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x45, 0x31,
+    0x1D, 0x28, 0x6B, n & 0xFF, (n >> 8) & 0xFF, 0x31, 0x50, 0x30, ...dados,
+    0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x51, 0x30,
+    0x1B, 0x61, 0x00,
+  ];
+}
+
+/** init, CP850, alinhado à esquerda, negrito; pedido estreito sai em letra dupla; linha `@@QR@@<url>` vira QR; avança e corta. */
 export function toEscPos(content: string, paperWidthMm?: number | null): Uint8Array {
   const texto = String(content).replace(/[–—]/g, '-').replace(/…/g, '...').replace(/\r/g, '');
-  const maior = texto.split('\n').reduce((m, l) => Math.max(m, l.length), 0);
+  const maior = texto.split('\n').filter((l) => !l.startsWith(MARCADOR_QR)).reduce((m, l) => Math.max(m, l.length), 0);
   const letraDupla = !temPrefixoDeTamanho(texto) && maior > 0 && maior <= colunasDoPapel(paperWidthMm) / 2; // ver lib/tamanhoLetra.ts
   const out = [0x1B, 0x40, 0x1B, 0x74, 0x02, 0x1B, 0x61, 0x00, 0x1B, 0x45, 0x01];
   if (letraDupla) out.push(0x1D, 0x21, 0x11);
-  for (const ch of texto) {
-    const c = ch.codePointAt(0)!;
-    if (c === 10) out.push(0x0A);
-    else if (c < 128) out.push(c);
-    else out.push(CP850[ch] !== undefined ? CP850[ch] : 0x3F);
-  }
+  texto.split('\n').forEach((linha, i) => {
+    if (i > 0) out.push(0x0A);
+    if (linha.startsWith(MARCADOR_QR)) { out.push(...qrEscPos(linha.slice(MARCADOR_QR.length), paperWidthMm)); return; }
+    for (const ch of linha) {
+      const c = ch.codePointAt(0)!;
+      if (c < 128) out.push(c);
+      else out.push(CP850[ch] !== undefined ? CP850[ch] : 0x3F);
+    }
+  });
   out.push(0x0A, 0x0A, 0x0A, 0x0A, 0x1D, 0x56, 0x42, 0x00);
   return Uint8Array.from(out);
 }
