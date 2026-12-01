@@ -66,7 +66,7 @@ export class Dispositivo {
     page.on('console', (m) => { if (m.type() === 'error') guarda('console', m.text()); });
     page.on('pageerror', (e) => guarda('pageerror', e.message));
     page.on('requestfailed', (r) => { const f = r.failure()?.errorText || ''; if (!/ERR_ABORTED|NS_BINDING_ABORTED/.test(f)) guarda('requestfailed', `${r.method()} ${r.url().slice(0, 140)} ${f}`); });
-    page.on('response', (r) => { if (r.status() >= 400 && !/_next\/|favicon|\.map$/.test(r.url())) guarda('http', `${r.status()} ${r.request().method()} ${r.url().slice(0, 160)}`, { status: r.status() }); });
+    page.on('response', (r) => { if (r.status() >= 400 && !/_next\/|favicon|\.map$/.test(r.url())) guarda('http', `${r.status()} ${r.request().method()} ${r.url().slice(0, 160)}`, { status: r.status(), comToken: /"p_token"\s*:\s*"/.test(r.request().postData() || '') }); });
   }
   marcaDocs() { return this.docs.length; }
   docsDesde(marca, tipo) { return this.docs.slice(marca).filter((d) => !tipo || d.tipo === tipo); }

@@ -8,6 +8,7 @@
 //
 // Regras duras: nunca o Sertão; sem nota fiscal real; sem Omie real; Estoque sempre MOCKADO por servidor local; sem migrations.
 // O banco que o app usa É o de produção (Contabo): por isso tudo é restrito à ZZ, marcado "QA Portao" e removido no fim.
+import { SQL_SEM_198, esperadosPela198 } from './lib/esperados198.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { RAIZ, ZZ, DONANA, carregarPlaywright, senhaAleatoria, consulta } from './lib/common.mjs';
@@ -1224,7 +1225,12 @@ async function secErrosDeConsole(C) {
   // 409 no print_jobs é a fila barrando a duplicata de propósito (índice único do dedupe); aparece no console do navegador, não é falha.
   const esperado = (e) => (e.tipo === 'http' || e.tipo === 'console') && /print_jobs/.test(e.texto) && /409/.test(e.texto) || (e.tipo === 'console' && /status of 409/.test(e.texto)) || (e.tipo === 'http' && e.status === 409 && /print_jobs/.test(e.texto));
   const ruidoDoNavegador = (e) => /Blocked call to navigator\.vibrate/.test(e.texto); // intervenção do Chrome (vibração sem toque na tela), não é erro do app
-  const reais = lista.filter((e) => !esperado(e) && !ruidoDoNavegador(e));
+  // 198 desfeita no banco (01/12/2026): o 404 da 1ª tentativa nas funções novas é esperado (o app cai no caminho antigo).
+  // Confere no banco AGORA; com a 198 aplicada, esses 404 voltam a reprovar. Ver lib/esperados198.mjs.
+  let sem198 = false;
+  try { sem198 = String(await C.amb.sql(SQL_SEM_198)).trim().split('\n').pop() === 't'; } catch { sem198 = false; }
+  const da198 = esperadosPela198(lista, sem198);
+  const reais = lista.filter((e) => !esperado(e) && !ruidoDoNavegador(e) && !da198.has(e));
   try { fs.writeFileSync(path.join(SAIDA, 'erros-console.txt'), lista.map((e) => `${e.nome} | ${e.tipo} | ${e.texto} | ${e.url}`).join('\n')); } catch { /* sem arquivo */ }
   const resumo = (arr) => { const c = {}; arr.forEach((e) => { const k = `${e.tipo}: ${e.texto.slice(0, 140)}`; c[k] = (c[k] ?? 0) + 1; }); return Object.entries(c).map(([k, v]) => `${v}x ${k}`).join('\n   '); };
   await rel.passo(`nenhum erro de console, de script (pageerror) nem de rede (HTTP >= 400, requisição falha) em todos os aparelhos do teste`, async () => {
@@ -1232,6 +1238,8 @@ async function secErrosDeConsole(C) {
   });
   const dup = lista.filter(esperado).length;
   if (dup) console.log(`  (informativo: ${dup} resposta(s) 409 da fila de impressão = duplicata barrada pelo índice único, esperado)`);
+  if (da198.size) console.log(`  (informativo: ${da198.size} erro(s) 404 da 1ª tentativa nas funções novas da 198, que não está no banco; o app caiu no caminho antigo, esperado)`);
+  else if (!sem198) console.log('  (informativo: a 198 está no banco ou não deu para conferir: 404 de função nova reprova normalmente)');
 }
 
 main().catch((e) => { console.error(e); process.exitCode = 1; });
