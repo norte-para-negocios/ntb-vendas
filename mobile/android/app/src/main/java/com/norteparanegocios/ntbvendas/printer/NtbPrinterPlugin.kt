@@ -2,6 +2,7 @@ package com.norteparanegocios.ntbvendas.printer
 
 import android.content.Context
 import android.os.Build
+import android.util.Base64
 import android.print.PrintAttributes
 import android.print.PrintManager
 import android.webkit.WebView
@@ -11,6 +12,9 @@ import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.concurrent.Executors
 
 // Ponto único de decisão "qual impressora este aparelho tem": olha
 // Build.MANUFACTURER (Sunmi sempre reporta "SUNMI" aqui, confirmado na
@@ -97,6 +101,44 @@ class NtbPrinterPlugin : Plugin() {
             } catch (e: Exception) {
                 call.reject(e.message ?: "Falha ao preparar a impressao.")
             }
+        }
+    }
+
+    // Impressora térmica de REDE (porta 9100, RAW), 01/12/2026: o tablet/celular imprime direto, sem o computador.
+    // Uma conexão por chamada, numa fila de UMA thread (nunca duas conexões ao mesmo tempo nesta impressora a partir
+    // deste aparelho, nunca rajada). `conectou=false` = a conexão nem abriu (o trabalho pode ir para outro aparelho).
+    // `enviou=true` assim que os bytes saíram: um erro depois disso (impressora barata
+    // que derruba a conexão em vez de fechar) conta como impresso, para o papel não sair duas vezes (mesma regra do
+    // app do Windows, desktop/electron/print-engine.js printViaNetwork).
+    private val filaTcp = Executors.newSingleThreadExecutor()
+
+    @PluginMethod
+    fun sendTcp(call: PluginCall) {
+        val ip = call.getString("ip")
+        val porta = call.getInt("port") ?: 9100
+        val b64 = call.getString("base64")
+        val timeout = (call.getInt("timeoutMs") ?: 5000).coerceIn(500, 15000)
+        if (ip.isNullOrBlank() || b64 == null) { call.reject("Parametros 'ip' e 'base64' sao obrigatorios."); return }
+        filaTcp.execute {
+            val r = JSObject()
+            var enviou = false
+            var conectou = false
+            try {
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                Socket().use { s ->
+                    s.connect(InetSocketAddress(ip, porta), timeout)
+                    conectou = true
+                    s.soTimeout = timeout
+                    s.getOutputStream().apply { write(bytes); flush() }
+                    enviou = true
+                    try { s.shutdownOutput() } catch (_: Exception) {}
+                }
+                r.put("ok", true); r.put("enviou", true); r.put("conectou", true)
+            } catch (e: Exception) {
+                r.put("ok", false); r.put("enviou", enviou); r.put("conectou", conectou)
+                r.put("erro", e.message ?: e.javaClass.simpleName)
+            }
+            call.resolve(r)
         }
     }
 }

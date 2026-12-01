@@ -2963,3 +2963,34 @@ resto (nada é inserido na conta aguardando; `ntb.dividindo_item` deixa o resto 
 
 Antes de rodar, alterar ou commitar um robô, a cópia local ou as travas, leia `docs/robos/regras.md` (regras que não se negociam) e, para o robô em questão, a seção de `docs/robos/README.md`.
 Antes de commitar qualquer coisa neste repositório: `npm run check`.
+
+## Tablet e celular imprimem direto na impressora de rede (01/12/2026, app Android 1.0.54)
+Pedido do dono (Joy Sushi Bar): tablet/celular imprimem nas térmicas de rede (porta 9100) sem depender do computador do caixa,
+configurável pela casa, e nunca o mesmo papel duas vezes. Spec: `.scratch/tablet-imprime-direto/spec.md` (pasta central).
+- **Chaves** (as duas): da loja `stores.config.aparelhos_imprimem_direto` (desligada por padrão) e do aparelho "Este aparelho
+  imprime" (`localStorage ntb-aparelho-imprime:<loja>`). Cartão `AparelhosImprimemCard` em Configurações > Impressão; a parte
+  do aparelho só aparece no app do Android.
+- **Identidade**: o Android continua com `electronApp.isElectron = true`, mas ganhou `plataforma: 'android'` e manda
+  `x-ntb-dispositivo: android` (antes mandava `pc` e passava por cima da trava da 188: agora, com PC 1.2.115+ ligado, o tablet
+  não cria trabalho de pedido; o PC cria).
+- **Motor do aparelho** (`lib/impressaoDireta/motorAparelho.ts`, ligado por `electronApp.startPrintEngine` no Android →
+  `lib/impressaoDireta/aparelho.ts`): só impressoras de rede; reserva com o MESMO PATCH condicional do PC; **computador tem
+  prioridade** (decisão do dono): com o PC dando sinal em `print_agent_status`, o aparelho só pega trabalho pendente há mais de
+  15 s (relógio do próprio aparelho); não conectou = devolve à fila (`printing`→`pending`, condicional) e pausa 60 s naquela
+  impressora; bytes saíram = `done`, nunca repete. ESC/POS em `lib/impressaoDireta/escpos.ts` (igual ao do Windows, testado
+  byte a byte). Plugin nativo `NtbPrinter.sendTcp` (uma conexão por vez, fila de 1 thread).
+- **PC** (`print-engine.js`, pede app Windows novo): trabalho de impressora de rede que NEM CONECTOU (`semConexao`: timeout,
+  recusada, sem rota) volta à fila para outro computador ou tablet imprimir, e esta máquina dá folga crescente naquela
+  impressora (`folgaDaImpressora`: 1, 2, 4, até 5 min; zera ao imprimir). Conectou e falhou ao mandar continua `error`.
+  Motivo (Joy, 01/12): 2 PCs logados, NTBPC02 fora da rede das impressoras ganhava a reserva e o pedido sumia (4 vezes).
+  Ninguém alcançando a impressora: o trabalho fica pendente e vira erro pela varredura de 30 min (antes: erro na hora).
+  Corrigido de passagem: impressora que recebe os bytes e demora > 5 s para fechar virava "pode repetir" (papel 2x).
+- O aparelho segue a mesma regra (`conectou` no retorno do plugin): não conectou = devolve com folga crescente; conectou e
+  falhou ao mandar = `error`.
+- **Sem internet** (`lib/impressaoDireta/semInternet.ts`): Windows direto; Android manda ao computador da rede (`/imprimir`) e
+  só imprime direto (marcas `offline:`) se nenhum computador aceitar. Buraco dos 2 PCs: o celular manda `ja` (PCs já tentados)
+  e o PC seguinte não imprime se um deles tem o pedido (`separarPedidosDoCelular` em `lan-peer.js`, pede app Windows novo).
+- `print-agent`: reserva condicional (`print-agent/reserva.js`); antes podia imprimir junto com o app do Windows.
+- Testes: `scripts/testes/impressaoDiretaAparelho.test.ts` (dois aparelhos + PC disputando 30 trabalhos = 1 papel cada,
+  prioridade do PC, aparelho fora da rede, erro depois de enviar, sem internet, 2 PCs, print-agent).
+- Na loja: o aparelho precisa estar no Wi-Fi das impressoras (Joy: 192.168.1.x; a rede ON 10.217.50.x não alcança).

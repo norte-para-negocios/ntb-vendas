@@ -102,6 +102,7 @@ import { calculateServiceFee, calculateOrderTotal, vendaTemCobranca, calculateCh
 import { decomporVenda, configTaxaDaLoja, cortesiaDaVenda, instanteNoHistorico } from '@/lib/faturamento';
 import { mesasComFila } from '@/lib/offline/pendingOrders';
 import { iniciarRedeLocal, imprimirPeloComputador } from '@/lib/offline/rede';
+import { imprimirPedidoSemInternet, plataformaAtual } from '@/lib/impressaoDireta/semInternet';
 import type { TicketCelular } from '@/lib/offline/lanCelular';
 import { listCachedCashShifts, setCachedCashShift } from '@/lib/offline/cache';
 import { getPendingActions } from '@/lib/offline/queue';
@@ -4884,11 +4885,17 @@ NOTIFY pgrst, 'reload schema';`;
                     const sig = `${mesa.number}|${l.product.id}|${l.qty}|${notasNoBanco}`;
                     const ticket = { destination: destino, sectorId: setor ? setorId : null, title: `${l.qty}x ${l.product.name} — Mesa ${mesa.number}`, content: conteudo, sig };
                     ticketsCelular.push(ticket);
-                    impressas += await printOfflineOrderTicket({ storeId, ...ticket }).catch(() => 0);
                 }
+                // Quem imprime sem internet (01/12/2026): Windows direto; celular/tablet manda ao computador da rede e só imprime
+                // direto (se "Este aparelho imprime") quando nenhum computador aceita (lib/impressaoDireta/semInternet.ts).
+                const semNet = await imprimirPedidoSemInternet({
+                    plataforma: plataformaAtual(), tickets: ticketsCelular,
+                    direto: (t) => printOfflineOrderTicket({ storeId, ...t, aparelho: true }),
+                    peloComputador: () => imprimirPeloComputador(String(result.orderId), ticketsCelular),
+                });
+                impressas = semNet.impressas;
                 dbg('impressao');
-                // Celular não imprime na impressora de rede: manda para um computador da loja imprimir (rede local).
-                const peloComputador = impressas === 0 && !window.electronApp?.printDirectNetwork && await imprimirPeloComputador(String(result.orderId), ticketsCelular);
+                const peloComputador = semNet.peloComputador;
                 if (impressas > 0) toast.info('Sem internet: pedido impresso direto na impressora.');
                 else if (peloComputador) toast.info('Sem internet: pedido enviado ao computador do caixa para imprimir.');
                 else toast.warning('Sem internet: o pedido foi salvo, mas o papel do pedido não saiu na impressora. Ele sai quando a internet voltar.');
@@ -7243,10 +7250,15 @@ const CounterView: React.FC<{
                     const sig = `|${l.product.id}|${l.qty}|${notasNoBanco}`;
                     const ticket = { destination: destino, sectorId: setor ? setorId : null, title: `${l.qty}x ${l.product.name} — Balcão`, content: conteudo, sig };
                     ticketsCelular.push(ticket);
-                    impressas += await printOfflineOrderTicket({ storeId, ...ticket }).catch(() => 0);
                 }
-                // Celular: manda para um computador da loja imprimir (rede local).
-                const peloComputador = impressas === 0 && !window.electronApp?.printDirectNetwork && await imprimirPeloComputador(String(result.orderId), ticketsCelular);
+                // Mesma regra da mesa (lib/impressaoDireta/semInternet.ts): computador da rede primeiro no celular/tablet.
+                const semNet = await imprimirPedidoSemInternet({
+                    plataforma: plataformaAtual(), tickets: ticketsCelular,
+                    direto: (t) => printOfflineOrderTicket({ storeId, ...t, aparelho: true }),
+                    peloComputador: () => imprimirPeloComputador(String(result.orderId), ticketsCelular),
+                });
+                impressas = semNet.impressas;
+                const peloComputador = semNet.peloComputador;
                 if (impressas === 0 && peloComputador) toast.info('Sem internet: pedido enviado ao computador do caixa para imprimir.');
                 else if (impressas === 0) toast.warning('Sem internet: o pedido não saiu na impressora. Avise a cozinha.');
             } else if (!paymentFirst) {

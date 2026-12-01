@@ -1,4 +1,6 @@
 import type { Cancelamento } from './cancelamentosDetalhados';
+import { aparelhoImprimeDireto, enviarTcpNativo } from '@/lib/impressaoDireta/aparelho';
+import { toEscPos } from '@/lib/impressaoDireta/escpos';
 import { mesasComFila } from './offline/pendingOrders';
 import { agruparPorConta } from './faturamento';
 import type { PriceSchedule } from '@/lib/priceSchedule';
@@ -34,6 +36,8 @@ declare global {
   interface Window {
     electronApp?: {
       isElectron: boolean;
+      /** 'android' no app do Android (NtbBridgeInit.tsx); ausente no app do Windows. */
+      plataforma?: 'android';
       apiBaseUrl: string;
       version?: string;
       onUpdateDownloaded?: (callback: (info: { version: string }) => void) => void;
@@ -3709,15 +3713,25 @@ if (typeof window !== 'undefined') {
   setInterval(() => { flushPrintHistory().catch(() => {}); }, 60000);
 }
 
-// Sem internet: imprime direto na impressora de rede (só no app desktop).
-const printDirectOffline = async (params: { storeId: string; printerConfigId?: string | null; destination: string; title: string; content: string; dedupeKey?: string }): Promise<boolean> => {
-  if (typeof window === 'undefined' || !window.electronApp?.printDirectNetwork || !params.printerConfigId) return false;
+// Sem internet: imprime direto na impressora de rede (app do Windows; e, desde 01/12/2026, o app do Android com
+// "Este aparelho imprime" ligado, só quando quem chama pede `aparelho` — o pedido do celular tenta o computador antes).
+const printDirectOffline = async (params: { storeId: string; printerConfigId?: string | null; destination: string; title: string; content: string; dedupeKey?: string; aparelho?: boolean }): Promise<boolean> => {
+  if (typeof window === 'undefined' || !params.printerConfigId) return false;
+  const peloAparelho = !window.electronApp?.printDirectNetwork && Boolean(params.aparelho) && aparelhoImprimeDireto(params.storeId);
+  if (!window.electronApp?.printDirectNetwork && !peloAparelho) return false;
   if (params.content.startsWith('@@PDF@@')) return false;
   const printer = readCachedPrinters(params.storeId).find((p) => p.id === params.printerConfigId);
   if (!printer) return false;
   if (printer.bottom_margin) params = { ...params, content: `${params.content.replace(/\s+$/, '')}\n${'\n'.repeat(2)}.` };
   let r: { ok: boolean; reason?: string };
-  if (printer.connection_type === 'network' && printer.ip_address) {
+  if (peloAparelho) {
+    if (printer.connection_type !== 'network' || !printer.ip_address) return false;
+    const bytes = printer.print_mode === 'raw' ? toEscPos(params.content, printer.paper_width_mm) : new TextEncoder().encode(params.content);
+    const t = await enviarTcpNativo({ ip: printer.ip_address, port: printer.port || 9100, bytes, timeoutMs: 5000 });
+    r = { ok: t.ok || t.enviou, reason: t.erro };
+  } else if (!window.electronApp?.printDirectNetwork) {
+    return false;
+  } else if (printer.connection_type === 'network' && printer.ip_address) {
     r = await window.electronApp.printDirectNetwork({ ip: printer.ip_address, port: printer.port || 9100, content: params.content, raw: printer.print_mode === 'raw' });
   } else if (printer.connection_type === 'usb' && printer.usb_system_name && window.electronApp.printDirectUsb) {
     let donos: string[] = [];
@@ -3738,14 +3752,14 @@ const printDirectOffline = async (params: { storeId: string; printerConfigId?: s
 // de rede do destino (cache local) e registra no histórico com uma chave
 // "offline:<assinatura>#<impressora>" — a Estação de Impressão usa essas chaves
 // pra não imprimir de novo o mesmo item quando o pedido sincronizar.
-export const printOfflineOrderTicket = async (params: { storeId: string; destination: 'kitchen' | 'bar'; sectorId?: string | null; title: string; content: string; sig: string }): Promise<number> => {
+export const printOfflineOrderTicket = async (params: { storeId: string; destination: 'kitchen' | 'bar'; sectorId?: string | null; title: string; content: string; sig: string; aparelho?: boolean }): Promise<number> => {
   if (lerImpressaoPausadaCache(params.storeId)) return 0;
   const doDestino = readCachedPrinters(params.storeId).filter((p) => p.is_active && (p.connection_type === 'network' || p.connection_type === 'usb') && (p.destination === params.destination || p.destination === 'all') && impressoraRecebe(p, 'comanda'));
   const doSetor = doDestino.filter((p) => (p.sector_id || null) === (params.sectorId || null));
   const printers = doSetor.length > 0 ? doSetor : doDestino.filter((p) => !p.sector_id);
   let ok = 0;
   for (const printer of printers) {
-    const feito = await printDirectOffline({ storeId: params.storeId, printerConfigId: printer.id, destination: params.destination, title: params.title, content: params.content, dedupeKey: `offline:${crypto.randomUUID()}:${printer.id}:${params.sig}` });
+    const feito = await printDirectOffline({ storeId: params.storeId, printerConfigId: printer.id, destination: params.destination, title: params.title, content: params.content, dedupeKey: `offline:${crypto.randomUUID()}:${printer.id}:${params.sig}`, aparelho: params.aparelho });
     if (feito) ok++;
   }
   return ok;

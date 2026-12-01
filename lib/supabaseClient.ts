@@ -24,8 +24,11 @@ const fetchComFalhaRapida: typeof fetch = (input, init) => {
   if (ator) { const h = new Headers(init?.headers); h.set('x-ntb-actor', ator); init = { ...init, headers: h }; }
   // 24/10/2026 ("priorize sempre o PC para pedidos"): o app do Windows se identifica; o banco (migration 188) só aceita
   // a comanda automática de cozinha/bar vinda do PC enquanto ele estiver ligado. Celular só imprime com o PC fora.
-  if (url.includes('/rest/v1/') && typeof window !== 'undefined' && (window as { electronApp?: { isElectron?: boolean } }).electronApp?.isElectron) {
-    const h = new Headers(init?.headers); h.set('x-ntb-dispositivo', 'pc'); init = { ...init, headers: h };
+  // 01/12/2026: o app do Android também tem isElectron (casca nativa), mas NÃO é o PC: se identifica como 'android'
+  // (antes mandava 'pc' e passava por cima da trava da 188).
+  const casca = typeof window !== 'undefined' ? (window as { electronApp?: { isElectron?: boolean; plataforma?: string } }).electronApp : undefined;
+  if (url.includes('/rest/v1/') && casca?.isElectron) {
+    const h = new Headers(init?.headers); h.set('x-ntb-dispositivo', casca.plataforma === 'android' ? 'android' : 'pc'); init = { ...init, headers: h };
   }
   // navigator.onLine NÃO decide nada: no Android (economia de bateria) e no Electron ele fica false com a rede funcionando,
   // e o app inteiro virava "sem internet". Quem decide é o teste real de rede (lib/offline/network.ts); sem rede de

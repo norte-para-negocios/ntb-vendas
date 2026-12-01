@@ -3,6 +3,7 @@
 import { useEffect } from 'react';
 import { registerPlugin, CapacitorHttp } from '@capacitor/core';
 import { criarLanCelular } from '@/lib/offline/lanCelular';
+import { iniciarMotorDoAparelho, pararMotorDoAparelho } from '@/lib/impressaoDireta/aparelho';
 
 // Assinatura do plugin nativo Kotlin (Task 4,
 // mobile/android/.../printer/NtbPrinterPlugin.kt). `getStatus` diz qual
@@ -14,6 +15,7 @@ interface NtbPrinterPlugin {
   getStatus(): Promise<{ driver: string; manufacturer: string; available: boolean }>;
   printText(opts: { text: string }): Promise<{ success: boolean; message?: string }>;
   printDialog(opts: { title: string; html: string }): Promise<{ success: boolean }>;
+  sendTcp(opts: { ip: string; port: number; base64: string; timeoutMs: number }): Promise<{ ok: boolean; enviou: boolean; conectou?: boolean; erro?: string }>;
 }
 
 const NtbPrinter = registerPlugin<NtbPrinterPlugin>('NtbPrinter');
@@ -35,6 +37,13 @@ export function NtbBridgeInit() {
   useEffect(() => {
     (window as any).electronApp = {
       isElectron: true,
+      // 01/12/2026: o resto do app continua vendo "casca nativa" (isElectron), mas o banco e a impressão precisam saber
+      // que é o Android, não o computador: cabeçalho x-ntb-dispositivo (lib/supabaseClient.ts) e o motor do aparelho.
+      plataforma: 'android',
+      // Impressão direta na impressora de rede pelo tablet/celular (lib/impressaoDireta/aparelho.ts): ligada no mesmo
+      // ponto do motor do Windows (iniciarMotorImpressaoDesktop, no login). Só imprime com as chaves da loja e do aparelho.
+      startPrintEngine: async (o: { storeId: string; supabaseUrl: string; supabaseAnonKey: string }) => iniciarMotorDoAparelho(o),
+      stopPrintEngine: async () => { pararMotorDoAparelho(); return { ok: true }; },
       apiBaseUrl: 'https://testvendase.norteparanegocios.com.br',
       // Versão do app (não do bundle web) — lida do <meta> injetado no
       // build (ver Task 9, Step 3). Sem o <meta>, cai num valor visível

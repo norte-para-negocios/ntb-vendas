@@ -153,11 +153,15 @@ export function criarLanCelular(http: HttpNativo) {
     async imprimir(id: string, tickets: TicketCelular[]): Promise<boolean> {
       if (!st || tickets.length === 0) return false;
       const pcs = [...st.pcs.values()].filter((p) => Date.now() - p.visto < SEM_RESPOSTA_MS).sort((a, b) => b.visto - a.visto);
+      // `ja` (01/12/2026): os computadores já tentados para este pedido. Se a resposta de um deles se perdeu depois de ele
+      // aceitar, o próximo vê que ele tem o pedido e não imprime de novo (desktop/electron/lan-peer.js, ler()).
+      const ja: string[] = [];
       for (const pc of pcs) {
         try {
-          const r = await http({ url: url(pc, '/imprimir'), method: 'POST', headers: cabecalho(), data: { id, tickets }, connectTimeout: 1200, readTimeout: 2000 });
+          const r = await http({ url: url(pc, '/imprimir'), method: 'POST', headers: cabecalho(), data: { id, tickets, ja }, connectTimeout: 1200, readTimeout: 2000 });
           if (r.status === 200) return true;
         } catch { /* tenta o próximo */ }
+        if (pc.peerId) ja.push(pc.peerId);
       }
       return false;
     },

@@ -26,6 +26,7 @@ const net = require('net');
 const readline = require('readline');
 const { execFile } = require('child_process');
 const { createClient } = require('@supabase/supabase-js');
+const { reservarJob } = require('./reserva');
 
 // Quando empacotado como .exe (pkg), __dirname aponta pro sistema de
 // arquivos virtual dentro do executável -- config.json precisa vir de
@@ -399,7 +400,7 @@ async function main() {
         const printer = printersById.get(job.printer_config_id);
         if (!printer) continue;
 
-        await supabase.from('print_jobs').update({ status: 'printing' }).eq('id', job.id);
+        if (!(await reservarJob(supabase, job.id).catch((e) => { console.error('Reserva falhou:', e.message); return false; }))) continue;
         console.log(`Imprimindo "${job.title}" em "${printer.name}"...`);
         try {
           await printJob(printer, job.content);

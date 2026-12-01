@@ -38,6 +38,25 @@ function enderecosDeBroadcast() {
   return [...lista];
 }
 
+/** Parte pura de `ler()` (testada em scripts/testes/impressaoDiretaAparelho.test.ts): pedidos do celular que este
+ *  computador pode imprimir agora (`prontos`) e os que outro computador já tem (`deOutro`: não imprime aqui). */
+function separarPedidosDoCelular(paraImprimir, remotos, agora) {
+  const prontos = []; const deOutro = [];
+  for (const x of paraImprimir) {
+    if (!x.ja || x.ja.length === 0) { prontos.push(x); continue; }
+    const outros = x.ja.map((p) => remotos.get(p)).filter(Boolean);
+    if (outros.some((r) => (r.celularIds || []).includes(x.id))) { deOutro.push(x.id); continue; }
+    const frescos = outros.length > 0 && outros.every((r) => r.em > x.em + 300);
+    if (frescos || agora - x.em > 4000) prontos.push(x); // o outro computador respondeu sem o pedido, ou sumiu da rede
+  }
+  return { prontos, deOutro };
+}
+
+/** Pedidos de celular que este computador já recebeu (a imprimir ou impressos), para os outros computadores saberem. */
+function idsDoCelular(st) {
+  return [...st.paraImprimir.map((x) => x.id), ...[...st.impressosIds].slice(-500)];
+}
+
 function parar() {
   if (!estado) return;
   for (const t of estado.timers) clearInterval(t);
@@ -62,7 +81,7 @@ function iniciar({ storeId, peerId, portaHttp = PORTA_HTTP, portaUdp = PORTA_UDP
     if (req.headers['x-ntb-loja'] !== st.storeId) { res.writeHead(403); return res.end(); }
     if (req.method === 'GET' && req.url === '/acoes') {
       const outros = [...st.peers.values()].filter((p) => Date.now() - p.visto < 20000).map((p) => ({ ip: p.ip, porta: p.porta }));
-      return json(res, 200, { peerId: st.peerId, acoes: st.minhas, sincronizadas: st.sincronizadas, caixas: st.caixas, computadores: outros, em: Date.now() });
+      return json(res, 200, { peerId: st.peerId, acoes: st.minhas, sincronizadas: st.sincronizadas, caixas: st.caixas, computadores: outros, celularIds: idsDoCelular(st), em: Date.now() });
     }
     if (req.method === 'POST' && req.url === '/celular') {
       return lerCorpo(req, (d) => {
@@ -74,7 +93,10 @@ function iniciar({ storeId, peerId, portaHttp = PORTA_HTTP, portaUdp = PORTA_UDP
     if (req.method === 'POST' && req.url === '/imprimir') {
       return lerCorpo(req, (d) => {
         if (!d || typeof d.id !== 'string' || !Array.isArray(d.tickets)) return json(res, 400, { ok: false });
-        if (!st.impressosIds.has(d.id) && !st.paraImprimir.some((x) => x.id === d.id)) st.paraImprimir.push({ id: d.id, tickets: d.tickets.slice(0, 100), em: Date.now() });
+        // `ja`: computadores que o celular já tentou antes deste para o MESMO pedido (a resposta pode ter se perdido depois
+        // de o outro aceitar). Ver `ler()`: este só imprime se nenhum deles tiver o pedido (01/12/2026, buraco dos 2 PCs).
+        const ja = Array.isArray(d.ja) ? d.ja.filter((x) => typeof x === 'string').slice(0, 10) : [];
+        if (!st.impressosIds.has(d.id) && !st.paraImprimir.some((x) => x.id === d.id)) st.paraImprimir.push({ id: d.id, tickets: d.tickets.slice(0, 100), em: Date.now(), ja });
         json(res, 200, { ok: true, peerId: st.peerId });
       });
     }
@@ -109,7 +131,7 @@ function iniciar({ storeId, peerId, portaHttp = PORTA_HTTP, portaUdp = PORTA_UDP
         let corpo = '';
         res.on('data', (c) => { corpo += c; });
         res.on('end', () => {
-          try { const d = JSON.parse(corpo); st.remotos.set(id, { acoes: d.acoes || [], sincronizadas: d.sincronizadas || [], em: Date.now() }); } catch { /* */ }
+          try { const d = JSON.parse(corpo); st.remotos.set(id, { acoes: d.acoes || [], sincronizadas: d.sincronizadas || [], celularIds: Array.isArray(d.celularIds) ? d.celularIds : [], em: Date.now() }); } catch { /* */ }
         });
       });
       req.on('timeout', () => req.destroy());
@@ -149,7 +171,12 @@ function ler() {
   }
   // Pedido de impressão do celular com mais de 30 min não sai mais (a cozinha não pode receber pedido velho).
   estado.paraImprimir = estado.paraImprimir.filter((x) => Date.now() - x.em < 30 * 60 * 1000);
-  return { ok: true, acoes, sincronizadas: [...sinc], computadores: estado.peers.size, imprimir: estado.paraImprimir };
+  // Pedido que o celular já tinha tentado em outro computador: espera uma leitura nova desse computador (feita DEPOIS de
+  // receber aqui) e, se ele tem o pedido, quem imprime é ele; este marca como impresso e não imprime (nunca 2 papéis).
+  const { prontos, deOutro } = separarPedidosDoCelular(estado.paraImprimir, estado.remotos, Date.now());
+  for (const id of deOutro) estado.impressosIds.add(id);
+  estado.paraImprimir = estado.paraImprimir.filter((x) => !estado.impressosIds.has(x.id));
+  return { ok: true, acoes, sincronizadas: [...sinc], computadores: estado.peers.size, imprimir: prontos };
 }
 
-module.exports = { iniciar, parar, publicar, ler, PORTA_HTTP, PORTA_UDP };
+module.exports = { iniciar, parar, publicar, ler, separarPedidosDoCelular, PORTA_HTTP, PORTA_UDP };

@@ -97,13 +97,20 @@ function printViaNetwork(ip, port, content, raw, paperWidthMm) {
     // reimpressão, senão o pedido sai duas vezes. Achado da revisão
     // independente. Antes disso, qualquer erro rejeitava.
     let jaEscreveu = false;
+    // `semConexao` (01/12/2026): a conexão nem abriu (timeout, recusada, sem rota). Só nesse caso o trabalho pode voltar
+    // para a fila e outro computador/tablet imprimir. Conectou e falhou ao mandar = pode ter saído pedaço: vira erro.
+    let conectou = false;
     const timeout = setTimeout(() => {
       socket.destroy();
+      // Os bytes já saíram e só o "fechar" demorou: é impresso. Repetir aqui imprimia o papel 2x (01/12/2026).
+      if (jaEscreveu) { log(`WARN ${ip}:${port} demorou a fechar depois de receber o texto — tratando como impresso`); resolve(); return; }
       const e = new Error(`Timeout conectando em ${ip}:${port}`);
       e.podeRepetir = true; // nada foi impresso ainda — repetir é seguro
+      e.semConexao = !conectou;
       reject(e);
     }, 5000);
     socket.connect(port, ip, () => {
+      conectou = true;
       socket.write(raw ? toEscPos(content, paperWidthMm) : Buffer.from(content, 'utf8'), (err) => {
         if (err) {
           clearTimeout(timeout);
@@ -125,9 +132,17 @@ function printViaNetwork(ip, port, content, raw, paperWidthMm) {
         return;
       }
       err.podeRepetir = true;
+      err.semConexao = !conectou;
       reject(err);
     });
   });
+}
+
+// Máquina sem rota para a impressora (Joy, 01/12/2026: NTBPC02 em outra rede ganhava a reserva e o pedido virava erro):
+// devolve o trabalho e dá uma folga crescente naquela impressora — 1, 2, 4 min, no máximo 5 — até conseguir imprimir de
+// novo. Uma tentativa por folga: nunca rajada na porta 9100.
+function folgaDaImpressora(falhasSeguidas) {
+  return Math.min(5 * 60000, 60000 * Math.pow(2, Math.max(0, falhasSeguidas - 1)));
 }
 
 // Achado ao vivo, loja Sertão (2026-09-15) — "tudo mais imprime normal
@@ -694,6 +709,12 @@ function start(storeId, options) {
   // outro computador da loja imprime pelo compartilhamento do Windows.
   let donosPorNome = new Map();
   const primeiraVez = new Map();
+  // Impressora de REDE que este computador nem conseguiu conectar (nada saiu): o trabalho volta para a fila em vez de virar
+  // erro, para outro computador ou um tablet que alcança a impressora imprimir (01/12/2026, Joy: 2 PCs em redes diferentes
+  // e o tablet). Este computador dá folga crescente naquela impressora (folgaDaImpressora). Ninguém imprimindo: o trabalho
+  // vira erro visível pela varredura de "ninguém imprimiu a tempo" (30 min), como sempre.
+  const impressoraPausadaAte = new Map();
+  const falhasDeConexao = new Map();
 
   const refreshPrinters = async () => {
     try {
@@ -760,6 +781,7 @@ function start(storeId, options) {
         if (minhaGeracao !== geracao) return; // trocou de loja no meio da fila
         const printer = printersById.get(job.printer_config_id);
         if (!printer) continue;
+        if ((impressoraPausadaAte.get(printer.id) || 0) > Date.now()) continue;
         // Impressora USB só imprime na máquina onde ela está pendurada. Sem
         // isso (achado da revisão independente), o PC da cozinha pegava o job
         // da impressora USB do caixa, o `Out-Printer` falhava porque aquele
@@ -792,6 +814,7 @@ function start(storeId, options) {
           await printJob(impressoraDoJob, job.content);
           await marcarJob(job.id, { status: 'done', printed_at: new Date().toISOString() });
           primeiraVez.delete(job.id);
+          falhasDeConexao.delete(printer.id);
           log(viaCompartilhamento ? `INFO impresso OK via compartilhamento ${impressoraDoJob.usb_system_name}` : 'INFO impresso OK');
         } catch (printErr) {
           log(`ERROR falhou: ${printErr.message}`);
@@ -802,6 +825,19 @@ function start(storeId, options) {
           if (viaCompartilhamento && nadaEnviado) {
             primeiraVez.set(job.id, Date.now() + 45000);
             await marcarJob(job.id, { status: 'pending' });
+            continue;
+          }
+          // Impressora de rede que nem conectou (`semConexao`: nada foi mandado): devolve à fila para outro computador ou
+          // tablet que alcança a impressora. Condicional em `printing` para não pisar em ninguém.
+          if (printer.connection_type === 'network' && printErr.semConexao) {
+            const falhas = (falhasDeConexao.get(printer.id) || 0) + 1;
+            falhasDeConexao.set(printer.id, falhas);
+            impressoraPausadaAte.set(printer.id, Date.now() + folgaDaImpressora(falhas));
+            primeiraVez.delete(job.id);
+            log(`WARN não alcancei ${printer.ip_address} (${printErr.message}): devolvido à fila para outro computador ou tablet imprimir`);
+            try {
+              await rest(`print_jobs?id=eq.${job.id}&status=eq.printing`, { method: 'PATCH', body: JSON.stringify({ status: 'pending' }) });
+            } catch (e) { await marcarJob(job.id, { status: 'error', error_message: String(printErr.message || printErr) }); }
             continue;
           }
           // Qualquer outro erro: nunca devolve à fila (o Windows pode acusar erro
@@ -863,4 +899,4 @@ async function listarImpressorasLocais() {
   return { hostname: os.hostname(), impressoras: nomesLocais };
 }
 
-module.exports = { start, stop, detectNetworkPrinters, toEscPos, printDirectNetwork: printViaNetwork, printDirectUsb, resolverAlvoUsb, listarImpressorasLocais, resolverNomeLocal };
+module.exports = { start, stop, folgaDaImpressora, detectNetworkPrinters, toEscPos, printDirectNetwork: printViaNetwork, printDirectUsb, resolverAlvoUsb, listarImpressorasLocais, resolverNomeLocal };
