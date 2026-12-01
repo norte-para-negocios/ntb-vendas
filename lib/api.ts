@@ -4,7 +4,6 @@ import { toEscPos } from '@/lib/impressaoDireta/escpos';
 import { lembrarTamanhoDaLoja } from '@/lib/tamanhoLetra';
 import { basePublica } from '@/lib/linkPublico';
 import { funcaoNaoExiste } from '@/lib/funcaoAusente';
-import { conteudoCupomDeRede } from '@/lib/fiscal/cupomTexto';
 import { mesasComFila } from './offline/pendingOrders';
 import { agruparPorConta } from './faturamento';
 import type { PriceSchedule } from '@/lib/priceSchedule';
@@ -3940,30 +3939,12 @@ export const enqueueReceiptPrintJobs = async (storeId: string, title: string, co
 // QUALQUER computador (notebook, navegador); o PC que tem a impressora USB do
 // caixa baixa o PDF e imprime (motor de impressão do app desktop). Impressora
 // de rede não imprime PDF -- recebe o resumo em texto como antes.
-// 01/12/2026 (Joy Sushi Bar): impressora de REDE recebe o cupom COMPLETO (DANFE NFC-e com itens, pagamento, chave e QR
-// nativo), montado do XML autorizado da nota (lib/fiscal/cupomTexto.ts). Sem o XML (falha de rede, NF-e, nota sem
-// arquivo), continua o resumo de antes. USB continua com o PDF. A dedupe_key não muda.
-export const baixarXmlDaNota = async (nota: { id: string; xml_path?: string | null; modelo?: string | null }): Promise<string | null> => {
-  if (nota.modelo !== '65' || !nota.xml_path) return null;
-  try {
-    const url = await fetchFiscalNotaPdfUrl(nota.id, nota.xml_path);
-    const r = await fetch(url);
-    if (!r.ok) return null;
-    const xml = await r.text();
-    return /<infNFe[\s>]/.test(xml) ? xml : null;
-  } catch (e) {
-    console.error('baixarXmlDaNota falhou:', e);
-    return null;
-  }
-};
-
 export const enqueueFiscalCupomPrintJobs = async (
   storeId: string,
   title: string,
   textContent: string,
   dedupeKeyBase: string,
   pdfUrlFor: (paperWidthMm: number) => string,
-  xmlDaNota?: () => Promise<string | null>,
 ): Promise<number> => {
   const { data: printers, error } = await supabase
     .from('printer_configs')
@@ -3977,12 +3958,11 @@ export const enqueueFiscalCupomPrintJobs = async (
   const impressorasCupom = escolherImpressorasDoAparelho(lerImpressaoDoAparelho(storeId), 'cupom_fiscal', ativas,
     ativas.filter((p) => impressoraRecebe(p, 'cupom_fiscal'))).impressoras;
   const origem = typeof window !== 'undefined' ? window.location.origin : '';
-  const xml = xmlDaNota && impressorasCupom.some((p) => p.connection_type !== 'usb') ? await xmlDaNota().catch(() => null) : null;
   await Promise.all(
     impressorasCupom.map((printer) => {
       const content = printer.connection_type === 'usb'
         ? `@@PDF@@${new URL(pdfUrlFor(printer.paper_width_mm ?? 80), origem).href}`
-        : conteudoCupomDeRede(printer, xml, textContent);
+        : textContent;
       return enqueuePrintJob({
         storeId,
         printerConfigId: printer.id,

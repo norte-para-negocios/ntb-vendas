@@ -274,21 +274,21 @@ const CP850 = { 'á':0xA0,'é':0x82,'í':0xA1,'ó':0xA2,'ú':0xA3,'à':0x85,'è'
 // colunasDaComanda) sai em LETRA DUPLA — pedido da cozinha do Sertão (29/09: "fonte pequena").
 // Mesmos prefixos de lib/tamanhoLetra.ts (PREFIXOS_TAMANHO): Pequeno, Médio, Grande.
 const TAMANHOS_ESC = ['\x1d!\x00', '\x1d!\x01', '\x1bM\x01\x1d!\x11'];
-// QR Code nativo (GS ( k, modelo 2), 01/12/2026: cupom fiscal completo na impressora de rede (lib/fiscal/cupomTexto.ts
-// põe a URL numa linha `@@QR@@<url>`). Centralizado, módulo 5 no 80 mm e 4 no 58 mm, correção M. Igual ao
-// lib/impressaoDireta/escpos.ts (`qrEscPos`), testado byte a byte em scripts/testes/cupomFiscalRede.test.ts.
+// QR Code nativo (01/12/2026): linha `@@QR@@<url>` do conteúdo (o servidor monta o cupom fiscal) vira GS ( k modelo 2,
+// centralizado, módulo 5, correção M; os bytes 00 nascem aqui, nunca no texto. Igual ao lib/impressaoDireta/escpos.ts
+// (`qrEscPos`), testado byte a byte em scripts/testes/qrEscPos.test.ts.
 const MARCADOR_QR = '@@QR@@';
-function qrEscPos(url, paperWidthMm) {
+function qrEscPos(url) {
   const dados = Array.from(String(url), (ch) => { const c = ch.codePointAt(0); return c < 128 ? c : 0x3F; });
   const n = dados.length + 3;
   return [
     0x1B, 0x61, 0x01,
     0x1D, 0x28, 0x6B, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00,
-    0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, colunasDoPapel(paperWidthMm) === 48 ? 5 : 4,
+    0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, 0x05,
     0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x45, 0x31,
     0x1D, 0x28, 0x6B, n & 0xFF, (n >> 8) & 0xFF, 0x31, 0x50, 0x30, ...dados,
     0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x51, 0x30,
-    0x1B, 0x61, 0x00,
+    0x0A, 0x1B, 0x61, 0x00,
   ];
 }
 function toEscPos(content, paperWidthMm) {
@@ -300,9 +300,11 @@ function toEscPos(content, paperWidthMm) {
   const letraDupla = !comTamanho && maior > 0 && maior <= colunasDoPapel(paperWidthMm) / 2;
   const out = [0x1B, 0x40, 0x1B, 0x74, 0x02, 0x1B, 0x61, 0x00, 0x1B, 0x45, 0x01];
   if (letraDupla) out.push(0x1D, 0x21, 0x11);
+  let depoisDoQr = false;
   texto.split('\n').forEach((linha, i) => {
-    if (i > 0) out.push(0x0A);
-    if (linha.startsWith(MARCADOR_QR)) { out.push(...qrEscPos(linha.slice(MARCADOR_QR.length), paperWidthMm)); return; }
+    if (i > 0 && !depoisDoQr) out.push(0x0A); // o QR já termina com LF
+    depoisDoQr = linha.startsWith(MARCADOR_QR);
+    if (depoisDoQr) { out.push(...qrEscPos(linha.slice(MARCADOR_QR.length))); return; }
     for (const ch of linha) {
       const c = ch.codePointAt(0);
       if (c < 128) out.push(c);
