@@ -102,6 +102,7 @@ import { calculateServiceFee, calculateOrderTotal, vendaTemCobranca, calculateCh
 import { decomporVenda, configTaxaDaLoja, cortesiaDaVenda, instanteNoHistorico } from '@/lib/faturamento';
 import { mesasComFila } from '@/lib/offline/pendingOrders';
 import { iniciarRedeLocal, imprimirPeloComputador } from '@/lib/offline/rede';
+import { tamanhoGuardado } from '@/lib/tamanhoLetra';
 import { imprimirPedidoSemInternet, plataformaAtual } from '@/lib/impressaoDireta/semInternet';
 import type { TicketCelular } from '@/lib/offline/lanCelular';
 import { listCachedCashShifts, setCachedCashShift } from '@/lib/offline/cache';
@@ -7015,7 +7016,7 @@ const imprimirCancelamentoNaCozinha = async ({ storeId, storeName, operador, ite
                 destination: destino,
                 sectorId: setorId,
                 title: `CANCELAMENTO — ${lista.length} ${lista.length === 1 ? 'item' : 'itens'} — ${rotulo}`,
-                content: (printer) => buildKitchenTicketText({ ...dados, paperWidthMm: printer.paper_width_mm, modoDireto: printer.print_mode === 'raw', titulo: printer.sector_id ? String(printer.name).toUpperCase() : undefined }),
+                content: (printer) => buildKitchenTicketText({ ...dados, paperWidthMm: printer.paper_width_mm, modoDireto: printer.print_mode === 'raw', tamanho: tamanhoGuardado(storeId), titulo: printer.sector_id ? String(printer.name).toUpperCase() : undefined }),
                 dedupeKey: `cancel:${lista.map((i) => i.id).sort().join(',')}`,
             });
         } catch (e) {

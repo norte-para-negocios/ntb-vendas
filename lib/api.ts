@@ -1,6 +1,7 @@
 import type { Cancelamento } from './cancelamentosDetalhados';
 import { aparelhoImprimeDireto, enviarTcpNativo } from '@/lib/impressaoDireta/aparelho';
 import { toEscPos } from '@/lib/impressaoDireta/escpos';
+import { lembrarTamanhoDaLoja } from '@/lib/tamanhoLetra';
 import { mesasComFila } from './offline/pendingOrders';
 import { agruparPorConta } from './faturamento';
 import type { PriceSchedule } from '@/lib/priceSchedule';
@@ -3478,6 +3479,7 @@ export const fetchImpressaoPausada = async (storeId: string): Promise<boolean> =
   if (error) return lerImpressaoPausadaCache(storeId);
   const pausada = (data?.config as { printing_paused?: boolean } | null)?.printing_paused === true;
   gravarImpressaoPausadaCache(storeId, pausada);
+  lembrarTamanhoDaLoja(storeId, data?.config); // tamanho da letra do pedido (lib/tamanhoLetra.ts), mesma leitura
   return pausada;
 };
 // Interruptor "Imprimir pré-conta (comanda) automaticamente": stores.config.auto_pre_conta (ausente = ligado).

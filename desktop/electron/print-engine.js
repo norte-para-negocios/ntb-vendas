@@ -272,10 +272,15 @@ const CP850 = { 'á':0xA0,'é':0x82,'í':0xA1,'ó':0xA2,'ú':0xA3,'à':0x85,'è'
 // init, CP850, alinhado à esquerda (o texto já vem diagramado em colunas por lib/print.ts — centralizar cada
 // linha aqui bagunçava o pedido) e negrito. Pedido estreito (linhas com até metade das colunas do papel, ver
 // colunasDaComanda) sai em LETRA DUPLA — pedido da cozinha do Sertão (29/09: "fonte pequena").
+// Mesmos prefixos de lib/tamanhoLetra.ts (PREFIXOS_TAMANHO): Pequeno, Médio, Grande.
+const TAMANHOS_ESC = ['\x1d!\x00', '\x1d!\x01', '\x1bM\x01\x1d!\x11'];
 function toEscPos(content, paperWidthMm) {
   const texto = String(content).replace(/[\u2013\u2014]/g, '-').replace(/\u2026/g, '...').replace(/\r/g, '');
   const maior = texto.split('\n').reduce((m, l) => Math.max(m, l.length), 0);
-  const letraDupla = maior > 0 && maior <= colunasDoPapel(paperWidthMm) / 2;
+  // Pedido com tamanho de letra escolhido pela loja (lib/tamanhoLetra.ts, 01/12/2026): o texto já começa com o comando
+  // ESC/POS do tamanho, então não liga a letra dupla automática.
+  const comTamanho = TAMANHOS_ESC.some((p) => texto.startsWith(p));
+  const letraDupla = !comTamanho && maior > 0 && maior <= colunasDoPapel(paperWidthMm) / 2;
   const out = [0x1B, 0x40, 0x1B, 0x74, 0x02, 0x1B, 0x61, 0x00, 0x1B, 0x45, 0x01];
   if (letraDupla) out.push(0x1D, 0x21, 0x11);
   for (const ch of texto) {

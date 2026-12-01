@@ -2994,3 +2994,24 @@ configurável pela casa, e nunca o mesmo papel duas vezes. Spec: `.scratch/table
 - Testes: `scripts/testes/impressaoDiretaAparelho.test.ts` (dois aparelhos + PC disputando 30 trabalhos = 1 papel cada,
   prioridade do PC, aparelho fora da rede, erro depois de enviar, sem internet, 2 PCs, print-agent).
 - Na loja: o aparelho precisa estar no Wi-Fi das impressoras (Joy: 192.168.1.x; a rede ON 10.217.50.x não alcança).
+
+## Tamanho da letra do papel de pedido (01/12/2026)
+
+Por loja, em Configurações > Impressão ("Tamanho da letra do pedido", `TamanhoLetraCard.tsx`), chave
+`stores.config.tamanho_letra_pedido` (`pequeno`|`medio`|`grande`; sem a chave = Extra grande, o papel de sempre).
+Vale só para o papel de cozinha/bar em impressora modo Direto (`print_mode='raw'`). Regra em `lib/tamanhoLetra.ts`:
+
+| Tamanho | ESC/POS | 80 mm | 58 mm |
+|---|---|---|---|
+| Pequeno | `GS ! 0x00` | 48 col | 32 col |
+| Médio | `GS ! 0x01` | 48 col | 32 col |
+| Grande | `ESC M 1` + `GS ! 0x11` | 32 col | 21 col |
+| Extra grande | (nada; letra dupla automática) | 24 col | 16 col |
+
+- O comando vai no COMEÇO do texto do trabalho (`buildKitchenTicketText`, `prefixoDoTamanho`). O `toEscPos` novo (Windows
+  e Android) vê o prefixo e não liga a letra dupla automática; app antigo manda o prefixo cru depois do próprio cabeçalho,
+  então o tamanho vale lá também. Trabalho antigo na fila (sem prefixo) sai igual a antes.
+- Quem monta o papel lê o tamanho de `tamanhoGuardado(storeId)` (memória + localStorage), atualizado a cada ciclo da
+  Estação de impressão pela mesma leitura de `stores.config` de `fetchImpressaoPausada`. Papel de pedido montado offline
+  (`printOfflineOrderTicket`) e no modo driver continuam no tamanho de sempre.
+- Teste: `scripts/testes/tamanhoLetraPedido.test.ts`. Joy Sushi Bar vai usar Grande (ligar pela tela, não está gravado).

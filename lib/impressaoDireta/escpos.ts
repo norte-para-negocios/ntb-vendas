@@ -2,6 +2,8 @@
 // (desktop/electron/print-engine.js `toEscPos`/`comMargem`). Usado pelo app do Android, que imprime direto (01/12/2026).
 // Teste: scripts/testes/impressaoDiretaAparelho.test.ts compara byte a byte com o do Windows.
 
+import { temPrefixoDeTamanho } from '@/lib/tamanhoLetra';
+
 const CP850: Record<string, number> = {
   'á': 0xA0, 'é': 0x82, 'í': 0xA1, 'ó': 0xA2, 'ú': 0xA3, 'à': 0x85, 'è': 0x8A, 'ã': 0xC6, 'õ': 0xE4, 'â': 0x83, 'ê': 0x88, 'ô': 0x93, 'ç': 0x87, 'ü': 0x81,
   'Á': 0xB5, 'É': 0x90, 'Í': 0xD6, 'Ó': 0xE0, 'Ú': 0xE9, 'À': 0xB7, 'Ã': 0xC7, 'Õ': 0xE5, 'Â': 0xB6, 'Ê': 0xD2, 'Ô': 0xE2, 'Ç': 0x80, 'º': 0xA7, 'ª': 0xA6, '°': 0xF8,
@@ -13,7 +15,7 @@ export const colunasDoPapel = (mm?: number | null) => (mm === 58 || mm === 48 ? 
 export function toEscPos(content: string, paperWidthMm?: number | null): Uint8Array {
   const texto = String(content).replace(/[–—]/g, '-').replace(/…/g, '...').replace(/\r/g, '');
   const maior = texto.split('\n').reduce((m, l) => Math.max(m, l.length), 0);
-  const letraDupla = maior > 0 && maior <= colunasDoPapel(paperWidthMm) / 2;
+  const letraDupla = !temPrefixoDeTamanho(texto) && maior > 0 && maior <= colunasDoPapel(paperWidthMm) / 2; // ver lib/tamanhoLetra.ts
   const out = [0x1B, 0x40, 0x1B, 0x74, 0x02, 0x1B, 0x61, 0x00, 0x1B, 0x45, 0x01];
   if (letraDupla) out.push(0x1D, 0x21, 0x11);
   for (const ch of texto) {

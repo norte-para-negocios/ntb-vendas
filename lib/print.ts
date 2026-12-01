@@ -7,6 +7,7 @@
 // só formatação de string. Task 3 (2026-08-22): evita reimplementar
 // `(rate * 100).toFixed(0) + '%'` inline, que já tinha desalinhado deste arquivo com
 // lib/calc.ts uma vez.
+import { colunasDoTamanho, prefixoDoTamanho, type TamanhoLetra } from '@/lib/tamanhoLetra';
 import { formatServiceFeeRate, formatBRL } from './calc';
 // Task 4 (2026-08-22, módulo Caixa): rótulo de forma de pagamento/bandeira
 // no comprovante impresso vem sempre daqui — nunca escrito inline aqui
@@ -482,8 +483,11 @@ export function buildKitchenTicketText(opts: {
   titulo?: string;
   // Impressora em modo direto (ESC/POS): diagrama pra letra dupla.
   modoDireto?: boolean;
+  // Tamanho da letra do pedido no modo direto (lib/tamanhoLetra.ts, por loja). Sem informar = Extra grande (o de sempre).
+  tamanho?: TamanhoLetra;
 }): string {
-  const W = colunasDaComanda(opts.paperWidthMm, opts.modoDireto);
+  const tamanho: TamanhoLetra = opts.modoDireto ? (opts.tamanho ?? 'extra') : 'extra';
+  const W = opts.modoDireto && tamanho !== 'extra' ? colunasDoTamanho(opts.paperWidthMm, tamanho) : colunasDaComanda(opts.paperWidthMm, opts.modoDireto);
   const dupla = '='.repeat(W);
   const simples = '-'.repeat(W);
   const nomeDoSetor = opts.titulo || opts.kind;
@@ -511,7 +515,7 @@ export function buildKitchenTicketText(opts: {
   lines.push(`Pedido #${opts.orderIdShort}`);
   lines.push(dupla);
   lines.push('\n\n\n');
-  return lines.join('\n');
+  return prefixoDoTamanho(tamanho) + lines.join('\n');
 }
 
 // 20/10/2026 (Tai/Ramon/Andrey, ODARA): o nome de quem LANÇOU saía como "Cliente: Talislane Silva" embaixo de cada item.

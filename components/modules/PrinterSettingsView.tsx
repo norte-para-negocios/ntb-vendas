@@ -35,6 +35,7 @@ import { Button, Input, Card, Badge } from '@/components/ui';
 import { preContaAutomaticaLigada } from '@/lib/preConta';
 import { ComputadorMesasCard } from '@/components/modules/ComputadorMesasCard';
 import { AparelhosImprimemCard } from '@/components/modules/AparelhosImprimemCard';
+import { TamanhoLetraCard } from '@/components/modules/TamanhoLetraCard';
 import { toast } from '@/components/Toast';
 import {
   fetchPrinterConfigs, createPrinterConfig, updatePrinterConfig, deletePrinterConfig,
@@ -415,6 +416,7 @@ const PrinterSettingsView: React.FC<{ store: Store; quemConfigura?: string }> = 
       <ComputadorMesasCard store={store} quemConfigura={quemConfigura} />
 
       <AparelhosImprimemCard store={store} />
+      <TamanhoLetraCard store={store} />
 
       <Card className="p-4 space-y-3">
         <div>
