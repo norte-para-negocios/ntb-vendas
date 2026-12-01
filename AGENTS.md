@@ -3014,4 +3014,4 @@ Vale só para o papel de cozinha/bar em impressora modo Direto (`print_mode='raw
 - Quem monta o papel lê o tamanho de `tamanhoGuardado(storeId)` (memória + localStorage), atualizado a cada ciclo da
   Estação de impressão pela mesma leitura de `stores.config` de `fetchImpressaoPausada`. Papel de pedido montado offline
   (`printOfflineOrderTicket`) e no modo driver continuam no tamanho de sempre.
-- Teste: `scripts/testes/tamanhoLetraPedido.test.ts`. Joy Sushi Bar vai usar Grande (ligar pela tela, não está gravado).
+- Teste: `scripts/testes/tamanhoLetraPedido.test.ts`. Joy Sushi Bar usa Médio.

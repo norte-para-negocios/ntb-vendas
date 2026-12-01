@@ -2,6 +2,7 @@ import type { Cancelamento } from './cancelamentosDetalhados';
 import { aparelhoImprimeDireto, enviarTcpNativo } from '@/lib/impressaoDireta/aparelho';
 import { toEscPos } from '@/lib/impressaoDireta/escpos';
 import { lembrarTamanhoDaLoja } from '@/lib/tamanhoLetra';
+import { basePublica } from '@/lib/linkPublico';
 import { mesasComFila } from './offline/pendingOrders';
 import { agruparPorConta } from './faturamento';
 import type { PriceSchedule } from '@/lib/priceSchedule';
@@ -375,11 +376,7 @@ export const fetchStoreTeamMembers = async (storeId: string): Promise<StoreUser[
 // assignedTableIds (Task 3, migration 049): null/undefined = sem restrição
 // (todas as mesas) — mesmo default de todo store_user existente.
 // Convite por link (migration 181): a pessoa cria o próprio login e a própria senha, sem senha provisória.
-const SITE_PUBLICO = 'https://nortevendas.norteparanegocios.com.br';
-export const linkDoConvite = (token: string): string => {
-  const base = typeof window !== 'undefined' && window.location.protocol === 'https:' && !/localhost|127\.0\.0\.1/.test(window.location.hostname) ? window.location.origin : SITE_PUBLICO;
-  return `${base}/convite/${token}`;
-};
+export const linkDoConvite = (token: string): string => `${basePublica()}/convite/${token}`;
 export const createStoreUserInvite = async (storeId: string, dados: { name: string; role: string; permissions: unknown; assignedTableIds?: string[] | null }): Promise<string> => {
   const { data, error } = await supabase.rpc('create_store_user_invite_secure', {
     p_store_id: storeId,

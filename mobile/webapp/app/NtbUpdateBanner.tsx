@@ -16,6 +16,23 @@ const NtbUpdater = registerPlugin<NtbUpdaterPlugin>('NtbUpdater');
 
 const MANIFEST_URL = process.env.NEXT_PUBLIC_NTB_UPDATE_URL || 'https://updates.norteparanegocios.com.br/ntb-vendas-android/latest.json';
 const CHECAR_A_CADA_MS = 10 * 60 * 1000;
+const EVENTO_PROCURAR = 'ntb-atualizacao-encontrada';
+
+/** Botão "Procurar atualização" do rodapé do menu (01/12/2026): checa na hora e, havendo versão nova, mostra o aviso
+ *  mesmo que a pessoa tenha tocado em "Atualizar depois" hoje. Mesmo formato do checkForUpdate do app do Windows. */
+export async function procurarAtualizacaoAgora(): Promise<{ ok: boolean; empacotado: boolean; versaoDisponivel?: string | null; erro?: string }> {
+  try {
+    const r = await NtbUpdater.checkForUpdate({ manifestUrl: MANIFEST_URL });
+    if (r.erro) return { ok: false, empacotado: true, erro: r.erro };
+    if (r.available && r.url) {
+      window.dispatchEvent(new CustomEvent(EVENTO_PROCURAR, { detail: { versionName: r.versionName || '', url: r.url } }));
+      return { ok: true, empacotado: true, versaoDisponivel: r.versionName || null };
+    }
+    return { ok: true, empacotado: true, versaoDisponivel: null };
+  } catch (e: any) {
+    return { ok: false, empacotado: true, erro: e?.message || 'sem conexão' };
+  }
+}
 
 export function NtbUpdateBanner() {
   const [nova, setNova] = useState<{ versionName: string; url: string } | null>(null);
@@ -35,6 +52,19 @@ export function NtbUpdateBanner() {
     } catch {
       // Sem casca nativa (navegador) ou sem rede: silencioso, tenta de novo depois.
     }
+  }, []);
+
+  // Procurar atualização pelo menu: mostra o aviso na hora, ignorando o "Atualizar depois" de hoje.
+  useEffect(() => {
+    const aoProcurar = (e: Event) => {
+      const d = (e as CustomEvent<{ versionName: string; url: string }>).detail;
+      if (!d?.url) return;
+      try { localStorage.removeItem(CHAVE_ADIADA); } catch { /* */ }
+      setAdiada(null);
+      setNova(d);
+    };
+    window.addEventListener(EVENTO_PROCURAR, aoProcurar);
+    return () => window.removeEventListener(EVENTO_PROCURAR, aoProcurar);
   }, []);
 
   useEffect(() => {

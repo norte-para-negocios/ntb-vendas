@@ -1096,7 +1096,9 @@ const StoreLayout: React.FC<{ children: React.ReactNode, title: string, currentT
       } else if (r.jaBaixada) {
         toast.success(`A versão ${formatAppVersion(r.versaoDisponivel)} já está baixada — é só clicar em "Atualizar agora" no aviso.`);
       } else if (r.versaoDisponivel && r.versaoDisponivel !== window.electronApp.version) {
-        toast.success(`Versão ${formatAppVersion(r.versaoDisponivel)} encontrada — baixando. O aviso pra atualizar aparece assim que terminar.`);
+        toast.success(window.electronApp.plataforma === 'android'
+          ? `Versão ${formatAppVersion(r.versaoDisponivel)} encontrada — toque em "Atualizar agora" no aviso.`
+          : `Versão ${formatAppVersion(r.versaoDisponivel)} encontrada — baixando. O aviso pra atualizar aparece assim que terminar.`);
       } else {
         toast.success(`Você já está na versão mais recente (${formatAppVersion(window.electronApp.version)}).`);
       }

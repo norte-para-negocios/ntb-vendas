@@ -127,12 +127,24 @@ export class Ambiente {
   }
 
   // ---------- usuários QA (create_store_team_member_secure via ssh + docker exec psql). Senhas aleatórias, nunca impressas.
+  // Desde a migration 197 o cadastro de equipe exige sessão (p_token). Sessão Master temporária (10 min), só para o
+  // trecho que precisa dela, apagada no fim (o token nunca é impresso).
+  async comSessaoMaster(fn) {
+    const token = `qa-portao-${senhaAleatoria()}${senhaAleatoria()}`;
+    psql(`insert into sessoes_app (token, tipo, user_id, expira_em) select '${esc(token)}', 'admin', id, now() + interval '10 minutes' from system_admins order by id limit 1;`);
+    try { return await fn(token); } finally { psql(`delete from sessoes_app where token = '${esc(token)}';`); }
+  }
+
   async criarUsuarios(perfis) {
+    return this.comSessaoMaster((token) => this.criarUsuariosComToken(perfis, token));
+  }
+
+  async criarUsuariosComToken(perfis, token) {
     for (const [chave, p] of Object.entries(perfis)) {
       const senha = senhaAleatoria();
       const email = `qa-portao-${chave}@${EMAIL_DOMINIO}`;
       const nome = `${PREFIXO} ${chave}`;
-      const saida = psql(`select create_store_team_member_secure('${this.lojaId}','${esc(nome)}','${email}','${esc(senha)}','${p.role}','${JSON.stringify(p.perms)}'::jsonb, null);`);
+      const saida = psql(`select create_store_team_member_secure('${this.lojaId}','${esc(nome)}','${email}','${esc(senha)}','${p.role}','${JSON.stringify(p.perms)}'::jsonb, null, '${esc(token)}');`);
       const j = JSON.parse(saida.trim().split('\n').pop());
       if (!j.success) throw new Error(`não criou o usuário ${chave}: ${j.message}`);
       this.usuarios[chave] = { id: j.id, email, senha, nome, role: p.role };

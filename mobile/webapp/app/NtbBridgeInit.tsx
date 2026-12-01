@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import { registerPlugin, CapacitorHttp } from '@capacitor/core';
 import { criarLanCelular } from '@/lib/offline/lanCelular';
 import { iniciarMotorDoAparelho, pararMotorDoAparelho } from '@/lib/impressaoDireta/aparelho';
+import { procurarAtualizacaoAgora } from './NtbUpdateBanner';
 
 // Assinatura do plugin nativo Kotlin (Task 4,
 // mobile/android/.../printer/NtbPrinterPlugin.kt). `getStatus` diz qual
@@ -49,6 +50,8 @@ export function NtbBridgeInit() {
       // build (ver Task 9, Step 3). Sem o <meta>, cai num valor visível
       // de "não configurado" em vez de undefined silencioso.
       version: document.querySelector('meta[name="ntb-app-version"]')?.getAttribute('content') || '0.0.0-dev',
+      // Rodapé do menu mostra a versão e "procurar atualização" quando existe checkForUpdate (antes só no Windows).
+      checkForUpdate: procurarAtualizacaoAgora,
       // Rede local com os computadores da loja (13/10/2026): sem servidor, o celular troca a fila e o caixa com eles pelo
       // Wi-Fi e manda o pedido para o computador imprimir. HTTP nativo (CapacitorHttp): sem CORS e sem bloqueio de http.
       lan: criarLanCelular((o) => CapacitorHttp.request({

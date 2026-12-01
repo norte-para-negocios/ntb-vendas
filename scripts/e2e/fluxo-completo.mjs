@@ -197,16 +197,16 @@ async function secLogin(C) {
   await anon.fechar(); delete C.devs['login-errado'];
   // --- garçom recém-cadastrado (20/10, migration 179): a senha que o gerente deu já confirma pedido, sem precisar entrar e trocar
   await rel.passo('garçom recém-cadastrado: a senha dada pelo gerente já confirma pedido (sem troca obrigatória)', async () => {
-    const { data, error } = await amb.admin.rpc('verify_store_staff_password_secure', { p_store_id: amb.lojaId, p_password: U.garcom2.senha });
+    const { data, error } = await amb.admin.rpc('verify_store_staff_password_secure', { p_store_id: amb.lojaId, p_password: U.garcom2.senha }); // gitleaks:allow (variável, não é segredo)
     ok(!error && data?.success && data.user_id === U.garcom2.id, `senha do garçom novo não confirmou: ${JSON.stringify(error || data)}`);
   });
   // --- 20/10 (migration 180): senha de pessoa vale na hora (mesmo com troca pendente); senha da conta "Mesas" explica o motivo
   await rel.passo('senha de quem ainda tem a troca pendente confirma pedido; senha da conta Mesas diz o motivo (não "incorreta")', async () => {
-    const rpc = async (nome, email, senha, role) => {
-      const { data } = await amb.admin.rpc('create_store_team_member_secure', { p_store_id: amb.lojaId, p_name: nome, p_email: email, p_password: senha, p_role: role, p_permissions: {}, p_assigned_table_ids: null });
+    const rpc = (nome, email, senha, role) => amb.comSessaoMaster(async (token) => {
+      const { data } = await amb.admin.rpc('create_store_team_member_secure', { p_store_id: amb.lojaId, p_name: nome, p_email: email, p_password: senha, p_role: role, p_permissions: {}, p_assigned_table_ids: null, p_token: token });
       if (data?.id) { amb.estado.usuarios.push(data.id); amb.salvar(); }
       return data;
-    };
+    });
     const senhaP = senhaAleatoria(), senhaA = senhaAleatoria();
     const p = await rpc('QA Portao pendente', `qa-portao-pendente@${'interno.norteparanegocios.com.br'}`, senhaP, 'cashier');
     const a = await rpc('QA Portao mesas', `qa-portao-mesas@${'interno.norteparanegocios.com.br'}`, senhaA, 'open');
