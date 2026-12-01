@@ -3,6 +3,7 @@ import { aparelhoImprimeDireto, enviarTcpNativo } from '@/lib/impressaoDireta/ap
 import { toEscPos } from '@/lib/impressaoDireta/escpos';
 import { lembrarTamanhoDaLoja } from '@/lib/tamanhoLetra';
 import { basePublica } from '@/lib/linkPublico';
+import { funcaoNaoExiste } from '@/lib/funcaoAusente';
 import { mesasComFila } from './offline/pendingOrders';
 import { agruparPorConta } from './faturamento';
 import type { PriceSchedule } from '@/lib/priceSchedule';
@@ -2508,7 +2509,9 @@ export const closeCashShift = async (
       p_aprovacao: aprovacao ?? null,
     });
     // Servidor ainda sem a 205 (PGRST202): a função antiga recebia o uuid do supervisor (a verificação antiga devolve o uuid como aprovação).
-    if (semFuncaoNova(error)) {
+    // 01/12/2026: com a 198 desfeita, a v2 existe mas chama uma base que sumiu (42883, HTTP 404). A chamada inteira é
+    // desfeita pelo Postgres (nada gravado), então cair na antiga não fecha duas vezes. Ver lib/funcaoAusente.ts.
+    if (funcaoNaoExiste(error)) {
       ({ data, error } = await rpcComSessao('close_cash_shift_secure', {
         p_shift_id: shiftId,
         p_closing_counted_cash: closingCountedCash,

@@ -1,4 +1,5 @@
 import { getPendingActions, markDone, markFailed, getFailedActions, resetActionAttempts, discardAction } from './queue';
+import { funcaoNaoExiste } from '@/lib/funcaoAusente';
 import { checkRealConnectivity, isNetworkError, vigiarConexao } from './network';
 import { acoesDosOutros, anotarSubida, idsJaSubidos, planejarSincronizacao } from './rede';
 import { chamarCriarPedido } from './criarPedido';
@@ -253,8 +254,8 @@ async function processAction(action: QueuedAction, idMap: Map<string, string>): 
       // sai sem aprovação: se a diferença passar da tolerância, a ação falha e o caixa pede a aprovação de novo.
       const { p_approved_by_user_id: _uuidAntigo, ...semUuid } = payload;
       let { data, error } = await rpcComTokenGuardado('close_cash_shift_v2', { ...semUuid, p_shift_id: realShiftId });
-      // Servidor ainda sem a 205 (PGRST202): a função antiga, que recebia o uuid do supervisor.
-      if ((error as { code?: string } | null)?.code === 'PGRST202') {
+      // Servidor ainda sem a 205 (PGRST202) ou v2 sem a base (42883, 198 desfeita em 01/12): a função antiga. Nada foi gravado.
+      if (funcaoNaoExiste(error)) {
         const { p_aprovacao: _ap, ...base } = semUuid;
         ({ data, error } = await rpcComTokenGuardado('close_cash_shift_secure', { ...base, p_shift_id: realShiftId, p_approved_by_user_id: _uuidAntigo ?? (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(_ap ?? '') ? _ap : null) }));
       }
