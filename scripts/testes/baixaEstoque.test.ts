@@ -16,9 +16,24 @@ const ok = (o: object) => classificarItemEstoque({ codigo: 'A', ...o } as never)
 
 assert.equal(ok({ ok: true, nCodOP: 5, op: 'criada', baixa: 'Concluido' }).status, 'ok');
 assert.equal(ok({ ok: true, op: 'sem_estrutura', baixa: 'Concluido' }).status, 'ok');          // revenda: só a saída
-assert.equal(ok({ ok: true, op: 'na_fila', baixa: 'Concluido' }).status, 'ok');                 // a fila do Estoque reenvia
-assert.equal(ok({ ok: true, nCodOP: 5, op: 'criada', baixa: 'Erro' }).status, 'ok');            // movimento existe e tem retry no Estoque
-assert.equal(ok({ ok: true, nCodOP: 5, op: 'criada', baixa: 'Sem CMC' }).status, 'ok');
+// F-09 (ticket 34): `ok` só com a OP feita e a saída CONCLUÍDA. OP na fila, saída em Erro/Sem CMC/Na fila/Processando ou sem a informação não é ok:
+// o Estoque tenta de novo sozinho, mas até confirmar a baixa fica `incerto` (nunca reenvia) e o job confere depois.
+for (const pendente of [
+  { ok: true, op: 'na_fila', baixa: 'Concluido' },
+  { ok: true, nCodOP: 5, op: 'criada', baixa: 'Erro' },
+  { ok: true, nCodOP: 5, op: 'criada', baixa: 'Sem CMC' },
+  { ok: true, nCodOP: 5, op: 'criada', baixa: 'Na fila' },
+  { ok: true, nCodOP: 5, op: 'criada', baixa: 'Processando' },
+  { ok: true, nCodOP: 5, op: 'criada' },
+  { ok: true, op: 'sem_estrutura', baixa: 'Erro' },
+  { ok: true, op: 'sem_estrutura' },
+]) {
+  const c = ok(pendente);
+  assert.equal(c.status, 'incerto', JSON.stringify(pendente));
+  assert.equal(c.retentavel, false, JSON.stringify(pendente));
+  assert.equal(c.causa, 'pendente_no_estoque', JSON.stringify(pendente));
+}
+assert.equal(ok({ ok: true, op: 'sem_estrutura', baixa: 'Serviço (sem estoque)' }).status, 'ok');   // serviço (tipo 09): não mexe em estoque
 
 // Nada foi gravado: pode reenviar sozinho.
 const pulada = ok({ ok: false, op: 'pulada', baixa: 'pulada', erro: 'Produto sem cadastro correspondente no ntb-estoque' });

@@ -1,3 +1,4 @@
+import { mensagemBloqueioFiscalEstrito as mensagemBloqueioFiscal } from '@/lib/bloqueioAmbiente';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 import { carregarCredenciaisFiscaisDaLoja } from '@/lib/fiscal/carregarCredenciaisFiscaisDaLoja';
 import { transmitirNota, ehSefazIndisponivel, consultarSituacaoChave, chaveDaDuplicidade, type SituacaoChave } from '@/lib/fiscal/soap';
@@ -70,6 +71,11 @@ let cicloEmExecucao = false;
  * nota passa de 2h em contingência.
  */
 export async function verificarNotasEmContingencia(): Promise<void> {
+  const bloqueio = mensagemBloqueioFiscal(process.env, 'a retransmissão de contingência');
+  if (bloqueio) {
+    console.warn(`verificarNotasEmContingencia: ${bloqueio}`);
+    return;
+  }
   if (cicloEmExecucao) {
     console.warn('verificarNotasEmContingencia: ciclo anterior ainda rodando, pulando este.');
     return;

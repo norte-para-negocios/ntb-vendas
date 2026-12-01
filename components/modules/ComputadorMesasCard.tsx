@@ -52,8 +52,8 @@ export const ComputadorMesasCard: React.FC<{ store: Store; quemConfigura?: strin
         </div>
       </div>
       <div className="flex flex-wrap gap-2">
-        {!daqui && <Button size="sm" onClick={ligar}>{atual ? `Trocar para ${store.name}` : `Usar este computador como Mesas da ${store.name}`}</Button>}
-        {atual && <Button size="sm" variant="secondary" onClick={desligar}>Tirar o botão Mesas deste computador</Button>}
+        {!daqui && <Button size="sm" className="max-sm:h-auto max-sm:min-h-8 max-sm:py-1.5 max-sm:whitespace-normal max-sm:text-center" onClick={ligar}>{atual ? `Trocar para ${store.name}` : `Usar este computador como Mesas da ${store.name}`}</Button>}
+        {atual && <Button size="sm" variant="secondary" className="max-sm:h-auto max-sm:min-h-8 max-sm:py-1.5 max-sm:whitespace-normal max-sm:text-center" onClick={desligar}>Tirar o botão Mesas deste computador</Button>}
       </div>
     </Card>
   );

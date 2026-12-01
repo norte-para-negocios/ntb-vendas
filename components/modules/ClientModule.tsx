@@ -1,5 +1,6 @@
 'use client';
 
+import { resumoDivisaoIgual } from '@/lib/divisaoIgual';
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import Image from 'next/image';
 import { ShoppingBag, Search, Clock, Plus, Minus, Check, User, LogIn, Coffee, LayoutGrid, Eye, EyeOff, ArrowUpDown, ArrowDownAZ, ArrowUpNarrowWide, ArrowDownWideNarrow, Bell, BellRing, LogOut, Trash2, Receipt, ChefHat, CheckCircle, AlertTriangle, AlertCircle, Users, Calculator, List, CheckSquare, Square, Lock, Info, PartyPopper, UtensilsCrossed, RefreshCw, X, Star, Sparkles, Heart, ChevronRight, CornerDownRight, MapPin, Image as ImageIcon } from 'lucide-react';
@@ -2382,7 +2383,12 @@ const BillSplitter: React.FC<{ isOpen: boolean, onClose: () => void, tableId: st
                                     </div>
                                     <div className="border-t border-dashed border-[var(--border)] pt-4 text-center">
                                         <p className="text-[var(--text-muted)] text-sm mb-1">Valor por pessoa</p>
-                                        <p className="text-2xl font-bold text-[var(--text)] num">R$ {formatBRL(total / people)}</p>
+                                        <p className="text-2xl font-bold text-[var(--text)] num">R$ {formatBRL(resumoDivisaoIgual(total, people).base)}</p>
+                                        {resumoDivisaoIgual(total, people).qtdMaior > 0 && (
+                                            <p className="text-[12px] text-[var(--text-muted)] mt-1">
+                                                {resumoDivisaoIgual(total, people).qtdMaior === 1 ? 'A última pessoa paga' : `As últimas ${resumoDivisaoIgual(total, people).qtdMaior} pessoas pagam`} R$ {formatBRL(resumoDivisaoIgual(total, people).maior)} (o centavo que sobra)
+                                            </p>
+                                        )}
                                     </div>
                                     {/* List All Items for Context */}
                                     <div className="mt-4 pt-4 border-t border-[var(--border)]">

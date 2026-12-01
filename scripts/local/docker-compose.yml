@@ -1,0 +1,65 @@
+# Cópia local do Norte Vendas: mesma montagem da produção (Postgres `ntb_vendas` + PostgREST + Realtime atrás de um proxy
+# de /rest/v1 e /realtime/v1, como o Kong). O Vendas não usa Supabase Auth (login é por RPC no banco), por isso não há GoTrue.
+# Portas só em 127.0.0.1: Postgres 54430, API 54431, Vendas (next dev) 3108. A cópia do ERP usa 54420-54422/3107.
+# Segredos vêm de .local-data/env (gerado por scripts/local/local.sh subir). Nada aqui toca a produção.
+name: ntb-vendas-local
+services:
+  db:
+    image: supabase/postgres:17.6.1.066
+    container_name: ntb-vendas-local-db
+    restart: unless-stopped
+    ports: ["127.0.0.1:54430:5432"]
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXP: "3600"
+    volumes:
+      - ntb_vendas_local_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -h 127.0.0.1"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+  rest:
+    image: postgrest/postgrest:v12.2.12
+    container_name: ntb-vendas-local-rest
+    restart: unless-stopped
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD}@db:5432/ntb_vendas
+      PGRST_DB_SCHEMAS: public,storage
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${JWT_SECRET}
+      PGRST_DB_USE_LEGACY_GUCS: "false"
+  realtime:
+    image: supabase/realtime:v2.34.47
+    container_name: ntb-vendas-local-realtime
+    restart: unless-stopped
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      PORT: "4000"
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_USER: supabase_admin
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_NAME: ntb_vendas
+      DB_AFTER_CONNECT_QUERY: SET search_path TO _realtime
+      DB_ENC_KEY: supabaserealtime
+      API_JWT_SECRET: ${JWT_SECRET}
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE}
+      ERL_AFLAGS: -proto_dist inet_tcp
+      DNS_NODES: "''"
+      RLIMIT_NOFILE: "10000"
+      APP_NAME: realtime
+      SEED_SELF_HOST: "true"
+      RUN_JANITOR: "true"
+  proxy:
+    image: nginx:1.27-alpine
+    container_name: ntb-vendas-local-proxy
+    restart: unless-stopped
+    depends_on: [rest, realtime]
+    ports: ["127.0.0.1:54431:80"]
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+volumes:
+  ntb_vendas_local_pg:

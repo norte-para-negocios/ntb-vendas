@@ -3,6 +3,7 @@ import { mesasComFila } from './offline/pendingOrders';
 import { agruparPorConta } from './faturamento';
 import type { PriceSchedule } from '@/lib/priceSchedule';
 import { supabase, supabaseUrlForConnectivityCheck, supabaseKeyForConnectivityCheck } from '@/lib/supabaseClient';
+import { guardarProvaDoLancador, provaDoLancador } from '@/lib/provaLancador';
 import { cabecalhosApi, cabecalhoSessao, obterAtor, CHAVE_TOKEN_LOJA, CHAVE_TOKEN_ADMIN } from '@/lib/atorAtual';
 import { vendaTemCobranca } from '@/lib/calc';
 import { dividirEmLotes } from '@/lib/planta';
@@ -18,6 +19,7 @@ import { turnoNaRede, juntarFilas, acoesDosOutros, idsJaSubidos } from './offlin
 import { resumoSemServidor } from './offline/resumoTurno';
 import { enqueue, getPendingActions } from './offline/queue';
 import { isNetworkError, checkRealConnectivity } from './offline/network';
+import { ErroServidorIndeterminado, ehErroServidorIndeterminado } from './erroServidor';
 import { chamarCriarPedido } from './offline/criarPedido';
 
 // App desktop (Electron, ver docs/superpowers/specs/2026-09-07-desktop-app-
@@ -118,8 +120,22 @@ export const limparTokenAdmin = () => { try { window.localStorage.removeItem(CHA
 // Task 5 (migration 191): escrita da loja vai com o token do lojista (ou, sem ele, o do Master); escrita do Master Admin, o contrário.
 const tokenDaLoja = () => tokenLoja() || tokenAdmin();
 const tokenDoMaster = () => tokenAdmin() || tokenLoja();
+
 // Servidor ainda sem a 191 (PGRST202): cai no caminho antigo, para o deploy do app não depender da ordem da migration.
 const semFuncaoNova = (error: unknown) => (error as { code?: string } | null)?.code === 'PGRST202';
+// Migration 196: leituras e edições sensíveis conferem a sessão no servidor (sempre, sem depender de exigir_sessao).
+// Tenta o token do lojista e depois o do Master (o servidor aceita o que vale para a loja). Servidor sem a 196 (PGRST202
+// porque a função ainda não tem p_token): chama sem o token, como antes, para o deploy do app não depender da ordem.
+export const rpcComSessao = async (nome: string, args: Record<string, unknown>, nomeAntigo?: string) => {
+  const tokens = Array.from(new Set([tokenLoja(), tokenAdmin()].filter((t): t is string => !!t)));
+  let ultimo: { data: any; error: any } = { data: null, error: null };
+  for (const t of tokens.length ? tokens : [null]) {
+    ultimo = await supabase.rpc(nome, { ...args, p_token: t });
+    if (!ultimo.error) return ultimo;
+    if (semFuncaoNova(ultimo.error)) return supabase.rpc(nomeAntigo ?? nome, args);
+  }
+  return ultimo;
+};
 type RespostaRpc = { success?: boolean; message?: string; id?: string; code?: string } | null;
 export const authenticateAdmin = async (username: string, password: string): Promise<{ success: boolean; mustChangePass?: boolean; userId?: string }> => {
   const { data, error } = await supabase.rpc('authenticate_admin_secure', {
@@ -313,6 +329,9 @@ export const updateStoreUserPassword = async (userId: string, newPassword: strin
 // (`isNetworkError`), cai pro último valor cacheado em vez de `null`. Erro
 // que NÃO é de rede (RPC devolveu vazio, usuário/loja realmente sumiu)
 // continua devolvendo `null` exatamente como antes.
+// 25/11/2026: `null` SÓ quando o servidor respondeu e a pessoa/loja não existe (ou a loja está inativa). Erro do servidor (tempo
+// esgotado no banco 57014, 5xx) lança ErroServidorIndeterminado: devolver `null` ali fazia a restauração do F5 apagar a sessão
+// e deslogar o operador (ver restauração em StoreModule.tsx).
 export const fetchStoreUserById = async (userId: string): Promise<(StoreUser & { store: Store }) | null> => {
   try {
     const { data, error } = await supabase.rpc('fetch_store_user_by_id_secure', { p_user_id: userId });
@@ -326,10 +345,16 @@ export const fetchStoreUserById = async (userId: string): Promise<(StoreUser & {
     setCachedSession(`store_user:${userId}`, result).catch(() => {});
     return result;
   } catch (error) {
-    if (!isNetworkError(error)) return null;
-    const cached = await getCachedSession(`store_user:${userId}`);
-    return (cached?.value as (StoreUser & { store: Store }) | null) ?? null;
+    if (ehErroServidorIndeterminado(error)) throw error;
+    if (!isNetworkError(error)) throw new ErroServidorIndeterminado('Servidor não respondeu direito ao conferir o usuário.', error);
+    const cached = await lerCacheSessao(`store_user:${userId}`);
+    return (cached as (StoreUser & { store: Store }) | null) ?? null;
   }
+};
+
+// Cache do aparelho é só reserva: sem IndexedDB (ou com ele quebrado) é o mesmo que não ter cache.
+const lerCacheSessao = async (chave: string): Promise<unknown> => {
+  try { return (await getCachedSession(chave))?.value; } catch { return undefined; }
 };
 
 // As 4 funções abaixo passam por RPC (nunca acesso direto à tabela):
@@ -337,7 +362,7 @@ export const fetchStoreUserById = async (userId: string): Promise<(StoreUser & {
 // 014_fecha_vazamento_senhas.sql (era de onde vazava a senha em texto
 // puro de todas as lojas reais).
 export const fetchStoreTeamMembers = async (storeId: string): Promise<StoreUser[]> => {
-  const { data, error } = await supabase.rpc('fetch_store_team_members_secure', { p_store_id: storeId });
+  const { data, error } = await rpcComSessao('fetch_store_team_members_secure', { p_store_id: storeId });
   if (error) { console.error('Error fetching store team:', error); return []; }
   return data || [];
 };
@@ -436,16 +461,18 @@ export const fetchStoreBySlug = async (slug: string): Promise<{ store: Store | n
 export const fetchStoreById = async (storeId: string): Promise<Store | null> => {
   try {
     const { data, error } = await supabase.from('stores').select('*').eq('id', storeId).single();
+    // PGRST116 = nenhuma linha: a loja não existe mais (o único `null` por resposta do servidor).
+    if (error && error.code === 'PGRST116') return null;
     if (error) throw error;
     setCachedSession(`store:${storeId}`, data).catch(() => {});
     return data;
   } catch (error) {
     if (!isNetworkError(error)) {
       console.error('Error fetching store by id:', error);
-      return null;
+      throw ehErroServidorIndeterminado(error) ? error : new ErroServidorIndeterminado('Servidor não respondeu direito ao buscar a loja.', error);
     }
-    const cached = await getCachedSession(`store:${storeId}`);
-    return (cached?.value as Store | null) ?? null;
+    const cached = await lerCacheSessao(`store:${storeId}`);
+    return (cached as Store | null) ?? null;
   }
 };
 
@@ -923,7 +950,7 @@ export const updateProduct = async (id: string, storeId: string, updates: Partia
   const clearingPromoPrice = 'promo_price' in updates && updates.promo_price == null;
   const clearingCostPrice = 'cost_price' in updates && updates.cost_price == null;
   const clearingStockThreshold = 'stock_alert_threshold' in updates && updates.stock_alert_threshold == null;
-  const { error } = await supabase.rpc('update_product_secure', {
+  const { error } = await rpcComSessao('update_product_v2', {
     p_product_id: id,
     p_store_id: storeId,
     p_name: updates.name,
@@ -943,7 +970,7 @@ export const updateProduct = async (id: string, storeId: string, updates: Partia
     p_clear_cost_price: clearingCostPrice,
     p_stock_alert_threshold: clearingStockThreshold ? null : updates.stock_alert_threshold,
     p_clear_stock_alert_threshold: clearingStockThreshold,
-  });
+  }, 'update_product_secure');
   if (error) throw error;
 };
 
@@ -1129,7 +1156,8 @@ export const addFeeItem = async (params: {
   /** Taxa de serviço editável: percentual digitado (0 a 100). Não combina com `amount`. */
   percent?: number | null;
 }): Promise<{ success: boolean; message?: string; price?: number; updated?: boolean; removed?: boolean }> => {
-  const { data, error } = await supabase.rpc('add_fee_item_secure', {
+  // Migration 205: quem lança a taxa é o dono do token (o uuid enviado não vale). Servidor sem a 205 (PGRST202): cai na chamada sem token.
+  const { data, error } = await rpcComSessao('add_fee_item_secure', {
     p_store_id: params.storeId,
     p_table_id: params.tableId,
     p_product_id: params.productId,
@@ -1241,6 +1269,10 @@ export const transferItems = async (storeId: string, itemIds: string[], targetTa
 export const setProductSoldOut = async (storeId: string, productId: string, soldOut: boolean, operatorUserId?: string | null): Promise<boolean> => {
   // Só gerente/dono (migration 165): com o operador conhecido usa a função que valida o papel no servidor.
   // Servidor sem a 165 (PGRST202) cai na antiga; conta universal manda null e usa a antiga (já é equipe interna).
+  // Migration 196: pela sessão (cobre também a conta universal, que não tem uuid na tela).
+  const v3 = await rpcComSessao('set_product_sold_out_v3', { p_store_id: storeId, p_product_id: productId, p_sold_out: soldOut });
+  if (!v3.error) return v3.data === true;
+  if (v3.error.code !== 'PGRST202') { console.error('setProductSoldOut falhou:', v3.error); return false; }
   if (operatorUserId) {
     const v2 = await supabase.rpc('set_product_sold_out_v2', { p_store_id: storeId, p_product_id: productId, p_sold_out: soldOut, p_operator_user_id: operatorUserId });
     if (!v2.error) return v2.data === true;
@@ -1444,7 +1476,8 @@ export const fetchSalesHistory = async (
   endDate?: string,
   onError?: (error: unknown) => void,
 ): Promise<Order[]> => {
-  const { data, error } = await supabase.rpc('fetch_sales_history_secure', {
+  // Migration 204: o histórico exige a sessão da loja (token do login); servidor sem a 204 (PGRST202) cai na função antiga sem token.
+  const { data, error } = await rpcComSessao('fetch_sales_history_secure', {
     p_store_id: storeId,
     p_start_date: startDate || null,
     p_end_date: endDate || null,
@@ -1476,8 +1509,8 @@ export const fetchCanceledSales = async (storeId: string, startDate?: string, en
 
 // Migration 193: um registro por cancelamento de item (hora do pedido e do cancelamento, local, setor, quem pediu e autorizou).
 export const fetchCancelamentos = async (storeId: string, inicio?: string, fim?: string): Promise<Cancelamento[] | null> => {
-  const { data, error } = await supabase.rpc('fetch_cancelamentos_secure', {
-    p_store_id: storeId, p_inicio: inicio || null, p_fim: fim || null, p_token: tokenLoja(),
+  const { data, error } = await rpcComSessao('fetch_cancelamentos_secure', {
+    p_store_id: storeId, p_inicio: inicio || null, p_fim: fim || null,
   });
   if (error) { console.error('Fetch Cancelamentos Error', error); return null; }
   return (data as Cancelamento[]) ?? [];
@@ -1776,7 +1809,8 @@ export const dismissWaiterRequest = async (tableId: string) => {
 };
 
 export const toggleTableServiceFee = async (tableId: string, removed: boolean) => {
-  const { error } = await supabase.rpc('toggle_service_fee_secure', { p_table_id: tableId, p_removed: removed });
+  // Migration 198: o servidor confere a sessão (token do login). Servidor sem a 198 cai na função de antes (PGRST202).
+  const { error } = await rpcComSessao('toggle_service_fee_secure', { p_table_id: tableId, p_removed: removed });
   if (error) throw error;
 };
 
@@ -1822,6 +1856,9 @@ export const createOrder = async (
     // Identidade única deste pedido: se ele for reenviado (fila offline depois de a resposta se perder), o servidor
     // reconhece e não cria outro (create_order_v3, migration 162).
     p_client_request_id: crypto.randomUUID(),
+    // Migration 198: pedido de garçom no nome de alguém da equipe leva a sessão dela (ou a prova da senha, modo Aberto).
+    // Guardado aqui para a fila sem internet reenviar com a prova de quem lançou.
+    ...(addedByRole === 'garcom' ? { p_token: tokenDaLoja(), p_prova: provaDoLancador(storeId, addedByName ?? customerName) } : {}),
   };
 
   try {
@@ -1895,7 +1932,8 @@ export const updateOrderItemStatus = async (itemId: string, status: OrderStatus)
 
 // Migration 159: o servidor confere o papel do operador (cancel_order_item_v2). Sem operador = recusado.
 export const cancelSpecificOrderItem = async (itemId: string, operatorUserId?: string | null, operatorName?: string, reason?: string | null, acao: 'cancelar_item' | 'cancelar_pedido' = 'cancelar_item'): Promise<boolean> => {
-  const { data, error } = await supabase.rpc('cancel_order_item_v2', {
+  // Migration 198: quem cancela é o dono do token (o uuid do operador só vale se for o mesmo).
+  const { data, error } = await rpcComSessao('cancel_order_item_v2', {
     p_item_id: itemId,
     p_operator_user_id: operatorUserId ?? null,
     p_operator_name: operatorName ?? null,
@@ -1912,16 +1950,14 @@ export const cancelSpecificOrderItem = async (itemId: string, operatorUserId?: s
 export type ItemACancelar = string | { id: string; qtd?: number };
 export type ResultadoCancelarComSenha =
   | { success: true; name: string; role: string; cancelados: number; sem_senha?: boolean }
-  | { success: false; error: 'invalid' | 'locked' | 'ambiguous' | 'sem_permissao' | 'motivo' | 'itens' | 'rede' | 'precisa_senha' | 'faturado' | 'versao'; name?: string; seconds?: number; minutos?: number };
-export const cancelarItensComSenha = async (itens: ItemACancelar[], senha: string, motivo: string, acao: 'cancelar_item' | 'cancelar_pedido' = 'cancelar_item', solicitadoPor?: string | null): Promise<ResultadoCancelarComSenha> => {
+  | { success: false; error: 'invalid' | 'locked' | 'ambiguous' | 'sem_permissao' | 'motivo' | 'itens' | 'rede' | 'precisa_senha' | 'faturado' | 'pago' | 'versao'; name?: string; seconds?: number; minutos?: number };
+export const cancelarItensComSenha = async (itens: ItemACancelar[], senha: string, motivo: string, acao: 'cancelar_item' | 'cancelar_pedido' = 'cancelar_item', solicitadoPor?: string | null, modoAberto = false): Promise<ResultadoCancelarComSenha> => {
   const lista = itens.map((i) => (typeof i === 'string' ? { id: i } : i));
-  const { data, error } = await supabase.rpc('cancelar_itens_v3', {
-    p_itens: lista,
-    p_password: senha,
-    p_reason: motivo,
-    p_action: acao,
-    p_solicitado_por: solicitadoPor ?? null,
-  });
+  // Migration 211: `p_modo_aberto` diz que o pedido do cancelamento veio do modo Aberto (conta do computador do salão, sem nome de quem pediu); só com ele
+  // a auditoria grava "Pedido pelo modo Aberto". Servidor sem a 211 (PGRST202 por causa do argumento novo): repete sem ele.
+  const corpo = { p_itens: lista, p_password: senha, p_reason: motivo, p_action: acao, p_solicitado_por: solicitadoPor ?? null };
+  let { data, error } = await supabase.rpc('cancelar_itens_v3', modoAberto ? { ...corpo, p_modo_aberto: true } : corpo);
+  if (modoAberto && error?.code === 'PGRST202') ({ data, error } = await supabase.rpc('cancelar_itens_v3', corpo));
   if (!error && data) return data as ResultadoCancelarComSenha;
   if (error?.code !== 'PGRST202') { console.error('cancelarItensComSenha falhou:', error); return { success: false, error: 'rede' }; }
   // Banco ainda sem a 183.
@@ -1942,11 +1978,13 @@ export const mensagemCancelarComSenha = (r: ResultadoCancelarComSenha & { succes
     case 'invalid': return 'Senha não confere.';
     case 'locked': return `Muitas senhas erradas. Espere ${r.seconds ?? 60} s.`;
     case 'ambiguous': return 'Essa senha está repetida na loja. Use outra pessoa para autorizar.';
-    case 'sem_permissao': return `${r.name ?? 'Essa pessoa'} não pode cancelar. Use a senha de um gerente ou caixa.`;
+    // 201 (F-25): o servidor não diz mais quem é o dono da senha; o aviso é o mesmo para qualquer pessoa.
+    case 'sem_permissao': return 'Essa pessoa não pode cancelar. Use a senha de um gerente ou caixa.';
     case 'motivo': return 'Escreva o motivo do cancelamento.';
     case 'itens': return 'Não achei esse item. Atualize a tela.';
     case 'precisa_senha': return 'Passou o tempo para cancelar sem senha. Digite a senha de quem autoriza.';
     case 'faturado': return 'Este item já está numa nota fiscal. Cancele a nota antes (Administração → Notas fiscais).';
+    case 'pago': return 'Este pedido já foi pago. Estorne o pagamento antes de cancelar.';
     case 'versao': return 'O servidor ainda não tem essa opção. Cancele o item inteiro com a senha.';
     default: return 'Sem conexão com o servidor. Cancelar precisa de internet.';
   }
@@ -2061,10 +2099,6 @@ export const reabrirContaAguardando = async (standbyTableId: string): Promise<{ 
   if (error) return { success: false, message: isNetworkError(error) ? 'Sem internet.' : error.message };
   const r = (data ?? {}) as { success?: boolean; message?: string };
   return { success: !!r.success, message: r.message };
-};
-
-export const cancelPendingTableItems = async (tableId: string) => {
-  await supabase.rpc('cancel_pending_table_items_secure', { p_table_id: tableId });
 };
 
 // Fecha os pedidos abertos da mesa (migration 191, close_table_orders_v2: confere sessão e valor pago). Banco sem a 191
@@ -2250,7 +2284,7 @@ export const openCashShift = async (
   notes?: string,
 ): Promise<{ success: boolean; id?: string; message?: string }> => {
   try {
-    const { data, error } = await supabase.rpc('open_cash_shift_secure', {
+    const { data, error } = await rpcComSessao('open_cash_shift_secure', {
       p_store_id: storeId,
       p_operator_user_id: operatorUserId,
       p_opening_float: openingFloat,
@@ -2284,6 +2318,7 @@ export const openCashShift = async (
       p_operator_user_id: operatorUserId,
       p_opening_float: openingFloat,
       p_notes: notes ?? null,
+      p_token: tokenDaLoja(), // a sessão de quem abriu: a sincronização (talvez com outra pessoa logada) usa esta
       localShiftId,
     });
     const optimisticShift: CashShift = {
@@ -2445,7 +2480,7 @@ export interface CashShiftHistoryRow {
 }
 
 export const fetchCashShiftsHistory = async (storeId: string, limit = 30): Promise<CashShiftHistoryRow[]> => {
-  const { data, error } = await supabase.rpc('fetch_cash_shifts_history_secure', { p_store_id: storeId, p_limit: limit });
+  const { data, error } = await rpcComSessao('fetch_cash_shifts_history_secure', { p_store_id: storeId, p_limit: limit });
   if (error || !data) return [];
   return data as CashShiftHistoryRow[];
 };
@@ -2459,16 +2494,27 @@ export const closeCashShift = async (
   closingCountedCash: number,
   closingCashBreakdown?: Record<string, number> | null,
   maxTolerance?: number | null,
-  approvedByUserId?: string | null,
+  /** Código de aprovação do supervisor (verifyCashSupervisor, migration 205): nunca o uuid dele. */
+  aprovacao?: string | null,
 ): Promise<{ success: boolean; requires_approval?: boolean; expected_cash?: number; closing_counted_cash?: number; difference?: number; message?: string }> => {
   try {
-    const { data, error } = await supabase.rpc('close_cash_shift_secure', {
+    let { data, error } = await rpcComSessao('close_cash_shift_v2', {
       p_shift_id: shiftId,
       p_closing_counted_cash: closingCountedCash,
       p_closing_cash_breakdown: closingCashBreakdown ?? null,
       p_max_tolerance: maxTolerance ?? null,
-      p_approved_by_user_id: approvedByUserId ?? null,
+      p_aprovacao: aprovacao ?? null,
     });
+    // Servidor ainda sem a 205 (PGRST202): a função antiga recebia o uuid do supervisor (a verificação antiga devolve o uuid como aprovação).
+    if (semFuncaoNova(error)) {
+      ({ data, error } = await rpcComSessao('close_cash_shift_secure', {
+        p_shift_id: shiftId,
+        p_closing_counted_cash: closingCountedCash,
+        p_closing_cash_breakdown: closingCashBreakdown ?? null,
+        p_max_tolerance: maxTolerance ?? null,
+        p_approved_by_user_id: aprovacao && /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(aprovacao) ? aprovacao : null,
+      }));
+    }
     if (error) throw error;
     return data as { success: boolean; requires_approval?: boolean; expected_cash?: number; closing_counted_cash?: number; difference?: number; message?: string };
   } catch (e) {
@@ -2476,28 +2522,32 @@ export const closeCashShift = async (
       return { success: false, message: (e as Error).message };
     }
     await enqueue('close_cash_shift', {
+      p_token: tokenDaLoja(),
       p_shift_id: shiftId,
       p_closing_counted_cash: closingCountedCash,
       p_closing_cash_breakdown: closingCashBreakdown ?? null,
       p_max_tolerance: maxTolerance ?? null,
-      p_approved_by_user_id: approvedByUserId ?? null,
+      p_aprovacao: aprovacao ?? null,
     });
     return { success: true };
   }
 };
 
+/** Confere e-mail e senha do supervisor (precisa de sessão). Devolve um código de aprovação (`aprovacao`), nunca o uuid dele. */
 export const verifyCashSupervisor = async (
   storeId: string,
   email: string,
   password: string,
-): Promise<{ success: boolean; user_id?: string; name?: string; message?: string }> => {
-  const { data, error } = await supabase.rpc('verify_cash_supervisor_secure', {
+): Promise<{ success: boolean; aprovacao?: string; name?: string; message?: string }> => {
+  const { data, error } = await rpcComSessao('verify_cash_supervisor_v2', {
     p_store_id: storeId,
     p_email: email,
     p_password: password,
-  });
+  }, 'verify_cash_supervisor_secure');
   if (error) return { success: false, message: error.message };
-  return data as { success: boolean; user_id?: string; name?: string; message?: string };
+  const r = data as { success: boolean; aprovacao?: string; user_id?: string; name?: string; message?: string };
+  // Servidor sem a 205: a verificação antiga devolve o uuid, e o fechamento antigo o aceita.
+  return { ...r, aprovacao: r.aprovacao ?? r.user_id };
 };
 
 export interface CashShiftAuditEvent {
@@ -2533,7 +2583,7 @@ export const toggleTableBlock = async (tableId: string, _currentStatus: TableSta
 };
 
 export const moveTable = async (sourceTableId: string, targetTableId: string, operatorUserId: string | null = null): Promise<{ success: boolean; message?: string }> => {
-  const { data, error } = await supabase.rpc('move_table_v2', {
+  const { data, error } = await rpcComSessao('move_table_v2', {
     p_source_table_id: sourceTableId,
     p_target_table_id: targetTableId,
     p_operator_user_id: operatorUserId,
@@ -3995,9 +4045,9 @@ export const fetchUniversalUserById = async (userId: string): Promise<UniversalU
     setCachedSession(`universal_user:${userId}`, data).catch(() => {});
     return data;
   } catch (error) {
-    if (!isNetworkError(error)) return null;
-    const cached = await getCachedSession(`universal_user:${userId}`);
-    return (cached?.value as UniversalUser | null) ?? null;
+    if (!isNetworkError(error)) throw new ErroServidorIndeterminado('Servidor não respondeu direito ao conferir a conta universal.', error);
+    const cached = await lerCacheSessao(`universal_user:${userId}`);
+    return (cached as UniversalUser | null) ?? null;
   }
 };
 
@@ -4045,7 +4095,7 @@ export const criarLocalEstoque = async (storeId: string, descricao: string): Pro
 // Modo Aberto (30/09, migration 135): confere só a senha contra as contas da loja, sem
 // criar sessão. Bateu com uma conta = o pedido sai no nome dela.
 export type ResultadoSenhaEquipe =
-  | { success: true; user_id: string; name: string; role: string; /** Sem internet e senha nunca conferida neste aparelho. */ semConferencia?: boolean }
+  | { success: true; user_id: string; name: string; role: string; /** Migration 198: prova da senha (não é sessão), guardada neste aparelho para o pedido. */ prova?: string; /** Sem internet e senha nunca conferida neste aparelho. */ semConferencia?: boolean }
   | { success: false; error: 'invalid' | 'ambiguous' | 'locked' | 'offline' | 'conta_aberta'; seconds?: number };
 
 // Cache local das senhas JÁ conferidas neste aparelho (nunca a senha: PBKDF2 com salt aleatório por entrada): sem
@@ -4095,7 +4145,7 @@ export const verificarSenhaEquipe = async (storeId: string, senha: string): Prom
     return { success: false, error: 'offline' };
   }
   const r = data as ResultadoSenhaEquipe;
-  if (r.success) await registrarSenhaConferida(storeId, senha, { id: r.user_id, name: r.name, role: r.role });
+  if (r.success) { await registrarSenhaConferida(storeId, senha, { id: r.user_id, name: r.name, role: r.role }); guardarProvaDoLancador(storeId, r.name, r.prova); }
   return r;
 };
 
@@ -4140,7 +4190,7 @@ export const verificarLoginEquipe = async (storeId: string, userId: string, senh
     return { success: false, error: 'offline' };
   }
   const r = data as ResultadoSenhaEquipe;
-  if (r.success) await registrarSenhaConferida(storeId, senha, { id: r.user_id, name: r.name, role: r.role });
+  if (r.success) { await registrarSenhaConferida(storeId, senha, { id: r.user_id, name: r.name, role: r.role }); guardarProvaDoLancador(storeId, r.name, r.prova); }
   return r;
 };
 

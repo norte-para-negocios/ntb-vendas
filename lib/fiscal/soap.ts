@@ -1,3 +1,5 @@
+import { mensagemBloqueioFiscal } from '@/lib/bloqueioAmbiente';
+import { urlSefazSimulada, postarSoapSimulado } from '@/lib/fiscal/sefazSimulada';
 export interface EndpointsSefaz {
   autorizacao: string;
 }
@@ -166,6 +168,8 @@ export async function transmitirNota(params: {
   certPem: string;
   keyPem: string;
 }): Promise<RespostaSefaz> {
+  const bloqueio = mensagemBloqueioFiscal(process.env, 'a autorização da nota');
+  if (bloqueio) throw new Error(bloqueio);
   const { modelo, ambiente, xmlAssinadoComSupl, certPem, keyPem } = params;
   const endpoint = resolverEndpoint(modelo, ambiente);
 
@@ -177,6 +181,12 @@ export async function transmitirNota(params: {
     `<?xml version="1.0" encoding="utf-8"?>` +
     `<soap12:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap12="http://www.w3.org/2003/05/soap-envelope">` +
     `<soap12:Body><nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeAutorizacao4">${enviNFe}</nfeDadosMsg></soap12:Body></soap12:Envelope>`;
+
+  const urlSim = urlSefazSimulada('autorizacao');
+  if (urlSim) {
+    const r = await postarSoapSimulado(urlSim, soapBody, 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeAutorizacao4/nfeAutorizacaoLote', 30000, 'Timeout na transmissão pra SEFAZ.');
+    return parseRespostaSefaz(r.corpo, r.httpStatus);
+  }
 
   const https = await import('node:https');
   const u = new URL(endpoint.autorizacao);
@@ -267,6 +277,8 @@ export async function consultarSituacaoChave(params: {
   keyPem: string;
   timeoutMs?: number;
 }): Promise<SituacaoChave> {
+  const bloqueio = mensagemBloqueioFiscal(process.env, 'a consulta de situação da chave');
+  if (bloqueio) throw new Error(bloqueio);
   const { modelo, ambiente, chave, certPem, keyPem } = params;
   const tpAmb = ambiente === 'producao' ? '1' : '2';
   const cons =
@@ -277,6 +289,11 @@ export async function consultarSituacaoChave(params: {
     `<soap12:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap12="http://www.w3.org/2003/05/soap-envelope">` +
     `<soap12:Body><nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeConsultaProtocolo4">${cons}</nfeDadosMsg></soap12:Body></soap12:Envelope>`;
 
+  const urlSim = urlSefazSimulada('consulta');
+  if (urlSim) {
+    const r = await postarSoapSimulado(urlSim, soapBody, 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeConsultaProtocolo4/nfeConsultaNF', params.timeoutMs ?? 15000, 'Timeout na consulta da SEFAZ.');
+    return parseConsultaSituacao(r.corpo);
+  }
   const https = await import('node:https');
   const u = new URL(ENDPOINTS_CONSULTA[modelo][ambiente]);
   const xmlBruto = await new Promise<string>((resolve, reject) => {

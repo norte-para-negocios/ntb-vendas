@@ -5,6 +5,7 @@ import { chamarCriarPedido } from './criarPedido';
 import type { QueuedAction } from './types';
 import { supabase } from '../supabaseClient';
 import { resolverUrlApi, triggerOrdemProducao, triggerEmissaoFiscal, fecharPedidosDaMesa } from '../api';
+import { tokenDaSessaoLocal } from '../provaLancador';
 import { cabecalhosApi } from '../atorAtual';
 import { vendaTemCobranca } from '../calc';
 
@@ -34,6 +35,15 @@ function notify(status: SyncStatus) {
 // seguinte que dependa deles, ex. update_order_item_status de um item
 // desse pedido). Lança (não engole) qualquer erro — quem chama
 // (runSync) decide markDone/markFailed.
+// Migration 198: abrir/fechar caixa sincronizados levam a sessão de quem fez a ação (guardada na fila; fila antiga usa a de agora).
+// Servidor sem a 198 (PGRST202 por causa do p_token): chama sem o token, como antes.
+async function rpcComTokenGuardado(nome: string, payload: Record<string, any>) {
+  const comToken = { ...payload, p_token: payload.p_token ?? tokenDaSessaoLocal() };
+  const r = await supabase.rpc(nome, comToken);
+  if ((r.error as { code?: string } | null)?.code === 'PGRST202') { const { p_token: _t, ...semToken } = comToken; return supabase.rpc(nome, semToken); }
+  return r;
+}
+
 async function processAction(action: QueuedAction, idMap: Map<string, string>): Promise<void> {
   switch (action.type) {
     case 'create_order': {
@@ -220,7 +230,7 @@ async function processAction(action: QueuedAction, idMap: Map<string, string>): 
       // close_table_session/close_counter_order) resolver o id real via idMap
       // em vez de carregar o `local_<uuid>` falso pra sempre.
       const { localShiftId, ...rpcPayload } = action.payload as any;
-      const { data, error } = await supabase.rpc('open_cash_shift_secure', rpcPayload);
+      const { data, error } = await rpcComTokenGuardado('open_cash_shift_secure', rpcPayload);
       if (error) throw error;
       if (!data?.success) throw new Error(data?.message || 'Erro ao sincronizar.');
       if (localShiftId && data.id) idMap.set(localShiftId, data.id);
@@ -239,7 +249,15 @@ async function processAction(action: QueuedAction, idMap: Map<string, string>): 
       // já usado pro case 'update_order_item_status' com `p_item_id`.
       const payload = action.payload as any;
       const realShiftId = idMap.get(payload.p_shift_id) ?? payload.p_shift_id;
-      const { data, error } = await supabase.rpc('close_cash_shift_secure', { ...payload, p_shift_id: realShiftId });
+      // Migration 205: o supervisor entra por `p_aprovacao` (código), não por uuid. Item enfileirado por app antigo (com `p_approved_by_user_id`)
+      // sai sem aprovação: se a diferença passar da tolerância, a ação falha e o caixa pede a aprovação de novo.
+      const { p_approved_by_user_id: _uuidAntigo, ...semUuid } = payload;
+      let { data, error } = await rpcComTokenGuardado('close_cash_shift_v2', { ...semUuid, p_shift_id: realShiftId });
+      // Servidor ainda sem a 205 (PGRST202): a função antiga, que recebia o uuid do supervisor.
+      if ((error as { code?: string } | null)?.code === 'PGRST202') {
+        const { p_aprovacao: _ap, ...base } = semUuid;
+        ({ data, error } = await rpcComTokenGuardado('close_cash_shift_secure', { ...base, p_shift_id: realShiftId, p_approved_by_user_id: _uuidAntigo ?? (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(_ap ?? '') ? _ap : null) }));
+      }
       if (error) throw error;
       if (!data?.success) throw new Error(data?.message || 'Erro ao sincronizar.');
       break;

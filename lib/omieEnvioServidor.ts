@@ -1,3 +1,4 @@
+import { mensagemBloqueioOmie, sefazSimulada } from '@/lib/bloqueioAmbiente';
 // lib/omieEnvioServidor.ts — envio da NFC-e autorizada ao Omie e registro do resultado na nota (migration 157).
 // Servidor apenas (service role). Regras de interpretação em lib/omieEnvio.ts (testadas).
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -18,6 +19,15 @@ export async function registrarEnvioOmie(admin: SupabaseClient, notaId: string |
  * O resultado (ok / na fila do Estoque / erro) é gravado na nota; nunca lança.
  */
 export async function enviarNfceAutorizadaAoOmie(admin: SupabaseClient, storeId: string, notaId: string | null, payload: IncluirNfcePayload): Promise<ResultadoEnvioOmie | null> {
+  // Cópia local (NTB_OMIE_BLOQUEADO=1): nem o Estoque nem o Omie direto são chamados; o motivo fica na nota. Em produção: null.
+  // Com o simulador de SEFAZ ligado (ticket 21) a nota segue ao ERP LOCAL (a guarda de saída só deixa passar 127.0.0.1:3107);
+  // o Omie direto continua barrado por omieRequest. Sem o simulador: bloqueio de sempre.
+  const bloqueio = sefazSimulada(process.env) ? null : mensagemBloqueioOmie(process.env, 'o envio da NFC-e');
+  if (bloqueio) {
+    const r: ResultadoEnvioOmie = { status: 'erro', erro: bloqueio };
+    await registrarEnvioOmie(admin, notaId, r).catch(() => {});
+    return r;
+  }
   try {
     // Modo de estoque (migration 168): o envio ao Omie só existe para loja 'omie'. Estoque próprio e sem estoque nunca falam com o Omie.
     const { data: lojaModo } = await admin.from('stores').select('stock_mode').eq('id', storeId).maybeSingle();

@@ -1,3 +1,5 @@
+import { mensagemBloqueioFiscal } from '@/lib/bloqueioAmbiente';
+import { urlSefazSimulada, postarSoapSimulado } from '@/lib/fiscal/sefazSimulada';
 import { SignedXml } from 'xml-crypto';
 
 // Cancelamento de NF-e/NFC-e via evento 110111 ("Cancelamento"), versão 1.00
@@ -177,6 +179,8 @@ export async function transmitirEvento(params: {
   certPem: string;
   keyPem: string;
 }): Promise<RespostaEvento> {
+  const bloqueio = mensagemBloqueioFiscal(process.env, 'o evento de cancelamento');
+  if (bloqueio) throw new Error(bloqueio);
   const { modelo, ambiente, eventoAssinado, certPem, keyPem } = params;
   const url = resolverEndpointEvento(modelo, ambiente);
   const tpAmbEvento = eventoAssinado.match(/<tpAmb>(\d)<\/tpAmb>/)?.[1];
@@ -198,6 +202,11 @@ export async function transmitirEvento(params: {
     `<soap12:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap12="http://www.w3.org/2003/05/soap-envelope">` +
     `<soap12:Body><nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4">${envEvento}</nfeDadosMsg></soap12:Body></soap12:Envelope>`;
 
+  const urlSim = urlSefazSimulada('evento');
+  if (urlSim) {
+    const r = await postarSoapSimulado(urlSim, soapBody, 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4/nfeRecepcaoEvento', 30000, 'Timeout na comunicação com a SEFAZ.');
+    return parseRespostaEvento(r.corpo, r.httpStatus, url);
+  }
   const https = await import('node:https');
   const u = new URL(url);
   let httpStatus = 0;

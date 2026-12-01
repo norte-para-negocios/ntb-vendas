@@ -65,7 +65,8 @@ Supabase Auth/API routes. Hoje existem 4:
   no console do navegador e fechar pedido caro pagando centavos). Reaproveita
   um pedido `pending` já aberto na mesma mesa em vez de criar um novo a
   cada "enviar pedido" (senão infla a contagem de vendas no dashboard). Ver
-  `007_seguranca_pedidos.sql`.
+  `007_seguranca_pedidos.sql`. Desde a 199 (ticket 31, F-02) só reaproveita o `pending` criado **no mesmo dia (São Paulo)**;
+  de dias atrás fica como está e o item de hoje abre pedido novo.
 - `authenticate_admin_secure`/`authenticate_store_user_secure` — senha
   comparada dentro da function, com o mesmo rate-limit (5 tentativas/5min,
   colunas `login_attempts`/`login_locked_until`). A senha em si **continua
@@ -2727,6 +2728,20 @@ cancelado) contavam como venda e a mesma conta somava 2x quando um pedido da mes
 - Caixa: `FaturamentoDoTurno` (fechamento, histórico de turnos e Relatórios), botão "Reimprimir fechamento" no histórico,
   impressão térmica com faturamento, cortesia, cancelamentos, sangrias, contas e produtos (`dadosDoFechamento` em `lib/caixaResumo.ts`).
 - Nota fiscal já estava certa (taxa como item 90875 no XML do Sertão).
+- **Data da venda = data do pagamento (migration 199, ticket 31)**: `close_table_orders_v2` grava `payment_details.pago_em` (o balcão já
+  gravava); `fetch_sales_history_secure` filtra por CONTA e por esse instante (conta antiga, sem `pago_em`, vale o pedido mais antigo
+  da conta) e devolve `pago_em_conta`. No app: `instanteDoPagamento`/`diaDoPagamento`/`mesDoPagamento` (`lib/faturamento.ts`) para
+  Resumo, Relatórios e o filtro Mês do Histórico (mês de São Paulo, `limitesDoMes`); `instanteNoHistorico` é a data/hora da linha
+  do Histórico (pagamento quando gravado, senão a hora do pedido principal: mais itens, empate o mais antigo). Dados antigos não são regravados.
+- **Contagens iguais na tela, no Excel/PDF e no Resumo (ticket 36, F-26/F-27/F-28, migration 201)**: "Itens vendidos" e "Mais vendidos" dos
+  arquivos (`lib/reports/painelDia.ts`) contam só item de conta com valor (`contaComoPaga`), como a tela de Relatórios; o Resumo conta
+  "Pedidos de mesa" só com valor (`lib/reports/resumoVendas.ts`); o filtro "Com nota" do Histórico usa `nota_autorizada` (nota fiscal
+  AUTORIZADA ligada ao pedido, que `fetch_sales_history_secure` devolve), não o marcador `emitir_nota` do pagamento (servidor sem a 201: cai
+  no marcador). "Sem nota" é o contrário de "Com nota".
+- **Servidor e matriz de permissões (migration 201)**: `cancelar_itens_v3` recusa item de pedido pago (`error = 'pago'`; estornar o pagamento
+  antes); `set_product_sold_out_v2`/`_v3` obedecem a matriz da loja ("esgotar"), pelo mesmo mecanismo de sessão da 196
+  (`_sessao_pode_cardapio` por token, `_usuario_pode_cardapio` por uuid). Sem valor salvo na matriz: dono e gerente (caixa/garçom só com
+  `permissions.menu`). O botão Esgotar da tela continua só no cadastro do produto.
 
 ## Mesa de funcionário (08/10/2026, migration 174)
 
@@ -2829,6 +2844,7 @@ no Sertão) foi MOVIDA para a ODARA pelo "Vincular à Loja" do Master Admin quan
   na loja (mesma regra do pedido: senha única, sem `open`, sem senha provisória; senão conta universal), confere
   `operator_can_secure` e cancela no nome de quem AUTORIZOU (auditoria grava `autorizado_por` e `solicitado_por`). Erros:
   invalid, locked (10 erros = 1 min, `store_open_mode_attempts`), ambiguous, sem_permissao (`mensagemCancelarComSenha` em `lib/api.ts`).
+  Modo Aberto (sem nome, `p_solicitado_por` nulo/vazio): a 203 grava `solicitado_por = 'Pedido pelo modo Aberto'` na auditoria (o relatório de cancelamentos mostra o rótulo em "Pediu o cancelamento"); com usuário logado grava o nome; quem autoriza a si mesmo e o tempo livre seguem sem o campo.
   Precisa de internet. A v2 (`cancel_order_item_v2`) continua para quem chama com operador.
 - **Caixa cancela item e pedido por padrão** (`DEFAULT_ROLE_PERMS.cashier` e `operator_can_secure`); valor salvo na matriz vence.
 - Parte comum do cancelamento virou `_cancelar_item_registrado` (sem execute para anon); `cancel_order_item_secure` chama ela.
@@ -2942,3 +2958,8 @@ AUTORIZADA, a gente emitia contingência com o mesmo número e outra chave, e a 
 da mesma mesa (mesmo mecanismo do Liberar mesa) e o pagamento dela abre na hora; a mesa continua com o resto. Parte de
 uma linha: a original (mesmo id, histórico de impressão) vai para a conta separada e uma linha nova fica na mesa com o
 resto (nada é inserido na conta aguardando; `ntb.dividindo_item` deixa o resto passar no gatilho de esgotado).
+
+## Cópia local de teste e robôs (`scripts/local`, `e2e/robo`)
+
+Antes de rodar, alterar ou commitar um robô, a cópia local ou as travas, leia `docs/robos/regras.md` (regras que não se negociam) e, para o robô em questão, a seção de `docs/robos/README.md`.
+Antes de commitar qualquer coisa neste repositório: `npm run check`.

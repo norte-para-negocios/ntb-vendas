@@ -16,6 +16,13 @@ export async function register() {
   // (https, node-forge, pdfkit) e Supabase com service role — só faz sentido,
   // e só funciona, no runtime Node.
   if (process.env.NEXT_RUNTIME !== 'nodejs') return;
+  // Cópia local de teste (NTB_FISCAL_BLOQUEADO=1 / NTB_OMIE_BLOQUEADO=1): recusa toda requisição de saída que não vá
+  // para o Mac (SEFAZ, Omie, ERP real, WhatsApp, frio-api, push). Sem as variáveis não faz nada (lib/bloqueioAmbiente.ts).
+  const { instalarGuardaSaida, copiaLocalAtiva } = await import('./lib/bloqueioAmbiente');
+  if (copiaLocalAtiva()) {
+    await instalarGuardaSaida();
+    console.log('Guarda de saída da cópia local: ligada (só 127.0.0.1:3107/3108/54431).');
+  }
   // `npm run dev` local conecta no banco de produção (ver AGENTS.md): sem
   // esta trava, um dev server de teste viraria um SEGUNDO processo
   // retransmitindo as mesmas notas pra SEFAZ ao mesmo tempo que o servidor

@@ -1,3 +1,4 @@
+import { mensagemBloqueioFiscalEstrito as mensagemBloqueioFiscal } from '@/lib/bloqueioAmbiente';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 import {
@@ -17,6 +18,9 @@ const SERIES_CONTINGENCIA = Array.from({ length: 20 }, (_, i) => 70 + i);
 type Body = { storeId?: string; email?: string; password?: string; deviceId?: string };
 
 export async function POST(req: NextRequest) {
+  // Cópia local (NTB_FISCAL_BLOQUEADO=1): o kit entrega certificado e CSC para emitir fora do servidor; nunca na cópia.
+  const bloqueio = mensagemBloqueioFiscal(process.env, 'o kit de contingência');
+  if (bloqueio) return NextResponse.json({ ok: false, reason: bloqueio }, { status: 403 });
   const body = (await req.json().catch(() => null)) as Body | null;
   const storeId = body?.storeId ?? '';
   const deviceId = String(body?.deviceId ?? '');

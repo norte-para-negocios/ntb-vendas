@@ -122,7 +122,7 @@ export const CaixasAoVivo: React.FC<{ storeId: string; viewer: { id: string; rol
 
   return (
     <div className="space-y-4">
-      <div className="flex gap-2 overflow-x-auto -mx-1 px-1 pb-1" role="tablist" aria-label="Operadores">
+      <div className="relative flex gap-2 overflow-x-auto -mx-1 px-1 pb-1" role="tablist" aria-label="Operadores">
         {operadores.map((o) => (
           <button
             key={o.nome}

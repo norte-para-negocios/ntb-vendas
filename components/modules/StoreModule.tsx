@@ -41,14 +41,17 @@ import { RelatorioMenu } from './RelatorioMenu';
 import { StaffOfflineBanner } from '@/components/StaffOfflineBanner';
 import { canUndo } from '@/lib/undoGuard';
 import { subtituloHistorico, nomeArquivoHistorico, type FiltrosHistorico } from '@/lib/reports/historicoRotulos';
-import { applySalesFilters, describeFilters, EMPTY_FILTERS, type SalesFilters } from '@/lib/reports/salesFilters';
+import { carregarHistorico, type FalhaHistorico } from '@/lib/reports/carregarHistorico';
+import { applySalesFilters, describeFilters, filtrarPorPeriodoDoPagamento, EMPTY_FILTERS, type SalesFilters } from '@/lib/reports/salesFilters';
 import { completarFormas, completarCartoes, ticketMedio } from '@/lib/caixaResumo';
 import { resolveCancelReasons } from '@/lib/excecoes';
 import { vendaDoLinkAtual, limparLinkVenda } from '@/lib/linkVenda';
 import { separarContasAguardando, contasDaMesa, idDaMesaFisica, podeLiberarMesa } from '@/lib/contasAguardando';
+import { comRetentativaDeServidor, ehErroServidorIndeterminado } from '@/lib/erroServidor';
 import { liberarMesa, reabrirContaAguardando, separarParteDaConta } from '@/lib/api';
 import { tokenLoja, limparTokenLoja, emitirNotaSemInternet, notaSemInternetPronta, enfileirarNotaSemInternet, ativarNotaSemInternet, fetchEquipePedido, verificarLoginEquipe, type PessoaEquipe, fetchFeeProducts, addFeeItem, setProductFee, fetchKitchenOrders, updateOrderItemStatus, fetchTables, authenticateStoreUser, type LojaDoLogin, updateStoreUserPassword, fetchMenu, createCategory, deleteCategory, createProduct, updateProduct, deleteProduct, fetchCounterOrders, closeCounterOrder, uploadProductImage, uploadUserPhoto, updateOrderStatus, sendOrderToKitchen, fetchActiveOrdersForTables, toggleTableBlock, closeTableSession, dismissWaiterRequest, createOrder, cancelarItensComSenha, mensagemCancelarComSenha, enfileirarCancelamento, fetchSalesHistory, fetchVendasPorConta, clearSalesHistory, moveTable, updateTablesPositions, type PosicaoMesa, setProductSoldOut, transferItems, updateStoreConfig, fetchStoreTeamMembers, createStoreTeamMember, createStoreUserInvite, linkDoConvite, updateStoreTeamMember, deleteStoreTeamMember, toggleTableServiceFee, updateCategoryOrder, updateCategorySchedule, updateProductOrder, openTableManually, fetchTableSessions, fetchStoreUserById, fetchOrderRatings, authenticateUniversalUser, entrarUniversalSemInternet, situacaoLoginSemInternet, temCopiaDeLogin, updateUniversalUserPassword, fetchUniversalUserById, fetchAllStores, fetchStoreById, syncProductOptionGroups, ProductOptionGroupInput, updateProductRecommendations, consolidateProductsIntoVariants, criarProdutoNoEstoque, setProductOmieCodigo, buscarProdutosNoEstoque, ProdutoEstoqueBusca, uploadStoreCertificate, saveStoreCertificateMetadata, saveStoreCertificateSecret, fetchStoreCertificateStatus, fetchStoreFiscalConfig, updateStoreFiscalConfig, UpdateStoreFiscalConfigParams, fetchFiscalNotas, fetchFiscalNotaPdfUrl, aguardarNotaFiscalDaVenda, descreverFalhaFiscalDaVenda, reemitirFiscalNota, cancelarFiscalNota, fetchNtbEstoqueIntegracaoStatus, saveNtbEstoqueIntegracaoConfig, NtbEstoqueIntegracaoStatus, type BaixasEstoqueResumo, fetchOmieDiretoStatus, saveOmieDiretoConfig, requestTableBill, cancelTableBillRequest, fetchOpenCashShift, fetchOpenCashShifts, openCashShift, registerCashMovement, fetchCashShiftSummary, closeCashShift, turnoIncerto, verifyCashSupervisor, verificarSenhaEquipe, registrarSenhaConferida, leituraFalhou, CashShiftSummary, CashShift, fetchCashShiftsHistory, CashShiftHistoryRow, fetchCashShiftAudit, CashShiftAuditEvent, fetchOpenCheckin, startCheckin, endCheckin, fetchCheckinsHistory, fetchOpenCheckinUserIds, subscribeToStoreOrderChanges, triggerPushForOrder, fetchReservationsByStore, updateReservationStatus, enqueueReceiptPrintJobs, enqueueFiscalCupomPrintJobs, printOfflineOrderTicket, fetchPrintSectors, printSectorsDoAparelho, fetchPrinterConfigs, fetchCategorySectors, createPrintSector, deletePrintSector, updateCategorySector, updateProductSector, hasActivePrinterForDestination, hasActivePrinterForDoc, fetchUsbPrinterForAutoprint, resolverUrlApi, registrarPagamentoBalcao, entregarPedidoBalcao, estornarPagamentoBalcao, iniciarMotorImpressaoDesktop, pararMotorImpressaoDesktop, createCategoryGroup, deleteCategoryGroup, updateCategoryGroupAssignment, toggleItemPriority } from '@/lib/api';
 import { buildTopLevelItems, TopLevelItem } from '@/lib/categoryGroups';
+import { resumoDivisaoIgual } from '@/lib/divisaoIgual';
 import { atribuirUnidade, devolverUnidade, montarDivisao, type Atribuicao, type DivisaoDaConta, type ItemDaConta } from '@/lib/divisaoPorPessoa';
 import { OrderItem, OrderStatus, Table, TableStatus, StoreUser, StoreUserPermissions, Store, Category, CategoryGroup, PrintSector, Product, Order, TableSession, OrderRating, UniversalUser, ProductOptionGroup, ProductOption, SelectedOption, StoreFiscalCertificateStatus, FiscalNota, OperatorCheckin, TableReservation } from '@/types';
 import { CASH_DENOMINATIONS, sumDenominationBreakdown } from '@/lib/cashDenominations';
@@ -96,7 +99,7 @@ import { downloadSalesReportCsv } from '@/lib/csv';
 import { playPreparingAlert, playNewOrderAlert, playItemLateAlert, vibrateAlert } from '@/lib/audioAlert';
 import { resumirPedidosDaMesa } from '@/lib/mesaPedidos';
 import { calculateServiceFee, calculateOrderTotal, vendaTemCobranca, calculateChangeForMethods, getPaymentMethodsForRecord, SplitItem, getEffectivePrice, resolveServiceFeeRate, formatServiceFeeRate, formatBRL, getOrderDisplayTotal, calculateCartItemUnitPrice, resolveSelectedOptions, displayOptionDelta, sortKitchenItems } from '@/lib/calc';
-import { decomporVenda, configTaxaDaLoja, cortesiaDaVenda } from '@/lib/faturamento';
+import { decomporVenda, configTaxaDaLoja, cortesiaDaVenda, instanteNoHistorico } from '@/lib/faturamento';
 import { mesasComFila } from '@/lib/offline/pendingOrders';
 import { iniciarRedeLocal, imprimirPeloComputador } from '@/lib/offline/rede';
 import type { TicketCelular } from '@/lib/offline/lanCelular';
@@ -1738,7 +1741,7 @@ const KdsView: React.FC<{ destination: 'kitchen' | 'bar'; store: Store; fixedLoc
       if (motivo.length < 3) { toast.error('Escreva o motivo do cancelamento.'); return; }
       if (!dlg.senha && !dlg.livre) { toast.error('Digite a senha de quem autoriza.'); return; }
       setCancellingIds(prev => new Set(prev).add(dlg.itemId));
-      const r = await cancelarItensComSenha([dlg.itemId], dlg.senha, motivo, 'cancelar_item', loggedUser && loggedUser.role !== 'open' ? loggedUser.name : null);
+      const r = await cancelarItensComSenha([dlg.itemId], dlg.senha, motivo, 'cancelar_item', loggedUser && loggedUser.role !== 'open' ? loggedUser.name : null, loggedUser?.role === 'open');
       setCancellingIds(prev => { const n = new Set(prev); n.delete(dlg.itemId); return n; });
       if (!r.success) { toast.error(mensagemCancelarComSenha(r)); setKdsCancelar({ ...dlg, senha: '', livre: r.error === 'precisa_senha' ? false : dlg.livre }); return; }
       setKdsCancelar(null);
@@ -5031,7 +5034,7 @@ NOTIFY pgrst, 'reload schema';`;
         const itemAlvo = selectedTable ? getTableSummary(selectedTable.id).allItems.find((i: any) => i.id === dlg.itemId) : undefined;
         const qtd = limitarQuantidade(dlg.qtd, dlg.total);
         try {
-            const r = await cancelarItensComSenha([qtd < dlg.total ? { id: dlg.itemId, qtd } : dlg.itemId], dlg.senha, motivoFinal, 'cancelar_item', isAberto ? null : loggedUser.name);
+            const r = await cancelarItensComSenha([qtd < dlg.total ? { id: dlg.itemId, qtd } : dlg.itemId], dlg.senha, motivoFinal, 'cancelar_item', isAberto ? null : loggedUser.name, isAberto);
             if (!r.success) {
                 toast.error(mensagemCancelarComSenha(r));
                 // Passou o tempo livre enquanto a janela estava aberta: agora pede a senha.
@@ -5072,7 +5075,7 @@ NOTIFY pgrst, 'reload schema';`;
         }
         setCancelandoPedido(true);
         try {
-            const r = await cancelarItensComSenha(itens.map((i) => i.id), cancelarSenha, cancelarMotivo.trim(), 'cancelar_pedido', isAberto ? null : loggedUser.name);
+            const r = await cancelarItensComSenha(itens.map((i) => i.id), cancelarSenha, cancelarMotivo.trim(), 'cancelar_pedido', isAberto ? null : loggedUser.name, isAberto);
             if (!r.success) { toast.error(mensagemCancelarComSenha(r)); setCancelarSenha(''); return; }
             await imprimirCancelamento(itens, selectedTable.number, cancelarMotivo.trim());
             toast.success(r.sem_senha ? 'Pedido cancelado.' : `Pedido cancelado (autorizado por ${r.name}).`);
@@ -6609,12 +6612,17 @@ NOTIFY pgrst, 'reload schema';`;
                                 </div>
                                 <div className="bg-[var(--surface-2)] rounded-[14px] p-4 text-center">
                                     <p className="text-[var(--text-muted)] text-[13px] mb-0.5">Valor por pessoa</p>
-                                    <p className="text-[28px] font-bold num tracking-[-0.01em] text-[var(--text)]">R$ <AnimatedNumber value={currentTableSummary.total / paymentPeople} format={formatBRL} /></p>
+                                    <p className="text-[28px] font-bold num tracking-[-0.01em] text-[var(--text)]">R$ <AnimatedNumber value={resumoDivisaoIgual(currentTableSummary.total, paymentPeople).base} format={formatBRL} /></p>
+                                    {resumoDivisaoIgual(currentTableSummary.total, paymentPeople).qtdMaior > 0 && (
+                                        <p className="text-[13px] text-[var(--text-muted)] mt-1">
+                                            {resumoDivisaoIgual(currentTableSummary.total, paymentPeople).qtdMaior === 1 ? 'A última pessoa paga' : `As últimas ${resumoDivisaoIgual(currentTableSummary.total, paymentPeople).qtdMaior} pessoas pagam`} R$ {formatBRL(resumoDivisaoIgual(currentTableSummary.total, paymentPeople).maior)} (o centavo que sobra)
+                                        </p>
+                                    )}
                                     <Button
                                         className="mt-3"
                                         variant="primary"
                                         onClick={() => {
-                                            setCurrentPaymentAmount((currentTableSummary.total / paymentPeople).toFixed(2));
+                                            setCurrentPaymentAmount(resumoDivisaoIgual(currentTableSummary.total, paymentPeople).base.toFixed(2));
                                             setPaymentTab('payment');
                                         }}
                                     >
@@ -7052,7 +7060,7 @@ const CounterView: React.FC<{
         if (!dlg.senha && !balcaoNoTempoLivre) { toast.error('Digite a senha de quem autoriza.'); return; }
         setCancelarBalcao({ ...dlg, enviando: true });
         const todos = dlg.ids.length === itensVivos(dlg.order).length;
-        const r = await cancelarItensComSenha(dlg.ids, dlg.senha, motivo, todos ? 'cancelar_pedido' : 'cancelar_item', loggedUser.role === 'open' ? null : loggedUser.name);
+        const r = await cancelarItensComSenha(dlg.ids, dlg.senha, motivo, todos ? 'cancelar_pedido' : 'cancelar_item', loggedUser.role === 'open' ? null : loggedUser.name, loggedUser.role === 'open');
         if (!r.success) {
             toast.error(mensagemCancelarComSenha(r));
             setCancelarBalcao({ ...dlg, senha: '', enviando: false });
@@ -8924,7 +8932,7 @@ const CaixaViewMeu: React.FC<{
         return closingCountedValue - closeSummary.expected_cash;
     }, [closingCountedValue, closeSummary]);
 
-    const handleConfirmCloseShift = async (approvedByUserId?: string) => {
+    const handleConfirmCloseShift = async (aprovacao?: string) => {
         if (!shift) return;
         setIsClosingShift(true);
         try {
@@ -8934,7 +8942,7 @@ const CaixaViewMeu: React.FC<{
                 if (count > 0) breakdownAsNumbers[String(value)] = count;
             });
             const maxTolerance = store.config?.cash_shift_max_tolerance || undefined;
-            const result = await closeCashShift(shift.id, closingCountedValue, breakdownAsNumbers, maxTolerance, approvedByUserId);
+            const result = await closeCashShift(shift.id, closingCountedValue, breakdownAsNumbers, maxTolerance, aprovacao);
             if (result.success) {
                 toast.success('Caixa fechado.');
                 // Posição do caixa impressa sozinha ao fechar (pedido do Ramon, 2026-09-29). Nunca impede o fechamento.
@@ -8992,13 +9000,13 @@ const CaixaViewMeu: React.FC<{
         setIsVerifyingSupervisor(true);
         try {
             const verify = await verifyCashSupervisor(store.id, supervisorEmail.trim(), supervisorPassword);
-            if (!verify.success || !verify.user_id) {
+            if (!verify.success || !verify.aprovacao) {
                 toast.error(verify.message || 'Supervisor não encontrado ou sem permissão.');
                 return;
             }
             setSupervisorEmail('');
             setSupervisorPassword('');
-            await handleConfirmCloseShift(verify.user_id);
+            await handleConfirmCloseShift(verify.aprovacao);
         } finally {
             setIsVerifyingSupervisor(false);
         }
@@ -12374,7 +12382,9 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
     // cache offline (fora de escopo — não faz sentido cachear
     // relatório/gestão, só o fluxo operacional), a correção certa aqui é
     // avisar explicitamente que é falta de conexão, não perda de dado.
-    const [salesDataUnavailableOffline, setSalesDataUnavailableOffline] = useState(false);
+    // 26/11/2026 (robô de faturamento): erro do SERVIDOR (tempo esgotado, API fora) também zerava tudo sem aviso. Agora
+    // qualquer falha vira aviso ('rede' ou 'servidor') e a lista anterior fica como estava (lib/reports/carregarHistorico.ts).
+    const [falhaVendas, setFalhaVendas] = useState<FalhaHistorico | null>(null);
     const [selectedOrderDetails, setSelectedOrderDetails] = useState<Order | null>(null);
 
     // Filters
@@ -12410,17 +12420,16 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
 
     const loadSales = async (opts?: { silent?: boolean }) => {
         if (!opts?.silent) setIsLoading(true);
-        let wasNetworkError = false;
-        const [data, sessions, ratingsData] = await Promise.all([
-            fetchVendasPorConta(storeId, undefined, undefined, (e) => { if (isNetworkError(e)) wasNetworkError = true; }),
+        const [carga, sessions, ratingsData] = await Promise.all([
+            carregarHistorico((onError) => fetchVendasPorConta(storeId, undefined, undefined, onError)),
             fetchTableSessions(storeId),
             fetchOrderRatings(storeId),
         ]);
-        setSales(data);
-        setSalesLoaded(!wasNetworkError);
+        if (carga.vendas) setSales(carga.vendas);
+        setSalesLoaded(!carga.falha);
         setTableSessions(sessions);
         setRatings(ratingsData);
-        setSalesDataUnavailableOffline(wasNetworkError);
+        setFalhaVendas(carga.falha);
         setIsLoading(false);
     };
 
@@ -12503,17 +12512,9 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
         let result = [...sales];
 
         // Apply filters
-        if (filterMonth) {
-            result = result.filter(order => order.created_at.startsWith(filterMonth));
-        }
-        if (filterStartDate) {
-            result = result.filter(order => order.created_at >= filterStartDate);
-        }
-        if (filterEndDate) {
-            const end = new Date(filterEndDate);
-            end.setDate(end.getDate() + 1);
-            result = result.filter(order => new Date(order.created_at) < end);
-        }
+        // F-03 e M12: mês e período são os do PAGAMENTO no fuso de São Paulo (venda das 21h de 31/10 é de outubro, não do texto UTC de novembro),
+        // a mesma data que o servidor usa para achar a venda.
+        result = filtrarPorPeriodoDoPagamento(result, { month: filterMonth, start: filterStartDate, end: filterEndDate });
         if (filterType !== 'all') {
             result = result.filter(order => order.order_type === filterType);
         }
@@ -12549,8 +12550,8 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
             let valA: any, valB: any;
 
             if (sortColumn === 'date') {
-                valA = new Date(a.created_at).getTime();
-                valB = new Date(b.created_at).getTime();
+                valA = new Date(instanteNoHistorico(a)).getTime();
+                valB = new Date(instanteNoHistorico(b)).getTime();
             } else if (sortColumn === 'type') {
                 valA = a.order_type;
                 valB = b.order_type;
@@ -12663,7 +12664,7 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
                 storeName: store.name,
                 periodLabel,
                 rows: filteredAndSortedSales.map(order => ({
-                    date: `${new Date(order.created_at).toLocaleDateString()} ${new Date(order.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+                    date: `${new Date(instanteNoHistorico(order)).toLocaleDateString()} ${new Date(instanteNoHistorico(order)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
                     type: order.order_type === 'table' ? 'Mesa' : 'Balcão',
                     customer: order.order_type === 'table' ? `Mesa ${order.tables?.number || '?'}` : (order.customer_name || 'Cliente Balcão'),
                     items: qtdItensAtivos(order),
@@ -12686,7 +12687,7 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
     const handleExportCsv = () => {
         downloadSalesReportCsv(
             filteredAndSortedSales.map(order => ({
-                date: `${new Date(order.created_at).toLocaleDateString()} ${new Date(order.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+                date: `${new Date(instanteNoHistorico(order)).toLocaleDateString()} ${new Date(instanteNoHistorico(order)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
                 type: order.order_type === 'table' ? 'Mesa' : 'Balcão',
                 customer: order.order_type === 'table' ? `Mesa ${order.tables?.number || '?'}` : (order.customer_name || 'Cliente Balcão'),
                 items: qtdItensAtivos(order),
@@ -12824,12 +12825,21 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
                             transition={{ duration: 0.12, ease: 'easeOut' }}
                         >
 
-            {salesDataUnavailableOffline && (activeTab === 'dashboard' || activeTab === 'sales') && (
+            {falhaVendas === 'rede' && (activeTab === 'dashboard' || activeTab === 'sales') && (
                 <div className="mb-4 rounded-[14px] bg-[var(--surface)] shadow-[var(--shadow-sm)] px-4 py-3 flex items-start gap-2.5">
                     <WifiOff size={18} className="text-[var(--warn)] shrink-0 mt-0.5" />
                     <p className="text-[15px] text-[var(--text)]">
                         Sem conexão — não deu pra carregar os números reais agora (os valores abaixo NÃO refletem o dia). Isso não apaga nenhuma venda: assim que a internet voltar, é só recarregar esta tela.
                     </p>
+                </div>
+            )}
+            {falhaVendas === 'servidor' && (activeTab === 'dashboard' || activeTab === 'sales') && (
+                <div role="alert" className="mb-4 rounded-[14px] bg-[var(--surface)] shadow-[var(--shadow-sm)] px-4 py-3 flex items-start gap-2.5">
+                    <AlertTriangle size={18} className="text-[var(--err)] shrink-0 mt-0.5" />
+                    <p className="flex-1 text-[15px] text-[var(--text)]">
+                        O servidor não respondeu a tempo e as vendas não foram carregadas (os valores abaixo NÃO refletem as vendas). Nenhuma venda foi apagada: tente de novo em instantes.
+                    </p>
+                    <Button variant="secondary" onClick={() => loadSales()} disabled={isLoading}><RefreshCw size={15} /> Tentar de novo</Button>
                 </div>
             )}
 
@@ -13502,7 +13512,7 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
                                                     onClick={() => setSelectedOrderDetails(order)}
                                                 >
                                                     <td className="px-4 py-3 text-[var(--text-muted)] num">
-                                                        {new Date(order.created_at).toLocaleDateString()} <span className="text-[13px] text-[var(--text-muted)]/70 ml-1">{new Date(order.created_at).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span>
+                                                        {new Date(instanteNoHistorico(order)).toLocaleDateString()} <span className="text-[13px] text-[var(--text-muted)]/70 ml-1">{new Date(instanteNoHistorico(order)).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span>
                                                     </td>
                                                     <td className="px-4 py-3">
                                                         {order.order_type === 'counter' ? (
@@ -13576,7 +13586,7 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
                             <div>
                                 <p className="text-[var(--text-muted)]">Data e Hora</p>
                                 <p className="font-medium text-[var(--text)]">
-                                    {new Date(selectedOrderDetails.created_at).toLocaleDateString()} às {new Date(selectedOrderDetails.created_at).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
+                                    {new Date(instanteNoHistorico(selectedOrderDetails)).toLocaleDateString()} às {new Date(instanteNoHistorico(selectedOrderDetails)).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
                                 </p>
                             </div>
                             <div>
@@ -14621,34 +14631,45 @@ export const StoreModule: React.FC = () => {
             try {
                 const saved = JSON.parse(raw) as { userId?: string; storeId?: string; isUniversal?: boolean; aberto?: boolean };
                 let restoredUser: (StoreUser & { store: Store }) | null = null;
-
-                if (saved?.aberto && saved.storeId) {
-                    const store = await fetchStoreById(saved.storeId);
-                    if (store && store.is_active) restoredUser = usuarioAberto(store);
-                } else if (saved?.isUniversal && saved.userId && saved.storeId) {
-                    // Conta universal: reconstrói o usuário sintético a partir
-                    // de universal_users + stores, em vez de store_users (o id
-                    // salvo não existe nessa tabela).
-                    const [universalUser, store] = await Promise.all([
-                        fetchUniversalUserById(saved.userId),
-                        fetchStoreById(saved.storeId),
-                    ]);
-                    if (universalUser && store && store.is_active) {
-                        restoredUser = {
-                            id: universalUser.id,
-                            store_id: store.id,
-                            name: universalUser.name,
-                            email: universalUser.email,
-                            role: 'universal',
-                            must_change_password: false,
-                            permissions: universalPermissionsFor(store),
-                            store,
-                        };
+                // Erro do SERVIDOR (banco lento, 5xx) não é "usuário não existe": não dá para saber, então a sessão salva fica (25/11/2026).
+                let servidorIndeterminado = false;
+                const resolverSessao = async (): Promise<(StoreUser & { store: Store }) | null> => {
+                    let restoredUser: (StoreUser & { store: Store }) | null = null;
+                    if (saved?.aberto && saved.storeId) {
+                        const store = await fetchStoreById(saved.storeId);
+                        if (store && store.is_active) restoredUser = usuarioAberto(store);
+                    } else if (saved?.isUniversal && saved.userId && saved.storeId) {
+                        // Conta universal: reconstrói o usuário sintético a partir
+                        // de universal_users + stores, em vez de store_users (o id
+                        // salvo não existe nessa tabela).
+                        const [universalUser, store] = await Promise.all([
+                            fetchUniversalUserById(saved.userId),
+                            fetchStoreById(saved.storeId),
+                        ]);
+                        if (universalUser && store && store.is_active) {
+                            restoredUser = {
+                                id: universalUser.id,
+                                store_id: store.id,
+                                name: universalUser.name,
+                                email: universalUser.email,
+                                role: 'universal',
+                                must_change_password: false,
+                                permissions: universalPermissionsFor(store),
+                                store,
+                            };
+                        }
+                    } else if (saved?.userId) {
+                        restoredUser = await fetchStoreUserById(saved.userId);
+                        // Garçom não tem perfil: sessão antiga de garçom volta como a tela livre de Mesas.
+                        if (restoredUser?.role === 'waiter') restoredUser = usuarioAberto(restoredUser.store);
                     }
-                } else if (saved?.userId) {
-                    restoredUser = await fetchStoreUserById(saved.userId);
-                    // Garçom não tem perfil: sessão antiga de garçom volta como a tela livre de Mesas.
-                    if (restoredUser?.role === 'waiter') restoredUser = usuarioAberto(restoredUser.store);
+                    return restoredUser;
+                };
+                try {
+                    restoredUser = await comRetentativaDeServidor(resolverSessao);
+                } catch (e) {
+                    if (!ehErroServidorIndeterminado(e)) throw e;
+                    servidorIndeterminado = true;
                 }
 
                 if (restoredUser) {
@@ -14661,6 +14682,10 @@ export const StoreModule: React.FC = () => {
                     const accessible = computeAccessibleTabIds(modules, hasPermission);
                     setTab(vendaDoLinkAtual() && accessible.has('admin') ? 'admin'
                         : savedTab && (savedTab === 'producao' ? producaoAcessivel(accessible) : accessible.has(savedTab)) ? savedTab : pickInitialStoreTab(restoredUser));
+                } else if (servidorIndeterminado) {
+                    // O servidor não respondeu direito (banco lento, 5xx) mesmo depois das tentativas: NÃO apaga a sessão salva.
+                    // Cai na tela de login por ora; o próximo F5 (ou reabrir o app) tenta restaurar de novo sem pedir senha.
+                    toast.warning('O servidor está lento para responder. Sua sessão foi mantida: atualize a página em instantes.');
                 } else {
                     // Fix round final (C4, ver task-12-report.md): fetchStoreUserById/
                     // fetchUniversalUserById/fetchStoreById (lib/api.ts) já caem pro

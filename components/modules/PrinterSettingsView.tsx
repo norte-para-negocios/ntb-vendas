@@ -655,7 +655,7 @@ const PrinterSettingsView: React.FC<{ store: Store; quemConfigura?: string }> = 
       ) : (
         <div className="space-y-2">
           {printers.map((printer) => (
-            <Card key={printer.id} className={`p-4 flex flex-wrap items-center justify-between gap-3 max-sm:flex-col max-sm:items-stretch ${!printer.is_active ? 'opacity-50' : ''}`}>
+            <Card key={printer.id} className={`p-4 flex flex-wrap items-center justify-between gap-3 max-sm:flex-col max-sm:flex-nowrap max-sm:items-stretch ${!printer.is_active ? 'opacity-50' : ''}`}>
               <div className="flex items-center gap-3 min-w-[220px] flex-1">
                 <div className="text-[var(--text-muted)]">{CONNECTION_ICON[printer.connection_type]}</div>
                 <div className="min-w-0">
