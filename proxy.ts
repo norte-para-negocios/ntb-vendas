@@ -20,11 +20,14 @@ import { NextRequest, NextResponse } from 'next/server';
 // (o app desktop) e só em `/api/*` — nunca um `Access-Control-Allow-Origin: *`
 // genérico, que abriria essas rotas (algumas com service role key por trás)
 // pra qualquer site da internet fazer fetch cross-origin.
-const ALLOWED_ORIGIN = 'app://bundle';
+// 01/12/2026: o app do Android (Capacitor) roda na origem `https://localhost` e era barrado em TODA rota /api
+// (a NFC-e do Android nunca saía: caía na fila offline para sempre). Mesma regra do app desktop.
+export const ORIGENS_PERMITIDAS = new Set(['app://bundle', 'https://localhost']);
 
 function withCorsHeaders(res: NextResponse, origin: string | null) {
-  if (origin === ALLOWED_ORIGIN) {
-    res.headers.set('Access-Control-Allow-Origin', ALLOWED_ORIGIN);
+  if (origin && ORIGENS_PERMITIDAS.has(origin)) {
+    res.headers.set('Access-Control-Allow-Origin', origin);
+    res.headers.set('Vary', 'Origin');
     res.headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
     // X-NTB-Sessao (Task 5): token de sessão nas rotas sensíveis; sem ele aqui o preflight do app desktop barra a chamada.
     res.headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-NTB-Actor, X-NTB-Sessao');
