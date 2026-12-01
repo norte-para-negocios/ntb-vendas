@@ -3015,3 +3015,17 @@ Vale só para o papel de cozinha/bar em impressora modo Direto (`print_mode='raw
   Estação de impressão pela mesma leitura de `stores.config` de `fetchImpressaoPausada`. Papel de pedido montado offline
   (`printOfflineOrderTicket`) e no modo driver continuam no tamanho de sempre.
 - Teste: `scripts/testes/tamanhoLetraPedido.test.ts`. Joy Sushi Bar usa Médio.
+
+## Cupom fiscal completo na impressora de REDE (01/12/2026, Joy Sushi Bar)
+
+Antes, impressora de rede marcada para "cupom fiscal" recebia só o resumo (`buildFiscalCupomText`, sem itens nem QR);
+o PDF completo só saía em USB. Agora `enqueueFiscalCupomPrintJobs` (lib/api.ts) baixa o XML AUTORIZADO da nota
+(`baixarXmlDaNota`: rota já publicada `/api/fiscal/pdf-url`, que assina o `xml_path` da própria nota) e manda o DANFE NFC-e
+em texto (`lib/fiscal/cupomTexto.ts`, `montarCupomNfceTexto`): emitente, itens, totais, descontos/acréscimos, pagamentos,
+troco, tributos, consulta pela chave (chave em 2 linhas), consumidor, nº/série/emissão, protocolo e o QR Code.
+- QR: linha `@@QR@@<url do infNFeSupl/qrCode>`; o `toEscPos` (Windows `print-engine.js` e Android `escpos.ts`, mesmos
+  bytes) troca por GS ( k modelo 2, centralizado, módulo 5 (80 mm) / 4 (58 mm), correção M. Impressora em modo driver
+  (sem ESC/POS) recebe a URL em texto (`semMarcadorDeQr`).
+- Sem XML (NF-e, falha de rede, nota sem arquivo) ou XML inválido: vai o resumo de antes. USB continua com `@@PDF@@`.
+  A `dedupe_key` não mudou (um papel por nota e impressora).
+- Teste: `scripts/testes/cupomFiscalRede.test.ts`.
