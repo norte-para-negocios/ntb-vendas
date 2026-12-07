@@ -9,8 +9,8 @@ import { Badge, Card } from '@/components/ui';
 import { formatDistanceToNowStrict, parseISO } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 
-const ROTULO: Record<Situacao | 'a_confirmar', string> = { atual: 'Em dia', atrasado: 'Atrasado', desconhecida: 'Versão ilegível', a_confirmar: 'A confirmar' };
-const COR: Record<Situacao | 'a_confirmar', string> = { atual: 'text-emerald-600', atrasado: 'text-red-600 font-semibold', desconhecida: 'text-amber-600', a_confirmar: 'text-amber-600' };
+const ROTULO: Record<Situacao | 'a_confirmar' | 'informado', string> = { atual: 'Em dia', atrasado: 'Atrasado', desconhecida: 'Versão ilegível', a_confirmar: 'A confirmar', informado: '' };
+const COR: Record<Situacao | 'a_confirmar' | 'informado', string> = { atual: 'text-emerald-600', atrasado: 'text-red-600 font-semibold', desconhecida: 'text-amber-600', a_confirmar: 'text-amber-600', informado: '' };
 
 const visto = (iso: string) => { try { return `há ${formatDistanceToNowStrict(parseISO(iso), { locale: ptBR })}`; } catch { return 'data ilegível'; } };
 
@@ -50,7 +50,7 @@ export function VersoesPorLojaView() {
         <button onClick={() => void carregar()} className="ml-auto min-h-11 px-4 rounded-[10px] bg-[var(--surface-2)] font-semibold">Atualizar</button>
       </Card>
       <p className="text-[13px] text-[var(--text-muted)]">
-        Windows vem do que cada computador informa (&quot;visto&quot; é o último sinal do computador, não a data da atualização). Android ainda é lista manual: sem confirmação, aparece &quot;a confirmar&quot;.
+        Windows vem do que cada computador informa (&quot;visto&quot; é o último sinal do computador, não a data da atualização). Android: o aparelho com app novo informa sozinho; sem nenhum informe, vale a lista manual e, sem confirmação, aparece &quot;a confirmar&quot;.
       </p>
       {painel.lojas.map((l) => (
         <Card key={l.id} className={`p-4 ${l.ativa ? '' : 'opacity-60'}`}>
@@ -68,12 +68,22 @@ export function VersoesPorLojaView() {
               </li>
             ))}
             {l.dispositivos.length === 0 && <li className="py-2 text-[var(--text-muted)]">Nenhum computador informou versão.</li>}
-            <li className="py-2 flex flex-wrap items-center gap-x-4 gap-y-1">
-              <span className="font-medium min-w-40">Tablets/celulares <span className="text-[var(--text-muted)] font-normal">(Android, manual)</span></span>
-              <span className="tabular-nums">{l.android.versao ?? '—'}</span>
-              <span className={COR[l.android.situacao]}>{ROTULO[l.android.situacao]}</span>
-              {l.android.confirmadoEm && <span className="text-[13px] text-[var(--text-muted)] ml-auto">confirmado em {l.android.confirmadoEm}</span>}
-            </li>
+            {l.aparelhosAndroid.map((d) => (
+              <li key={`a-${d.maquina}`} className="py-2 flex flex-wrap items-center gap-x-4 gap-y-1">
+                <span className="font-medium min-w-40">{d.maquina} <span className="text-[var(--text-muted)] font-normal">(Android)</span></span>
+                <span className="tabular-nums">{d.versao || '—'}</span>
+                <span className={COR[d.situacao]}>{ROTULO[d.situacao]}</span>
+                <span className="text-[13px] text-[var(--text-muted)] ml-auto">visto {visto(d.visto)}</span>
+              </li>
+            ))}
+            {l.android.situacao !== 'informado' && (
+              <li className="py-2 flex flex-wrap items-center gap-x-4 gap-y-1">
+                <span className="font-medium min-w-40">Tablets/celulares <span className="text-[var(--text-muted)] font-normal">(Android, manual)</span></span>
+                <span className="tabular-nums">{l.android.versao ?? '—'}</span>
+                <span className={COR[l.android.situacao]}>{ROTULO[l.android.situacao]}</span>
+                {l.android.confirmadoEm && <span className="text-[13px] text-[var(--text-muted)] ml-auto">confirmado em {l.android.confirmadoEm}</span>}
+              </li>
+            )}
           </ul>
         </Card>
       ))}

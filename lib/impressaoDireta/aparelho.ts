@@ -5,6 +5,7 @@
 // chamado no login por iniciarMotorImpressaoDesktop): no Android, NtbBridgeInit.tsx aponta esse ponto para cá.
 import { criarMotorAparelho, type EstadoMotor } from './motorAparelho';
 import { paraBase64 } from './escpos';
+import { iniciarInformeDeVersao } from '../informeVersaoAparelho';
 
 export const CHAVE_LOJA = 'aparelhos_imprimem_direto';
 const chaveAparelho = (storeId: string) => `ntb-aparelho-imprime:${storeId}`;
@@ -37,13 +38,17 @@ export async function enviarTcpNativo(o: { ip: string; port: number; bytes: Uint
 }
 
 // ------------------------------------------------------------------------------------------- motor ligado no aparelho
-let ativo: { storeId: string; timers: ReturnType<typeof setInterval>[]; estado: EstadoMotor } | null = null;
+let ativo: { storeId: string; timers: ReturnType<typeof setInterval>[]; estado: EstadoMotor; pararInforme: () => void } | null = null;
+
+const versaoDoApp = (): string | undefined => (typeof window === 'undefined' ? undefined : (window as { electronApp?: { version?: string } }).electronApp?.version);
+const armazenamento = () => { try { return typeof window === 'undefined' ? null : window.localStorage; } catch { return null; } };
 
 export function estadoDoMotorDoAparelho(): EstadoMotor | null { return ativo?.estado ?? null; }
 
 export function pararMotorDoAparelho() {
   if (!ativo) return;
   ativo.timers.forEach(clearInterval);
+  ativo.pararInforme();
   ativo = null;
 }
 
@@ -65,6 +70,9 @@ export function iniciarMotorDoAparelho(p: { storeId: string; supabaseUrl: string
     const t = await r.text();
     return t ? JSON.parse(t) : null;
   };
+  // Ticket 09: avisa a versão deste app em app_instances (como o Windows). Independe de "este aparelho imprime" e de a
+  // loja liberar impressão pelo aparelho; é melhor esforço, nunca espera resposta e nunca atrapalha a operação.
+  const pararInforme = iniciarInformeDeVersao({ storeId, versao: versaoDoApp(), rest, storage: armazenamento() });
   const motor = criarMotorAparelho(storeId, {
     rest,
     enviarTcp: enviarTcpNativo,
@@ -79,6 +87,6 @@ export function iniciarMotorDoAparelho(p: { storeId: string; supabaseUrl: string
   };
   const atualizar = async () => { await lerChaveDaLoja(); if (esteAparelhoImprime(storeId)) await motor.atualizar().catch(() => {}); };
   void atualizar();
-  ativo = { storeId, estado: motor.estado, timers: [setInterval(() => { void atualizar(); }, 30_000), setInterval(() => { void motor.ciclo(); }, 3000)] };
+  ativo = { storeId, estado: motor.estado, pararInforme, timers: [setInterval(() => { void atualizar(); }, 30_000), setInterval(() => { void motor.ciclo(); }, 3000)] };
   return { ok: true };
 }
