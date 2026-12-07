@@ -3,6 +3,8 @@
 # Uso: e2e/contrato/banco.sh <preparar|restaurar|status>
 #   preparar  = aplica na cópia o "PLANO DE VOLTA ATRÁS" da 198 (é o estado da produção hoje: a 198 foi desfeita em 01/12) e tira o instantâneo
 #               `ntb_vendas_contrato_base`. Só roda uma vez; se o instantâneo já existe, recusa (use `restaurar`).
+#   aplicar <arquivo.sql> = aplica o SQL no banco `ntb_vendas` da cópia e reinicia API/Realtime (recarrega o cache de funções). Usado pelo portão de migration.
+#   consultar = lê um SQL do stdin, roda no `ntb_vendas` e imprime o resultado seco (psql -tA). Só leitura por convenção.
 #   restaurar = volta o banco `ntb_vendas` ao instantâneo (derruba e recria a partir dele; reinicia API e Realtime da cópia).
 set -euo pipefail
 RAIZ="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -51,9 +53,17 @@ case "${1:-}" in
     subir_api
     echo "Banco restaurado do instantâneo."
     ;;
+  aplicar)
+    [ -f "${2:-}" ] || { echo "Uso: $0 aplicar <arquivo.sql>"; exit 2; }
+    psql_ -d "$BANCO" < "$2"
+    parar_api; subir_api
+    ;;
+  consultar)
+    psql_ -d "$BANCO" -tA
+    ;;
   status)
     existe "$BASE" && echo "instantâneo: sim" || echo "instantâneo: não"
     psql_ -d "$BANCO" -tAc "select 'sem a 198: '||((select count(*) from pg_proc where proname='_close_cash_shift_secure_base')=0)"
     ;;
-  *) echo "Uso: $0 <preparar|restaurar|status>"; exit 2 ;;
+  *) echo "Uso: $0 <preparar|restaurar|aplicar|consultar|status>"; exit 2 ;;
 esac
