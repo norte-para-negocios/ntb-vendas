@@ -1,4 +1,4 @@
-// Lista MANUAL de versões do app Android por loja (o Android ainda não aparece em `app_instances`; ticket 09 resolve).
+// Lista MANUAL de versões do app Android por loja. Alternativa (fallback): vale só para a loja em que nenhum aparelho avisou a versão sozinho em app_instances (ticket 09).
 // Regra: só entra aqui loja CONFIRMADA (olhando o aparelho ou o cliente avisando). Sem entrada = "a confirmar".
 // Ao confirmar uma loja, adicione a linha com a data. Não inventar: na dúvida, deixe de fora.
 export interface AndroidManual { versao: string; confirmadoEm: string }
