@@ -21,6 +21,7 @@ import { confirm } from '@/components/ConfirmDialog';
 import { Skeleton, stagger } from '@/components/Skeleton';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { getRoleLabel } from '@/lib/labels';
+import { VersoesPorLojaView } from '@/components/painel/VersoesPorLojaView';
 
 // Admin Login Component
 const AdminLogin: React.FC<{ onLogin: () => void }> = ({ onLogin }) => {
@@ -168,7 +169,7 @@ const AdminLogin: React.FC<{ onLogin: () => void }> = ({ onLogin }) => {
 // Main Admin Dashboard
 export const AdminModule: React.FC = () => {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [view, setView] = useState<'stores' | 'users'>('stores');
+  const [view, setView] = useState<'stores' | 'users' | 'versoes'>('stores');
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   // Data State
@@ -1067,9 +1068,10 @@ export const AdminModule: React.FC = () => {
             <button onClick={sairDoMaster} aria-label="Sair" className="w-11 h-11 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--surface-2)] u-motion"><LogOut size={18} /></button>
           </div>
         </div>
-        <div className="grid grid-cols-2 gap-1 p-0.5 rounded-[10px] bg-[var(--surface-2)]">
+        <div className="grid grid-cols-3 gap-1 p-0.5 rounded-[10px] bg-[var(--surface-2)]">
           <button onClick={() => setView('stores')} className={`flex items-center justify-center gap-2 min-h-11 rounded-[8px] text-[13px] font-semibold u-motion ${view === 'stores' ? 'bg-[var(--surface)] text-[var(--text)] shadow-[0_1px_3px_rgba(0,0,0,0.12)]' : 'text-[var(--text-muted)]'}`}><StoreIcon size={16} /> Lojas</button>
           <button onClick={() => setView('users')} className={`flex items-center justify-center gap-2 min-h-11 rounded-[8px] text-[13px] font-semibold u-motion ${view === 'users' ? 'bg-[var(--surface)] text-[var(--text)] shadow-[0_1px_3px_rgba(0,0,0,0.12)]' : 'text-[var(--text-muted)]'}`}><Users size={16} /> Lojistas</button>
+          <button onClick={() => setView('versoes')} className={`flex items-center justify-center gap-2 min-h-11 rounded-[8px] text-[13px] font-semibold u-motion ${view === 'versoes' ? 'bg-[var(--surface)] text-[var(--text)] shadow-[0_1px_3px_rgba(0,0,0,0.12)]' : 'text-[var(--text-muted)]'}`}><Boxes size={16} /> Versões</button>
         </div>
       </header>
       {/* Sidebar */}
@@ -1085,6 +1087,9 @@ export const AdminModule: React.FC = () => {
           <button onClick={() => setView('users')} className={`flex items-center gap-3 w-full px-3 h-10 rounded-[10px] text-[14px] u-motion u-press-sm whitespace-nowrap ${view === 'users' ? 'bg-white/[0.18] text-white font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]' : 'text-white/80 font-medium hover:bg-white/10 hover:text-white'}`}>
             <Users size={18} /> Usuários (Lojistas)
           </button>
+          <button onClick={() => setView('versoes')} className={`flex items-center gap-3 w-full px-3 h-10 rounded-[10px] text-[14px] u-motion u-press-sm whitespace-nowrap ${view === 'versoes' ? 'bg-white/[0.18] text-white font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]' : 'text-white/80 font-medium hover:bg-white/10 hover:text-white'}`}>
+            <Boxes size={18} /> Versões dos apps
+          </button>
         </nav>
         <button onClick={sairDoMaster} className="mt-auto flex items-center gap-3 w-full px-3 h-10 rounded-[10px] text-[14px] font-medium text-white/80 hover:bg-white/10 hover:text-white u-motion u-press-sm">
           <LogOut size={18} /> Sair
@@ -1096,17 +1101,19 @@ export const AdminModule: React.FC = () => {
         <div className="flex justify-between items-center mb-8 max-sm:flex-col max-sm:items-stretch max-sm:gap-3 max-sm:mb-5">
           <div>
             <h2 className="text-[30px] max-sm:text-[26px] font-bold tracking-[-0.02em] leading-tight text-[var(--text)]">
-                {view === 'stores' ? 'Gestão de Lojas' : 'Gestão de Lojistas'}
+                {view === 'stores' ? 'Gestão de Lojas' : view === 'versoes' ? 'Versões dos apps' : 'Gestão de Lojistas'}
             </h2>
-            <p className="text-[var(--text-muted)] mt-1">Gerencie os {view === 'stores' ? 'estabelecimentos' : 'acessos dos clientes'} da plataforma.</p>
+            <p className="text-[var(--text-muted)] mt-1">{view === 'versoes' ? 'Qual versão cada loja está usando e quem está atrasado. Só leitura.' : <>Gerencie os {view === 'stores' ? 'estabelecimentos' : 'acessos dos clientes'} da plataforma.</>}</p>
           </div>
-          <Button onClick={() => {
+          {view !== 'versoes' && <Button onClick={() => {
               if(view === 'stores') { resetForm(); setIsModalOpen(true); }
               else { resetUserForm(); setIsUserModalOpen(true); loadStores(); } // Load stores to populate dropdown
           }}>
             <Plus size={18} className="mr-2" /> Novo {view === 'stores' ? 'Cadastro' : 'Usuário'}
-          </Button>
+          </Button>}
         </div>
+
+        {view === 'versoes' && <VersoesPorLojaView />}
 
         {/* --- STORES VIEW --- */}
         {view === 'stores' && (

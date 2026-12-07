@@ -1,0 +1,87 @@
+// rodar com: npx tsx scripts/testes/versoesPorLoja.test.ts
+import assert from 'node:assert/strict';
+import { compararVersoes, montarPainelVersoes } from '../../lib/versoesPorLoja';
+import { ANDROID_MAIS_NOVA, ANDROID_MANUAL, WINDOWS_PISO_CONHECIDO } from '../../lib/versoes-android-manual';
+
+// semver numérico, não texto: 1.2.121 > 1.2.99
+assert.equal(compararVersoes('1.2.121', '1.2.99'), 1);
+assert.equal(compararVersoes('1.2.9', '1.2.10'), -1);
+assert.equal(compararVersoes('1.2.121', '1.2.121'), 0);
+assert.equal(compararVersoes('1.2', '1.2.0'), 0);
+assert.equal(compararVersoes('v1.2.121', '1.2.121'), 0);
+
+const agora = new Date('2026-12-07T15:00:00Z');
+const lojas = [
+  { id: 'joy', name: 'Joy Sushi Bar', slug: 'joy', is_active: true },
+  { id: 'sertao', name: 'Sertão', slug: 'sertao', is_active: true },
+  { id: 'odara', name: 'ODARA', slug: 'odara', is_active: true },
+  { id: 'vazia', name: 'Sem sinal', slug: 'vazia', is_active: true },
+  { id: 'velha', name: 'Fechada', slug: 'velha', is_active: false },
+];
+const inst = (store_id: string, machine: string, app_version: string, last_seen_at: string, platform = 'windows') =>
+  ({ store_id, machine, platform, app_version, last_seen_at });
+const instancias = [
+  inst('joy', 'NTBPC01', '1.2.121', '2026-12-07T14:59:00Z'),
+  inst('joy', 'NTBPC02', '1.2.121', '2026-12-07T14:50:00Z'),
+  inst('sertao', 'CAIXA', '1.2.121', '2026-12-07T14:58:00Z'),
+  inst('sertao', 'BALCAO', '1.2.115', '2026-12-05T10:00:00Z'),
+  inst('odara', 'PC1', '1.2.121', '2026-12-07T14:00:00Z'),
+  inst('fantasma', 'X', '1.0.0', '2026-12-07T14:00:00Z'), // loja que não existe: ignorada
+];
+
+const p = montarPainelVersoes({ lojas, instancias, agora });
+assert.equal(p.windowsMaisNova, '1.2.121');
+assert.equal(p.androidMaisNova, ANDROID_MAIS_NOVA);
+assert.equal(p.lojas.length, 5);
+
+const joy = p.lojas.find((l) => l.id === 'joy')!;
+assert.equal(joy.dispositivos.length, 2);
+assert.ok(joy.dispositivos.every((d) => d.situacao === 'atual'));
+assert.equal(joy.atrasados, 0);
+
+const sertao = p.lojas.find((l) => l.id === 'sertao')!;
+const balcao = sertao.dispositivos.find((d) => d.maquina === 'BALCAO')!;
+assert.equal(balcao.situacao, 'atrasado');
+assert.equal(sertao.atrasados, 1);
+assert.equal(sertao.dispositivos[0].maquina, 'BALCAO', 'atrasados primeiro');
+
+// "visto há" calculado pelo relógio passado, não pelo do computador da loja
+assert.equal(joy.dispositivos.find((d) => d.maquina === 'NTBPC01')!.vistoHaMin, 1);
+
+// loja sem nenhum computador registrado: mostrada, sem inventar versão
+const vazia = p.lojas.find((l) => l.id === 'vazia')!;
+assert.equal(vazia.dispositivos.length, 0);
+
+// Android: sem confirmação manual da loja = "a confirmar"
+assert.equal(joy.android.situacao, 'a_confirmar');
+assert.equal(joy.android.versao, null);
+
+// totais
+assert.equal(p.totalAtrasados, 1);
+assert.equal(p.lojasComAtraso, 1);
+
+// lojas inativas por último
+assert.equal(p.lojas[p.lojas.length - 1].id, 'velha');
+
+// Android manual: atual, atrasado e a confirmar
+const p2 = montarPainelVersoes({
+  lojas, instancias: [], agora,
+  androidManual: { joy: { versao: '1.0.54', confirmadoEm: '2026-12-07' }, sertao: { versao: '1.0.50', confirmadoEm: '2026-12-01' } },
+  androidMaisNova: '1.0.54',
+});
+assert.equal(p2.lojas.find((l) => l.id === 'joy')!.android.situacao, 'atual');
+const s2 = p2.lojas.find((l) => l.id === 'sertao')!;
+assert.equal(s2.android.situacao, 'atrasado');
+assert.equal(s2.atrasados, 1);
+assert.equal(p2.lojas.find((l) => l.id === 'odara')!.android.situacao, 'a_confirmar');
+
+// versão mais nova nunca fica abaixo do piso conhecido, mesmo sem dados
+assert.equal(p2.windowsMaisNova, WINDOWS_PISO_CONHECIDO);
+// registro com versão ilegível não derruba a página
+const p3 = montarPainelVersoes({ lojas, instancias: [inst('joy', 'M', '', '2026-12-07T14:00:00Z'), inst('joy', 'N', 'abc', 'data-ruim')], agora });
+assert.equal(p3.lojas.find((l) => l.id === 'joy')!.dispositivos.length, 2);
+assert.ok(p3.lojas.find((l) => l.id === 'joy')!.dispositivos.every((d) => d.situacao === 'desconhecida'));
+
+// a lista manual versionada nunca afirma loja que não conhecemos
+for (const v of Object.values(ANDROID_MANUAL)) assert.ok(v.confirmadoEm, 'toda entrada manual tem data de confirmação');
+console.log('versoesPorLoja: OK');
