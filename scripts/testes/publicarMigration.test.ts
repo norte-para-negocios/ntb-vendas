@@ -105,7 +105,7 @@ const sha = (f: string) => createHash('sha256').update(readFileSync(f)).digest('
   const env = { ...c.env }; delete env.PUBLICAR_BACKUP_CMD; delete env.PUBLICAR_APLICAR_CMD;
   const r = rodar(PUBLICAR, ['--ensaio', '213_compativel.sql'], env, '213\n');
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /ENSAIO.*não executado/s);
+  assert.match(r.stdout, /ENSAIO[\s\S]*não executado/);
   assert.ok(!/ssh|supabase_admin/.test(c.lido()));
   console.log('publicar: ensaio sem comandos não toca produção: ok');
 }
