@@ -49,6 +49,8 @@ export class Dispositivo {
   }
   async iniciar() {
     this.ctx = await this.browser.newContext({ viewport: this.viewport, colorScheme: this.tema, storageState: this.storageState, acceptDownloads: true, locale: 'pt-BR', timezoneId: 'America/Sao_Paulo' });
+    // Gravador de contrato (só com NTB_GRAVAR_CONTRATO=<arquivo>): anota as chamadas ao servidor, não altera nada.
+    if (process.env.NTB_GRAVAR_CONTRATO) { const { gravadorDoProcesso } = await import('../../../e2e/contrato/gravador.ts'); gravadorDoProcesso()?.anexar(this.ctx, this.nome); }
     await this.ctx.exposeBinding('__ntbDoc', (_src, json) => { try { const d = JSON.parse(json); d.t = Date.now(); d.tipo = classificarDoc(d); this.docs.push(d); } catch { /* ignora */ } });
     await this.ctx.addInitScript(`window.__ntbNativo = ${this.nativo ? 'true' : 'false'};`);
     await this.ctx.addInitScript(INIT);
