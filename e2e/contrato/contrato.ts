@@ -67,10 +67,10 @@ export function difForma(esp: any, obt: any, cam = '', opc: { chavesNovas?: bool
     return esp.length && obt.length ? difForma(esp[0], obt[0], `${cam}[]`, opc) : []
   }
   const out: string[] = []
-  const E = new Map(Object.entries(esp).map(([k, v]) => [k.replace(/\?$/, ''), { v, opc: k.endsWith('?') }]))
+  const E = new Map(Object.entries(esp).map(([k, v]) => [k.replace(/\?$/, ''), { v, opcional: k.endsWith('?') }]))
   const O = new Map(Object.entries(obt).map(([k, v]) => [k.replace(/\?$/, ''), v]))
-  for (const [k, { v, opc }] of E) {
-    if (!O.has(k)) { if (!opc) out.push(`forma ${cam}.${k}: sumiu`); continue }
+  for (const [k, { v, opcional }] of E) {
+    if (!O.has(k)) { if (!opcional) out.push(`forma ${cam}.${k}: sumiu`); continue }
     out.push(...difForma(v, O.get(k), cam ? `${cam}.${k}` : k, opc))
   }
   if (opc.chavesNovas) for (const k of O.keys()) if (!E.has(k)) out.push(`forma ${cam}.${k}: chave nova`)
@@ -165,7 +165,7 @@ export function construirRoteiro(caps: Captura[], opc: { segredos: Record<string
     const args = tipo === 'rpc' && ehObj(corpo) ? mascararValor('', corpo) : {}
     const q = query.map(([k, v]) => [k, mascararValor(k, v)] as [string, any])
     const corpoGrav = tipo === 'rpc' ? undefined : corpo === null ? undefined : mascararValor('', corpo)
-    const sessao = tipo === 'rpc' && ehObj(corpo) && Object.entries(corpo).some(([k, v]) => /^p_token$|token_sessao|session_token/i.test(k) && v != null && v !== '')
+    const sessao = tipo === 'rpc' && ehObj(corpo) && Object.entries(corpo as object).some(([k, v]) => /^p_token$|token_sessao|session_token/i.test(k) && v != null && v !== '')
     const resp = c.resposta
     const erro = c.status >= 400 && ehObj(resp) ? { codigo: String((resp as any).code ?? (resp as any).error ?? c.status), mensagem: limpaTexto(String((resp as any).message ?? (resp as any).msg ?? '')) } : undefined
     const nova: Chamada = {
