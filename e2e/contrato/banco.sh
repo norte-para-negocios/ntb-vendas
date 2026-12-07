@@ -9,16 +9,18 @@ RAIZ="$(cd "$(dirname "$0")/../.." && pwd)"
 DADOS="$RAIZ/.local-data"
 [ -f "$DADOS/env" ] || { echo "RECUSADO: sem .local-data/env (cópia local não configurada)"; exit 2; }
 set -a; . "$DADOS/env"; set +a
-DB=ntb-vendas-local-db; BANCO=ntb_vendas; BASE=ntb_vendas_contrato_base
+# Pilha própria (e2e/contrato/pilha.sh): NTB_PILHA troca o prefixo dos contêineres e NTB_PORTA_PG/NTB_PORTA_API as portas. Sem elas, a cópia de sempre.
+PILHA="${NTB_PILHA:-ntb-vendas-local}"; PORTA_PG="${NTB_PORTA_PG:-54430}"; PORTA_API="${NTB_PORTA_API:-54431}"
+DB=$PILHA-db; BANCO=ntb_vendas; BASE=ntb_vendas_contrato_base
 docker info >/dev/null 2>&1 || { echo "Docker parado: rode 'colima start --cpu 4 --memory 8 --disk 60'."; exit 2; }
 # Trava: o contêiner tem de ser o da cópia local, com a porta presa em 127.0.0.1.
-docker port "$DB" 5432/tcp 2>/dev/null | grep -q '^127.0.0.1:54430$' || { echo "RECUSADO: $DB não está em 127.0.0.1:54430"; exit 2; }
+docker port "$DB" 5432/tcp 2>/dev/null | grep -q "^127.0.0.1:$PORTA_PG\$" || { echo "RECUSADO: $DB não está em 127.0.0.1:$PORTA_PG"; exit 2; }
 psql_() { docker exec -i -e PGOPTIONS="-c client_min_messages=warning" -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB" psql -h 127.0.0.1 -U supabase_admin -v ON_ERROR_STOP=1 -q "$@"; }
-parar_api() { docker stop ntb-vendas-local-rest ntb-vendas-local-realtime >/dev/null; }
+parar_api() { docker stop $PILHA-rest $PILHA-realtime >/dev/null; }
 subir_api() {
-  docker start ntb-vendas-local-rest ntb-vendas-local-realtime >/dev/null
+  docker start $PILHA-rest $PILHA-realtime >/dev/null
   for _ in $(seq 1 60); do
-    curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:54431/rest/v1/" 2>/dev/null | grep -qE '^(200|401)$' && return 0; sleep 1
+    curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$PORTA_API/rest/v1/" 2>/dev/null | grep -qE '^(200|401)$' && return 0; sleep 1
   done
   echo "API local não voltou em 60 s"; exit 1
 }

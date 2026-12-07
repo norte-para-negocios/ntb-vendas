@@ -3,8 +3,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 export const PORTA_VENDAS_LOCAL = 3108
-export const PORTA_API_LOCAL = 54431
-export const PORTA_PG_LOCAL = 54430
+// Pilha própria (e2e/contrato/pilha.sh): NTB_PORTA_API / NTB_PORTA_PG trocam as portas para outra cópia local, sempre em 127.0.0.1. Sem elas, as de sempre.
+export const PORTA_API_LOCAL = Number(process.env.NTB_PORTA_API ?? 54431)
+export const PORTA_PG_LOCAL = Number(process.env.NTB_PORTA_PG ?? 54430)
 export const PORTA_ERP_LOCAL = 3107
 /** Origem do Supabase (PostgREST/GoTrue/Realtime) da cópia local: a única, além do próprio Vendas, que o navegador do robô alcança. */
 export const ORIGEM_API_LOCAL = `http://127.0.0.1:${PORTA_API_LOCAL}`
