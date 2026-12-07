@@ -2607,6 +2607,11 @@ código, que era o Supabase Cloud apagado: todo aparelho que atualizou ficou "Se
 - `scripts/release-apps.sh [--dry-run] [--so-windows|--so-android]`: árvore limpa e commit no `origin/main` -> `.env.local` dos webapps (copia da pasta
   principal se faltar) -> versão ainda não está no feed -> portão completo -> build -> trava de servidor -> backup do feed em
   `/root/backups/feed-pre-<desktop>-<android>/` -> publica -> baixa o que publicou e confere tamanho/servidor.
+- Contrato e tag (portão de compatibilidade, ticket 07): o release recusa se faltar `contratos/vendas-<v>.json` (Windows) ou `contratos/android-<v>.json`
+  (Android) da versão nova, gravado por `e2e/contrato/gravar.sh` e com `commit` no histórico do commit do release (`scripts/release-contrato.sh conferir`).
+  Depois de publicar e conferir, cria a tag local `app-<v>` / `android-<v>` no commit do release. O push da tag NÃO é automático
+  (`git push origin app-<v> android-<v>`, só com OK do Joaquim). `--ensaio [--gravar]` confere contrato e cria tags `ensaio/...` sem rede, build nem produção.
+  Tags locais já criadas: `app-1.2.121` e `android-1.0.54` em `104871d`. Teste: `scripts/testes/releaseContrato.test.ts`.
 - `scripts/rollback-apps.sh [<desktop>-<android>]` restaura o feed anterior. Quem já atualizou não volta (sem downgrade).
 - Atualização é sempre OPCIONAL e nunca no meio do serviço (Ramon pediu 04/10). Nunca mandar link fixo ao cliente.
 
