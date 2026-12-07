@@ -1,0 +1,195 @@
+// Portão de migration, parte pura (sem banco, sem rede): versões em loja, ponto de corte da sessão antiga, conferência da assinatura das funções
+// no catálogo, diagnóstico de cada diferença e o texto do relatório. O executor (portao.mts) liga isto ao banco local e ao repetidor.
+import path from 'node:path'
+import type { Chamada } from './contrato.ts'
+import { compararVersoes } from '../../lib/versoesPorLoja.ts'
+
+export type Plataforma = 'windows' | 'android'
+export type VersaoEmLoja = { plataforma: Plataforma; versao: string; lojas: string[] }
+
+// ---------- versões em loja ----------
+/** Linhas de `app_instances` (platform, app_version, e opcionalmente o nome da loja em `loja`) ou {plataforma, versao, lojas?}. */
+export function lerVersoes(linhas: any[]): VersaoEmLoja[] {
+  const m = new Map<string, VersaoEmLoja>()
+  for (const l of linhas) {
+    const versao = String(l.app_version ?? l.versao ?? '').trim()
+    if (!versao) throw new Error(`linha sem versão: ${JSON.stringify(l)}`)
+    const plataforma = String(l.platform ?? l.plataforma ?? 'windows').toLowerCase() as Plataforma
+    const k = `${plataforma}|${versao}`
+    const v = m.get(k) ?? { plataforma, versao, lojas: [] }
+    const lojas = [...(Array.isArray(l.lojas) ? l.lojas : []), ...(l.loja ? [l.loja] : [])]
+    for (const x of lojas) if (!v.lojas.includes(x)) v.lojas.push(x)
+    m.set(k, v)
+  }
+  return ordenar([...m.values()].map((v) => ({ ...v, lojas: [...v.lojas].sort((a, b) => a.localeCompare(b, 'pt')) })))
+}
+const ordenar = (v: VersaoEmLoja[]) => v.sort((a, b) => a.plataforma.localeCompare(b.plataforma) || compararVersoes(a.versao, b.versao))
+
+/** Android: lista manual (loja -> versão confirmada) mais a versão mais nova publicada. */
+export function versoesAndroid(manual: Record<string, { versao: string; confirmadoEm?: string }>, maisNova?: string): VersaoEmLoja[] {
+  const m = new Map<string, VersaoEmLoja>()
+  for (const [loja, x] of Object.entries(manual)) {
+    const v = m.get(x.versao) ?? { plataforma: 'android' as const, versao: x.versao, lojas: [] }
+    v.lojas.push(loja); m.set(x.versao, v)
+  }
+  if (maisNova && !m.has(maisNova)) m.set(maisNova, { plataforma: 'android', versao: maisNova, lojas: [] })
+  return ordenar([...m.values()])
+}
+
+/** Nomes de arquivo possíveis do contrato da versão (dentro de contratos/). */
+export function caminhosDoContrato(v: VersaoEmLoja): string[] {
+  return v.plataforma === 'windows' ? [`vendas-${v.versao}.json`] : [`android-${v.versao}.json`, `vendas-android-${v.versao}.json`]
+}
+
+// ---------- sessão aberta antes da migration ----------
+const ehLogin = (nome: string) => /^authenticate_/.test(nome) || nome === 'verify_store_staff_password_secure'
+const CAMINHO_DE_SESSAO = /token|prova|session/i
+/** A migration entra depois dos logins do começo do roteiro (primeiro quarto): o que vier depois usa sessão aberta antes dela. Devolve o índice de corte (0 = sem corte). */
+export function pontoDeCorte(chamadas: Chamada[]): number {
+  const limite = Math.ceil(chamadas.length * 0.25)
+  let corte = 0
+  chamadas.forEach((c, idx) => { if (idx < limite && c.tipo === 'rpc' && c.nome.startsWith('authenticate_') && c.status < 400) corte = idx + 1 })
+  return corte
+}
+function refs(v: any, f: (r: { chamada: number; caminho: string }) => void) {
+  if (Array.isArray(v)) v.forEach((x) => refs(x, f))
+  else if (v && typeof v === 'object') { if (v.$de) f(v.$de); else Object.values(v).forEach((x) => refs(x, f)); if (v.$modelo) refs(v.$modelo, f) }
+}
+/** Índices (>= corte) das chamadas que mandam token ou prova nascidos num login anterior ao corte. */
+export function chamadasComSessaoAntiga(chamadas: Chamada[], corte: number): number[] {
+  const out: number[] = []
+  for (const c of chamadas) {
+    if (c.i < corte) continue
+    let usa = false
+    refs([c.args, c.query, c.corpo], (r) => {
+      const origem = chamadas[r.chamada]
+      if (r.chamada < corte && origem && ehLogin(origem.nome) && CAMINHO_DE_SESSAO.test(r.caminho)) usa = true
+    })
+    if (usa) out.push(c.i)
+  }
+  return out
+}
+
+// ---------- assinatura no catálogo ----------
+export type LinhaPg = { nome: string; args: string[]; modos: string[] | null; comPadrao: number; anon: boolean }
+export type Estado = 'ok' | 'funcao_sumida' | 'assinatura_mudou' | 'sem_grant'
+const FALTANDO = ['PGRST202', '42883']
+/** Como o PostgREST escolhe a função: todo argumento que o app manda existe na função e todo argumento obrigatório da função vem do app. */
+export function avaliarAssinatura(linhas: LinhaPg[], nome: string, chaves: string[]): { estado: Estado; detalhe: string } {
+  const doNome = linhas.filter((l) => l.nome === nome)
+  if (!doNome.length) return { estado: 'funcao_sumida', detalhe: `a função ${nome} não existe mais no banco` }
+  const entradas = (l: LinhaPg) => l.args.filter((_, i) => !l.modos || ['i', 'b', 'v'].includes(l.modos[i]))
+  const obrig = (l: LinhaPg) => entradas(l).slice(0, Math.max(0, entradas(l).length - l.comPadrao))
+  const serve = doNome.filter((l) => chaves.every((k) => entradas(l).includes(k)) && obrig(l).every((k) => chaves.includes(k)))
+  if (!serve.length) {
+    const falhas = doNome.map((l) => ({ sobra: chaves.filter((k) => !entradas(l).includes(k)), nova: obrig(l).filter((k) => !chaves.includes(k)) }))
+    const melhor = falhas.sort((a, b) => a.sobra.length + a.nova.length - (b.sobra.length + b.nova.length))[0]
+    const p = [
+      melhor.sobra.length ? `o app manda ${melhor.sobra.join(', ')} e a função não aceita mais` : '',
+      melhor.nova.length ? `a função passou a exigir ${melhor.nova.join(', ')}, que o app não manda` : '',
+    ].filter(Boolean)
+    return { estado: 'assinatura_mudou', detalhe: `${nome}: ${p.join('; ')}` }
+  }
+  if (!serve.some((l) => l.anon)) return { estado: 'sem_grant', detalhe: `a chave do app (anon) não pode mais executar ${nome}` }
+  return { estado: 'ok', detalhe: '' }
+}
+/** Uma assinatura por função e conjunto de argumentos, só das chamadas que funcionaram na gravação. */
+export function assinaturasDoContrato(chamadas: Chamada[]): { nome: string; chaves: string[] }[] {
+  const vistos = new Map<string, { nome: string; chaves: string[] }>()
+  for (const c of chamadas) {
+    if (c.tipo !== 'rpc' || c.status >= 400 || (c.erro && FALTANDO.includes(c.erro.codigo))) continue
+    const chaves = Object.keys(c.args ?? {}).sort()
+    vistos.set(`${c.nome}(${chaves.join(',')})`, { nome: c.nome, chaves })
+  }
+  return [...vistos.values()]
+}
+
+// ---------- diagnóstico ----------
+export type Categoria = 'funcao_sumida' | 'sem_grant' | 'assinatura_mudou' | 'recusa_nova' | 'formato' | 'status' | 'sem_contrato'
+export type Diagnostico = { tipo: 'ok' | 'melhorou' | 'quebrou'; categoria?: Categoria; detalhe: string }
+const RECUSA = /sess[ãa]o vencida|sem permiss[ãa]o|n[ãa]o tem permiss[ãa]o|fun[çc][ãa]o n[ãa]o existe/i
+const FUNCAO_SUMIDA = /could not find the function|function .* does not exist|fun[çc][ãa]o .* n[ãa]o existe/i
+function textoDoErro(r: unknown): string {
+  if (typeof r === 'string') return r
+  if (r && typeof r === 'object') return ['message', 'error', 'erro', 'msg', 'details', 'hint'].map((k) => (r as any)[k]).filter((x) => typeof x === 'string').join(' | ')
+  return ''
+}
+const codigoDe = (r: unknown) => (r && typeof r === 'object' ? String((r as any).code ?? '') : '')
+
+export function diagnosticar(c: Chamada, obtido: { status: number; resposta: unknown }, difs: string[], hashObtido?: string): Diagnostico {
+  if (!difs.length) {
+    // O servidor recusa com status 200 e a mesma forma ({success:false, message:"Sessão vencida..."}): só o texto muda, e o hash do contrato pega isso.
+    const t = textoDoErro(obtido.resposta)
+    if (hashObtido && hashObtido !== c.hash && RECUSA.test(t) && !RECUSA.test(c.erro?.mensagem ?? '')) return { tipo: 'quebrou', categoria: 'recusa_nova', detalhe: `o servidor recusou: "${t.slice(0, 160)}"` }
+    return { tipo: 'ok', detalhe: '' }
+  }
+  // A função não existia na gravação (o app tenta a nova e cai na antiga): agora existe e responde: melhora, não quebra.
+  if (c.erro && FALTANDO.includes(c.erro.codigo) && obtido.status < 300) return { tipo: 'melhorou', detalhe: 'função nova passou a responder' }
+  const texto = textoDoErro(obtido.resposta); const cod = codigoDe(obtido.resposta)
+  const resumo = c.status === obtido.status ? `o servidor respondeu${texto ? `: "${texto.slice(0, 160)}"` : ' em outro formato'}` : `status ${c.status} -> ${obtido.status}${texto ? `: "${texto.slice(0, 160)}"` : ''}`
+  if (FALTANDO.includes(cod) || FUNCAO_SUMIDA.test(texto)) return { tipo: 'quebrou', categoria: 'funcao_sumida', detalhe: resumo }
+  if (cod === '42501' || /permission denied for function/i.test(texto)) return { tipo: 'quebrou', categoria: 'sem_grant', detalhe: resumo }
+  if (RECUSA.test(texto) && !RECUSA.test(c.erro?.mensagem ?? '')) return { tipo: 'quebrou', categoria: 'recusa_nova', detalhe: resumo }
+  if (difs.some((d) => d.startsWith('status'))) return { tipo: 'quebrou', categoria: 'status', detalhe: resumo }
+  return { tipo: 'quebrou', categoria: 'formato', detalhe: difs.slice(0, 3).join('; ').slice(0, 220) }
+}
+
+// ---------- relatório ----------
+const FLUXOS: [RegExp, string][] = [
+  [/^create_order_/, 'Lançar pedido (garçom, balcão, QR, modo Aberto)'],
+  [/^open_cash_shift/, 'Abrir caixa'], [/^close_cash_shift/, 'Fechar caixa'], [/^register_cash_movement/, 'Sangria e suprimento do caixa'],
+  [/^toggle_service_fee/, 'Taxa de serviço'], [/^move_table/, 'Trocar mesa'], [/^transfer_items/, 'Trocar mesa (transferir itens)'],
+  [/^cancelar_itens|^cancel_order_item/, 'Cancelar item'], [/^close_table_orders/, 'Fechar conta'], [/^finalize_table/, 'Fechar mesa'],
+  [/^set_product_sold_out/, 'Esgotar produto'], [/^authenticate_/, 'Entrar (login)'], [/^verify_store_staff_password/, 'Conferir senha (modo Aberto)'],
+  [/^open_table_session|^open_table_manually/, 'Abrir mesa'], [/^send_order_to_kitchen/, 'Enviar à cozinha'], [/^separar_parte_da_conta/, 'Dividir a conta'],
+]
+export const rotuloDoFluxo = (nome: string) => FLUXOS.find(([re]) => re.test(nome))?.[1] ?? nome
+const TITULO: Record<Categoria, string> = {
+  funcao_sumida: 'a função ou o argumento sumiu', sem_grant: 'a chave do app perdeu a permissão', assinatura_mudou: 'a assinatura da função mudou',
+  recusa_nova: 'o servidor passou a recusar ("Sessão vencida", "sem permissão" ou "função não existe")', formato: 'a resposta mudou de formato',
+  status: 'a resposta mudou de status', sem_contrato: 'sem contrato gravado dessa versão (não dá para provar)',
+}
+export type Modo = 'nova' | 'antiga' | 'volta' | 'catalogo'
+export type Achado = { versao: VersaoEmLoja; roteiro: string; i: number; nome: string; modo: Modo; categoria: Categoria; detalhe: string }
+export type Contexto = { migration: string; versoes: VersaoEmLoja[]; chamadas: number; comSessaoAntiga: number; melhoras: number; voltaTestada: boolean }
+const nomeVersao = (v: VersaoEmLoja) => `${v.plataforma === 'windows' ? 'Windows' : 'Android'} ${v.versao}${v.lojas.length ? ` (${v.lojas.join(', ')})` : ''}`
+
+export function montarRelatorio(achados: Achado[], ctx: Contexto): { passou: boolean; texto: string } {
+  const L: string[] = []
+  L.push(`PORTÃO DE MIGRATION: ${ctx.migration}`)
+  L.push(`Versões conferidas: ${ctx.versoes.length ? ctx.versoes.map(nomeVersao).join('; ') : '(nenhuma)'}`)
+  L.push(`Provas: ${ctx.chamadas} chamadas repetidas contra o banco com a migration, ${ctx.comSessaoAntiga} chamadas com sessão aberta antes da migration${ctx.voltaTestada ? ', e de novo depois do plano de volta' : ''}.`)
+  if (!achados.length) {
+    L.push('', `PASSOU: nenhuma diferença. O app que está na loja continua fazendo tudo igual${ctx.melhoras ? ` (${ctx.melhoras} chamada(s) que antes falhavam por função inexistente agora respondem)` : ''}.`)
+    return { passou: true, texto: L.join('\n') + '\n' }
+  }
+  L.push('', 'REPROVOU: esta migration quebra o app que está na loja. NÃO publicar.')
+  const porVersao = new Map<string, Achado[]>()
+  for (const a of achados) { const k = nomeVersao(a.versao); porVersao.set(k, [...(porVersao.get(k) ?? []), a]) }
+  for (const [versao, lista] of porVersao) {
+    L.push('', `${versao}:`)
+    const grupos = new Map<string, Achado[]>()
+    for (const a of lista) { const k = `${a.categoria}|${a.categoria === 'sem_contrato' ? '' : rotuloDoFluxo(a.nome)}|${a.nome}`; grupos.set(k, [...(grupos.get(k) ?? []), a]) }
+    for (const g of grupos.values()) {
+      const a0 = g[0]
+      if (a0.categoria === 'sem_contrato') { L.push(`  - ${TITULO.sem_contrato}: ${a0.detalhe}`); continue }
+      const antigas = g.filter((x) => x.modo === 'antiga').length
+      L.push(`  - ${rotuloDoFluxo(a0.nome)} (${a0.nome}): ${TITULO[a0.categoria]}: ${g.length} ${g.length === 1 ? 'chamada' : 'chamadas'}${antigas ? `, ${antigas} com sessão aberta antes da migration` : ''}`)
+      const ex = g.find((x) => x.modo === 'antiga') ?? g[0]
+      L.push(`      ex.: chamada #${ex.i} do roteiro ${ex.roteiro}${ex.modo === 'antiga' ? ' (sessão aberta antes da migration)' : ex.modo === 'volta' ? ' (depois do plano de volta)' : ''}: ${ex.detalhe}`)
+    }
+  }
+  L.push('', `Total: ${achados.length} diferença(s). Corrija a migration (mantenha a função antiga e seus argumentos até a última loja atualizar) e rode o portão de novo.`)
+  return { passou: false, texto: L.join('\n') + '\n' }
+}
+
+// ---------- migration e volta ----------
+export const numeroDaMigration = (arquivo: string): string | null => path.basename(arquivo).match(/^(\d+)_/)?.[1] ?? null
+/** O plano de volta fica comentado no fim da migration, depois da linha "PLANO DE VOLTA": tira o "-- " de cada linha. */
+export function extrairPlanoDeVolta(sql: string): string | null {
+  const linhas = sql.split('\n'); const ini = linhas.findIndex((l) => /PLANO DE VOLTA/i.test(l) && l.startsWith('--'))
+  if (ini < 0) return null
+  const corpo = linhas.slice(ini + 1).filter((l) => l.startsWith('-- ')).map((l) => l.slice(3))
+  const txt = corpo.join('\n')
+  return /(^|\n)begin;/i.test(txt) ? txt + '\n' : null
+}
