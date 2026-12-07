@@ -1,6 +1,6 @@
 {
   "extends": "../robo/tsconfig.json",
   "compilerOptions": { "baseUrl": "../.." },
-  "exclude": ["./extras.mts"],
+  "exclude": ["./extras.mts", "./android.mts", "./android-preload.mts"],
   "include": ["./**/*.ts", "./**/*.mts", "../robo/**/*.ts", "../../lib/versoesPorLoja.ts", "../../lib/versoes-android-manual.ts"]
 }

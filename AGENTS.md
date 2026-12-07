@@ -218,6 +218,16 @@ consumo de free tier na Vercel).
 
 ## Banco de dados (`supabase/migrations/`)
 
+**⚠️ REGRA (portão de compatibilidade, ticket 06): migration só entra na produção por
+`scripts/publicar-migration.sh <NNN_nome.sql>`**, uma por vez. Ele roda o portão (apps em loja, plano de
+volta, função chamando função sumida), faz o backup, pede a confirmação do Joaquim na tela (digitar o
+número da migration) e só aplica com PASSOU, gravando o recibo (hash + commit). **É proibido aplicar
+migration por qualquer outro caminho** (`ssh`+`docker exec psql`, `aplicar-migration.mjs`, Supabase MCP,
+colar SQL no painel). Os caminhos descritos logo abaixo são só o que o script faz por dentro. O deploy do
+web exige o PASSOU do mesmo commit (`scripts/exigir-passou.sh`; ver `docs/portao/deploy-exigir-passou.md`).
+Provar sem tocar produção: `scripts/publicar-migration.sh --ensaio ...` (teste em
+`scripts/testes/publicarMigration.test.ts`).
+
 Migrations são aplicadas manualmente via `node scripts/aplicar-migration.mjs
 <arquivo>.sql` (não há CLI do Supabase configurada) — o script resolve a
 conexão via pooler (`aws-1-sa-east-1.pooler.supabase.com`) usando
