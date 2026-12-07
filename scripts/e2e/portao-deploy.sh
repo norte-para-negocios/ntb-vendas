@@ -123,5 +123,14 @@ echo "--------------------------------------------------------------------------
 echo "LEMBRETE: o deploy.sh do servidor NÃO roda este portão. Quem faz push roda o portão ANTES, no commit que vai subir ($COMMIT)."
 echo "          Sem PASSOU completo (sem PORTAO_RAPIDO/PORTAO_SO) o deploy não sobe. Mudou algo depois? Rode de novo."
 echo "=============================================================================="
+# recibo PASSOU deste commit (lido por scripts/exigir-passou.sh); só quando completo, sem falha e sem mudança não commitada
+if [ "$FALHAS" -eq 0 ] && [ "$PARCIAL" -eq 0 ] && [ -z "$(git status --porcelain 2>/dev/null | grep -vE 'scripts/e2e/\.out|\.estado-portao\.json|tsconfig\.tsbuildinfo')" ]; then
+  COMMIT_COMPLETO="$(git rev-parse HEAD 2>/dev/null)"
+  if [ -n "$COMMIT_COMPLETO" ]; then
+    PASSOU_DIR="${PASSOU_DIR:-$RAIZ/scripts/.passou}"; mkdir -p "$PASSOU_DIR"
+    printf '{\n "tipo": "deploy",\n "commit": "%s",\n "passou": true,\n "parcial": false,\n "quando": "%s"\n}\n' "$COMMIT_COMPLETO" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$PASSOU_DIR/deploy-$COMMIT_COMPLETO.passou.json"
+    echo "Recibo PASSOU gravado para o commit $COMMIT_COMPLETO."
+  fi
+fi
 [ "$FALHAS" -eq 0 ] || exit 1
 exit 0

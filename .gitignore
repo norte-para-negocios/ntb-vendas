@@ -97,3 +97,6 @@ scripts/.pooler-host
 
 # Cópia local de teste (scripts/local): dumps do banco, segredos gerados e logins. Nunca versionar.
 /.local-data/
+
+# Recibos PASSOU do portão (scripts/publicar-migration.sh, portao-deploy.sh): por máquina, nunca versionar.
+/scripts/.passou/
