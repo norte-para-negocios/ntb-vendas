@@ -5,8 +5,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { construirRoteiro, forma, hashValor, type Captura } from './contrato.ts'
 
-const ORIGENS_PERMITIDAS = ['http://127.0.0.1:54431', 'http://127.0.0.1:3108', 'http://localhost:3108']
-const CABECALHOS_GRAVADOS = ['prefer', 'accept', 'accept-profile', 'content-profile', 'range', 'content-type']
+const ORIGENS_PERMITIDAS = [`http://127.0.0.1:${process.env.NTB_PORTA_API ?? 54431}`, 'http://127.0.0.1:3108', 'http://localhost:3108']
+const CABECALHOS_GRAVADOS = ['x-ntb-dispositivo', 'prefer', 'accept', 'accept-profile', 'content-profile', 'range', 'content-type']
 const LIMITE_CORPO = 300_000
 
 function papelDoJwt(auth: string | undefined): string {

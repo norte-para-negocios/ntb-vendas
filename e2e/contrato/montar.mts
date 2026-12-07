@@ -7,6 +7,8 @@ import { limparDisp } from './contrato.ts'
 
 const arg = (n: string) => process.argv.find((a) => a.startsWith(`--${n}=`))?.split('=').slice(1).join('=')
 const versao = arg('versao')!; const plataforma = arg('plataforma')!; const codigo = path.resolve(arg('codigo')!); const saida = path.resolve(arg('saida')!)
+// Opcionais (contrato do Android): --metodo= explica como foi gravado; --nao-cobre= lista (separada por |) do que o contrato NÃO prova.
+const metodo = arg('metodo'); const naoCobre = arg('nao-cobre')?.split('|').map((x) => x.trim()).filter(Boolean)
 const arquivos = process.argv.slice(2).filter((a) => !a.startsWith('--'))
 if (!versao || !plataforma || !arquivos.length) { console.error('uso: --versao= --plataforma= --codigo= --saida= roteiro.json...'); process.exit(2) }
 
@@ -36,6 +38,7 @@ for (const c of chamadas) {
 const contrato = {
   versao: 1, app: 'norte-vendas', plataforma, appVersao: versao, commit, gravadoEm: new Date().toISOString().slice(0, 10),
   banco: 'cópia local do Vendas com a migration 198 desfeita (plano de volta dela), igual à produção desde 01/12/2026; ver e2e/contrato/banco.sh',
+  ...(metodo ? { metodo } : {}), ...(naoCobre?.length ? { naoCobre } : {}),
   segredos: 'senha, token, CPF, e-mail e telefone mascarados; só forma e hash da resposta, nunca o conteúdo',
   cobertura: {
     funcoesGravadas: [...gravadas.keys()].sort().length,

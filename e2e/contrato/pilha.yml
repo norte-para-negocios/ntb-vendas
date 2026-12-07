@@ -1,0 +1,51 @@
+# Pilha PRÓPRIA do Vendas para o contrato: Postgres + PostgREST + Realtime + proxy, igual à cópia de scripts/local/docker-compose.yml, mas com outro
+# nome de projeto, outros contêineres e outras portas (só 127.0.0.1). Existe para um agente poder gravar e repetir contratos sem derrubar o banco
+# de outro (cada `banco.sh restaurar` apaga e recria o banco). Uso: e2e/contrato/pilha.sh <criar|parar|status>. Nada aqui toca a produção.
+name: ${PILHA}
+services:
+  db:
+    image: supabase/postgres:17.6.1.066
+    container_name: ${PILHA}-db
+    ports: ["127.0.0.1:${NTB_PORTA_PG}:5432"]
+    environment: { POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}", JWT_SECRET: "${JWT_SECRET}", JWT_EXP: "3600" }
+    volumes: ["pg:/var/lib/postgresql/data"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres -h 127.0.0.1"], interval: 3s, timeout: 3s, retries: 40 }
+  rest:
+    image: postgrest/postgrest:v12.2.12
+    container_name: ${PILHA}-rest
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD}@db:5432/ntb_vendas
+      PGRST_DB_SCHEMAS: public,storage
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${JWT_SECRET}
+      PGRST_DB_USE_LEGACY_GUCS: "false"
+  realtime:
+    image: supabase/realtime:v2.34.47
+    container_name: ${PILHA}-realtime
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      PORT: "4000"
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_USER: supabase_admin
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_NAME: ntb_vendas
+      DB_AFTER_CONNECT_QUERY: SET search_path TO _realtime
+      DB_ENC_KEY: supabaserealtime
+      API_JWT_SECRET: ${JWT_SECRET}
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE}
+      ERL_AFLAGS: -proto_dist inet_tcp
+      DNS_NODES: "''"
+      RLIMIT_NOFILE: "10000"
+      APP_NAME: realtime
+      SEED_SELF_HOST: "true"
+      RUN_JANITOR: "true"
+  proxy:
+    image: nginx:1.27-alpine
+    container_name: ${PILHA}-proxy
+    depends_on: [rest, realtime]
+    ports: ["127.0.0.1:${NTB_PORTA_API}:80"]
+    volumes: ["../../scripts/local/nginx.conf:/etc/nginx/conf.d/default.conf:ro"]
+volumes:
+  pg:
