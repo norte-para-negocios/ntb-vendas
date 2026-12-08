@@ -46,6 +46,7 @@ drop trigger if exists trg_travas_loja_registrar on public.travas_loja;
 drop function if exists public._travas_loja_registrar();
 drop table if exists public.travas_loja_historico;
 drop table if exists public.travas_loja;
+drop function if exists public._travas_loja_historico_imutavel(); -- só depois da tabela (os gatilhos de histórico imutável dependem dela)
 -- provas_lancador e verify_store_staff_password_secure ficam como estavam (a 213 não mexeu).
 
 notify pgrst, 'reload schema';

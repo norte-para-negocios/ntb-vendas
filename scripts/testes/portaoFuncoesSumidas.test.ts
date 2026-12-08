@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { subirPgTemporario, acharBinarioPg } from '../portao/lib/pgTemporario.mjs';
-import { acharFuncoesSumidas, provarVolta, exigirBancoLocal, psqlJson, psqlExec, psqlArquivo } from '../portao/funcoes-sumidas.mjs';
+import { acharFuncoesSumidas, funcoesNovasDaMigration, provarVolta, exigirBancoLocal, psqlJson, psqlExec, psqlArquivo } from '../portao/funcoes-sumidas.mjs';
 
 let pg: any = null;
 let n = 0;
@@ -82,6 +82,27 @@ test('banco sem o defeito passa limpo: builtins, tipos, CTE, insert, comentário
     create function public.chama_existe() returns int language plpgsql as $$ begin return existe(1) + public.existe(2); end $$;
   `);
   assert.deepEqual(acharFuncoesSumidas(url), []);
+});
+
+test('novas: defeito que já existia antes da migration não reprova; o que ela cria de novo reprova (achado 6)', () => {
+  if (semPg) return;
+  const velho = `create function public.close_cash_shift_v2(p uuid) returns jsonb language plpgsql as $$ begin return _close_cash_shift_secure_base(p); end $$;`;
+  const url = bancoNovo(velho);
+  const m = pasta({
+    'boa.sql': `create function public.nova_ok() returns int language sql as $$ select 1 $$;`,
+    'ruim.sql': `create function public.nova_ruim() returns int language plpgsql as $$ begin return funcao_que_nao_existe(1); end $$;`,
+    'volta.sql': `drop function if exists public.nova_ok(); drop function if exists public.nova_ruim();`,
+  });
+  const ok = funcoesNovasDaMigration(url, join(m, 'boa.sql'), join(m, 'volta.sql'));
+  assert.equal(ok.antes.length, 1, 'o defeito antigo é visto antes');
+  assert.deepEqual(ok.novos, [], 'e não conta como da migration');
+  const ruim = funcoesNovasDaMigration(url, join(m, 'ruim.sql'), join(m, 'volta.sql'));
+  assert.deepEqual(ruim.novos.map((x: any) => x.chama), ['funcao_que_nao_existe']);
+  assert.equal(acharFuncoesSumidas(url).length, 1, 'o banco termina como começou (voltou)');
+  // CLI: PASSOU com aviso / REPROVOU só pelo novo
+  const cli = (arq: string) => spawnSync('node', [resolve('scripts/portao/funcoes-sumidas.mjs'), 'novas', '--db', url, '--migration', join(m, arq), '--volta', join(m, 'volta.sql')], { encoding: 'utf8' });
+  const a = cli('boa.sql'); assert.equal(a.status, 0, a.stdout + a.stderr); assert.match(a.stdout, /PASSOU/); assert.match(a.stdout, /AVISO.*close_cash_shift_v2/); assert.doesNotMatch(a.stdout, /REPROVOU/);
+  const b = cli('ruim.sql'); assert.equal(b.status, 1, b.stdout + b.stderr); assert.match(b.stdout, /REPROVOU[\s\S]*nova_ruim/);
 });
 
 test('recusa banco que não é local (127.0.0.1 / localhost / ::1)', () => {

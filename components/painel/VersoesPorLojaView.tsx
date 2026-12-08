@@ -50,7 +50,7 @@ export function VersoesPorLojaView() {
         <button onClick={() => void carregar()} className="ml-auto min-h-11 px-4 rounded-[10px] bg-[var(--surface-2)] font-semibold">Atualizar</button>
       </Card>
       <p className="text-[13px] text-[var(--text-muted)]">
-        Windows vem do que cada computador informa (&quot;visto&quot; é o último sinal do computador, não a data da atualização). Android: o aparelho com app novo informa sozinho; sem nenhum informe, vale a lista manual e, sem confirmação, aparece &quot;a confirmar&quot;.
+        Windows vem do que cada computador informa (&quot;visto&quot; é o último sinal do computador, não a data da atualização). Android: o aparelho com app novo informa sozinho, mas o 1.0.54 não informa: por isso, mesmo com aparelhos na lista, o aviso &quot;a confirmar&quot; fica (só os listados foram conferidos). Sem nenhum informe, vale a lista manual e, sem confirmação, aparece &quot;a confirmar&quot;.
       </p>
       {painel.lojas.map((l) => (
         <Card key={l.id} className={`p-4 ${l.ativa ? '' : 'opacity-60'}`}>
@@ -76,6 +76,11 @@ export function VersoesPorLojaView() {
                 <span className="text-[13px] text-[var(--text-muted)] ml-auto">visto {visto(d.visto)}</span>
               </li>
             ))}
+            {l.android.situacao === 'informado' && l.android.aviso && (
+              <li className="py-2 text-[13px] text-amber-600" data-testid="android-aviso-parcial">
+                {l.android.aviso.charAt(0).toUpperCase() + l.android.aviso.slice(1)}.
+              </li>
+            )}
             {l.android.situacao !== 'informado' && (
               <li className="py-2 flex flex-wrap items-center gap-x-4 gap-y-1">
                 <span className="font-medium min-w-40">Tablets/celulares <span className="text-[var(--text-muted)] font-normal">(Android, manual)</span></span>

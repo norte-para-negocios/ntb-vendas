@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { Chamada } from './contrato.ts'
 import {
-  lerVersoes, versoesAndroid, caminhosDoContrato, pontoDeCorte, chamadasComSessaoAntiga, avaliarAssinatura, assinaturasDoContrato,
+  lerVersoes, lerArquivoVersoes, achadosSemContrato, versoesAndroid, caminhosDoContrato, pontoDeCorte, chamadasComSessaoAntiga, avaliarAssinatura, assinaturasDoContrato,
   diagnosticar, fallbackSuperado, tentativaDeAppNovo, rotuloDoFluxo, montarRelatorio, numeroDaMigration, extrairPlanoDeVolta, type Achado, type LinhaPg,
 } from './portao.ts'
 
@@ -28,6 +28,23 @@ test('lerVersoes: loja só aparece se o dado existir; formato {plataforma, versa
 })
 test('lerVersoes: linha sem versão é recusada com mensagem clara', () => {
   assert.throws(() => lerVersoes([{ platform: 'windows' }]), /sem versão/)
+})
+test('lerArquivoVersoes: objeto do exportador, lista antiga e formato inválido', () => {
+  const novo = lerArquivoVersoes({ geradoEm: '2026-12-08T10:00:00Z', fonte: 'app_instances', versoes: [{ platform: 'windows', app_version: '1.2.121', loja: 'Joy' }, { platform: 'android', app_version: '1.0.55', loja: 'Joy' }] })
+  assert.equal(novo.fonte, 'app_instances'); assert.equal(novo.geradoEm, '2026-12-08T10:00:00Z')
+  assert.deepEqual(novo.versoes.map((v) => [v.plataforma, v.versao]), [['android', '1.0.55'], ['windows', '1.2.121']])
+  const velho = lerArquivoVersoes([{ platform: 'windows', app_version: '1.2.121' }])
+  assert.equal(velho.fonte, 'desconhecida'); assert.equal(velho.geradoEm, null)
+  assert.throws(() => lerArquivoVersoes({ fonte: 'x' }), /esperado/)
+})
+test('achadosSemContrato: versão em loja (Windows ou Android) sem contrato reprova com o nome do arquivo esperado', () => {
+  const v = lerVersoes([{ platform: 'windows', app_version: '1.2.121' }, { platform: 'windows', app_version: '1.2.122' }, { platform: 'android', app_version: '1.0.54' }, { platform: 'android', app_version: '1.0.55' }])
+  const tem = new Set(['vendas-1.2.121.json', 'android-1.0.54.json'])
+  const a = achadosSemContrato(v, (f) => tem.has(f))
+  assert.deepEqual(a.map((x) => `${x.versao.plataforma} ${x.versao.versao}`).sort(), ['android 1.0.55', 'windows 1.2.122'])
+  assert.ok(a.every((x) => x.categoria === 'sem_contrato'))
+  assert.match(a.find((x) => x.versao.versao === '1.0.55')!.detalhe, /contratos\/android-1\.0\.55\.json/)
+  assert.deepEqual(achadosSemContrato(v, () => true), [])
 })
 test('versoesAndroid: junta a lista manual e a mais nova publicada', () => {
   const v = versoesAndroid({ sertao: { versao: '1.0.52', confirmadoEm: '2026-12-01' }, joy: { versao: '1.0.54', confirmadoEm: '2026-12-02' } }, '1.0.54')

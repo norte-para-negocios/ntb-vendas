@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -23,14 +23,18 @@ function cenario() {
   writeFileSync(join(d, 'funcoes.sh'), `echo "funcoes $MIGRATION_ARQ" >> "${log}"\necho "PASSOU: nenhuma função sumida"\n`);
   writeFileSync(join(d, 'backup.sh'), `echo "backup" >> "${log}"\necho "dump falso" > "$BACKUP_ARQ"\n`);
   writeFileSync(join(d, 'aplicar.sh'), `echo "aplicar $MIGRATION_ARQ" >> "${log}"\n`);
+  const versoes = join(d, 'versoes-em-loja.json');
+  const gravarVersoes = (o: unknown) => writeFileSync(versoes, JSON.stringify(o));
+  gravarVersoes({ geradoEm: new Date().toISOString(), fonte: 'app_instances', versoes: [{ platform: 'windows', app_version: '1.2.121', loja: 'Joy' }] });
   const env = {
     ...process.env,
+    PUBLICAR_VERSOES_ARQ: versoes,
     PUBLICAR_MIGRATIONS_DIR: migs, PASSOU_DIR: passou, PUBLICAR_BACKUP_DIR: backups,
     PUBLICAR_PORTAO_CMD: `bash ${join(d, 'portao.sh')}`, PUBLICAR_FUNCOES_CMD: `bash ${join(d, 'funcoes.sh')}`,
     PUBLICAR_BACKUP_CMD: `bash ${join(d, 'backup.sh')}`, PUBLICAR_APLICAR_CMD: `bash ${join(d, 'aplicar.sh')}`,
   } as NodeJS.ProcessEnv;
   const lido = () => (existsSync(log) ? readFileSync(log, 'utf8') : '');
-  return { d, migs, passou, backups, env, lido };
+  return { d, migs, passou, backups, env, lido, versoes, gravarVersoes };
 }
 const rodar = (script: string, args: string[], env: NodeJS.ProcessEnv, input = '') =>
   spawnSync('bash', [script, ...args], { env, input, encoding: 'utf8' });
@@ -57,6 +61,8 @@ const sha = (f: string) => createHash('sha256').update(readFileSync(f)).digest('
   assert.match(errado.stdout, /Digite o número da migration/);
   assert.ok(c.lido().includes('backup'), 'backup feito antes de pedir a confirmação');
   assert.ok(!c.lido().includes('aplicar'), 'número errado não aplica');
+  // achado 1: cancelar na confirmação NÃO deixa recibo nenhum (nem "passou" sem aplicar)
+  assert.ok(!existsSync(c.passou) || readdirSync(c.passou, { recursive: true }).filter((f) => String(f).endsWith('.passou.json')).length === 0, 'cancelado: sem recibo');
 
   const c2 = cenario();
   const ok = rodar(PUBLICAR, ['--ensaio', '213_compativel.sql'], c2.env, '213\n');
@@ -154,7 +160,7 @@ const sha = (f: string) => createHash('sha256').update(readFileSync(f)).digest('
   writeFileSync(join(c.passou, 'ensaio', `migration-002_nova.sql-${h.slice(0, 12)}.passou.json`), JSON.stringify({ tipo: 'migration', arquivo: '002_nova.sql', sha256: h, passou: true, ensaio: true }));
   assert.equal(rodar(EXIGIR, ['--commit', commit, '--base', 'HEAD~1'], envD).status, 1, 'recibo de ensaio não vale');
 
-  writeFileSync(join(c.passou, `migration-002_nova.sql-${h.slice(0, 12)}.passou.json`), JSON.stringify({ tipo: 'migration', arquivo: '002_nova.sql', sha256: h, passou: true, ensaio: false }));
+  writeFileSync(join(c.passou, `migration-002_nova.sql-${h.slice(0, 12)}.passou.json`), JSON.stringify({ tipo: 'migration', arquivo: '002_nova.sql', sha256: h, passou: true, aplicada: true, ensaio: false }));
   const ok = rodar(EXIGIR, ['--commit', commit, '--base', 'HEAD~1'], envD);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
 
@@ -164,5 +170,120 @@ const sha = (f: string) => createHash('sha256').update(readFileSync(f)).digest('
   assert.equal(rodar(EXIGIR, ['--commit', commit, '--base', 'HEAD~1', '--criar-tag'], envD).status, 0);
   assert.equal(rodar(EXIGIR, ['--commit', commit, '--tag'], envD).status, 0, 'com a tag passou/<commit> o servidor aceita');
   console.log('exigir-passou: migration sem recibo recusada, tag do servidor: ok');
+}
+
+// 8) achado 5: a base é a última tag passou/* (não origin/main); depois do merge a migration continua exigindo recibo
+{
+  const c = cenario();
+  const repo = join(c.d, 'repo5'); mkdirSync(join(repo, 'supabase/migrations'), { recursive: true });
+  const g = (...a: string[]) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
+  g('init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'supabase/migrations/001_base.sql'), 'select 1;'); g('add', '.'); g('commit', '-qm', 'base');
+  const c1 = g('rev-parse', 'HEAD').stdout.trim();
+  g('tag', `passou/${c1}`, c1);
+  writeFileSync(join(repo, 'supabase/migrations/002_nova.sql'), 'select 2;'); g('add', '.'); g('commit', '-qm', 'nova');
+  const c2 = g('rev-parse', 'HEAD').stdout.trim();
+  g('update-ref', 'refs/remotes/origin/main', c2); // a migration já "entrou" em origin/main
+  writeFileSync(join(repo, 'web.txt'), 'x'); g('add', '.'); g('commit', '-qm', 'depois do merge');
+  const c3 = g('rev-parse', 'HEAD').stdout.trim();
+  const envD = { ...c.env, PASSOU_REPO: repo } as NodeJS.ProcessEnv;
+  mkdirSync(c.passou, { recursive: true });
+  writeFileSync(join(c.passou, `deploy-${c3}.passou.json`), JSON.stringify({ tipo: 'deploy', commit: c3, passou: true, parcial: false }));
+  const r = rodar(EXIGIR, ['--commit', c3], envD);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /002_nova\.sql/, 'a conferência não pode sumir depois do merge em origin/main');
+  const h = createHash('sha256').update('select 2;').digest('hex');
+  writeFileSync(join(c.passou, `migration-002_nova.sql-${h.slice(0, 12)}.passou.json`), JSON.stringify({ tipo: 'migration', arquivo: '002_nova.sql', sha256: h, passou: true, aplicada: true, ensaio: false }));
+  assert.equal(rodar(EXIGIR, ['--commit', c3], envD).status, 0);
+  console.log('exigir-passou: base = última tag passou/*: ok');
+}
+
+// 9) achado 8: argumentos sem valor ou malformados não travam; falha ao criar a tag é erro
+{
+  const c = cenario();
+  const commit = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: RAIZ, encoding: 'utf8' }).stdout.trim();
+  for (const args of [['--commit'], ['--base'], ['--commit', 'abc'], ['--commit', 'G'.repeat(40)], ['--commit', commit.toUpperCase()], ['--base', '--tag'], ['--base', '']]) {
+    const r = spawnSync('bash', [EXIGIR, ...args], { env: c.env, encoding: 'utf8', timeout: 20000 });
+    assert.equal(r.status, 2, `${JSON.stringify(args)}: ${r.stdout}${r.stderr}`);
+  }
+  const repo = join(c.d, 'repo8'); mkdirSync(join(repo, 'supabase/migrations'), { recursive: true });
+  const g = (...a: string[]) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
+  g('init', '-q', '-b', 'main'); writeFileSync(join(repo, 'a.txt'), 'a'); g('add', '.'); g('commit', '-qm', 'a');
+  const cm = g('rev-parse', 'HEAD').stdout.trim();
+  mkdirSync(c.passou, { recursive: true });
+  writeFileSync(join(c.passou, `deploy-${cm}.passou.json`), JSON.stringify({ tipo: 'deploy', commit: cm, passou: true, parcial: false }));
+  const envD = { ...c.env, PASSOU_REPO: repo } as NodeJS.ProcessEnv;
+  writeFileSync(join(repo, '.git/refs/tags/passou'), 'obstrui o nome passou/<sha>'); // o git não consegue criar passou/<sha>
+  const falha = rodar(EXIGIR, ['--commit', cm, '--base', cm, '--criar-tag'], envD);
+  assert.equal(falha.status, 1, falha.stdout + falha.stderr);
+  assert.match(falha.stdout, /não consegui criar a tag/);
+  assert.ok(!/Tag passou.*criada/.test(falha.stdout), 'não pode dizer que criou');
+  console.log('exigir-passou: argumentos e falha da tag: ok');
+}
+
+// 10) achado 3: arquivo de versões em loja precisa de geradoEm recente e fonte real; "simulada" é recusada na publicação
+{
+  const base = { geradoEm: new Date().toISOString(), fonte: 'app_instances', versoes: [{ platform: 'windows', app_version: '1.2.121', loja: 'Joy' }] };
+  const casos: [string, unknown][] = [
+    ['simulada', { ...base, fonte: 'simulada' }],
+    ['sem fonte', { geradoEm: base.geradoEm, versoes: base.versoes }],
+    ['velho (25h)', { ...base, geradoEm: new Date(Date.now() - 25 * 3600e3).toISOString() }],
+    ['sem geradoEm', { fonte: 'app_instances', versoes: base.versoes }],
+    ['no futuro', { ...base, geradoEm: new Date(Date.now() + 3600e3).toISOString() }],
+    ['formato antigo (lista)', base.versoes],
+    ['lista vazia', { ...base, versoes: [] }],
+  ];
+  for (const [nome, conteudo] of casos) {
+    const c = cenario(); c.gravarVersoes(conteudo);
+    const r = rodar(PUBLICAR, ['--ensaio', '213_compativel.sql'], c.env, '213\n');
+    assert.equal(r.status, 2, `${nome}: ${r.stdout}${r.stderr}`);
+    assert.equal(c.lido(), '', `${nome}: nada roda`);
+  }
+  const c = cenario(); rmSync(c.versoes);
+  const sem = rodar(PUBLICAR, ['--ensaio', '213_compativel.sql'], c.env, '213\n');
+  assert.equal(sem.status, 2, 'sem o arquivo: recusado'); assert.equal(c.lido(), '');
+  // o arquivo oficial do repositório hoje é simulado: a publicação (sem o override) o recusa
+  const cc = cenario(); const env2 = { ...cc.env }; delete env2.PUBLICAR_VERSOES_ARQ;
+  const oficial = rodar(PUBLICAR, ['--ensaio', '213_compativel.sql'], env2, '213\n');
+  assert.equal(oficial.status, 2, oficial.stdout + oficial.stderr); assert.match(oficial.stdout, /simulada/);
+  console.log('publicar: lista de versões em loja exigida e recente: ok');
+}
+
+// 11) achado L3/L7: PSQL só com --ensaio; host do ssh validado (nada chega a rodar)
+{
+  const c = cenario();
+  const comPsql = rodar(PUBLICAR, ['213_chave_por_loja_exigir_app_novo.sql'], { ...process.env, PSQL: '/bin/echo' } as NodeJS.ProcessEnv, '');
+  assert.equal(comPsql.status, 2, comPsql.stdout); assert.match(comPsql.stdout, /PSQL/);
+  for (const host of ['-oProxyCommand=touch /tmp/x', 'a b', 'host;rm', '$(id)', '']) {
+    const r = rodar(PUBLICAR, ['--ensaio', '213_compativel.sql'], { ...c.env, PUBLICAR_SSH_HOST: host === '' ? ' ' : host } as NodeJS.ProcessEnv, '213\n');
+    assert.equal(r.status, 2, `${host}: ${r.stdout}${r.stderr}`); assert.match(r.stdout, /PUBLICAR_SSH_HOST/);
+  }
+  const bom = rodar(PUBLICAR, ['--ensaio', '213_compativel.sql'], { ...c.env, PUBLICAR_SSH_HOST: 'root@185.193.66.240' } as NodeJS.ProcessEnv, '213\n');
+  assert.equal(bom.status, 0, bom.stdout + bom.stderr);
+  // ensaio aceita PSQL (dublê)
+  const ens = rodar(PUBLICAR, ['--ensaio', '213_compativel.sql'], { ...c.env, PSQL: '/bin/echo' } as NodeJS.ProcessEnv, '213\n');
+  assert.equal(ens.status, 0, ens.stdout + ens.stderr);
+  console.log('publicar: PSQL só no ensaio e host do ssh validado: ok');
+}
+
+// 12) achado L4: HEAD precisa estar em origin/main; sha256 refeito antes de aplicar
+{
+  const c = cenario();
+  const fora = rodar(PUBLICAR, ['--ensaio', '213_compativel.sql'], { ...c.env, PUBLICAR_MAIN_REF: 'refs/nao/existe' } as NodeJS.ProcessEnv, '213\n');
+  assert.equal(fora.status, 2, fora.stdout + fora.stderr); assert.equal(c.lido(), '');
+  const orfao = spawnSync('git', ['-C', RAIZ, 'commit-tree', 'HEAD^{tree}', '-m', 'orfao'], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).stdout.trim();
+  const naoAncestral = rodar(PUBLICAR, ['--ensaio', '213_compativel.sql'], { ...c.env, PUBLICAR_MAIN_REF: orfao } as NodeJS.ProcessEnv, '213\n');
+  assert.equal(naoAncestral.status, 2, naoAncestral.stdout + naoAncestral.stderr); assert.match(naoAncestral.stdout, /origin\/main/); assert.equal(c.lido(), '');
+  const dentro = rodar(PUBLICAR, ['--ensaio', '213_compativel.sql'], { ...c.env, PUBLICAR_MAIN_REF: 'HEAD' } as NodeJS.ProcessEnv, '213\n');
+  assert.equal(dentro.status, 0, dentro.stdout + dentro.stderr);
+
+  // a migration muda depois do portão (durante o backup): a confirmação é recusada e nada é aplicado
+  const c2 = cenario();
+  writeFileSync(join(c2.d, 'backup.sh'), `echo "backup" >> "${c2.d}/log.txt"\necho "dump falso" > "$BACKUP_ARQ"\necho "-- trocada" >> "${join(c2.migs, '213_compativel.sql')}"\n`);
+  const r = rodar(PUBLICAR, ['--ensaio', '213_compativel.sql'], c2.env, '213\n');
+  assert.equal(r.status, 1, r.stdout + r.stderr); assert.match(r.stdout, /mudou/);
+  assert.ok(!c2.lido().includes('aplicar'), 'não aplica migration trocada no meio do caminho');
+  assert.ok(!existsSync(c2.passou) || readdirSync(c2.passou, { recursive: true }).filter((f) => String(f).endsWith('.passou.json')).length === 0, 'sem recibo');
+  console.log('publicar: HEAD em origin/main e sha256 refeito antes de aplicar: ok');
 }
 console.log('publicarMigration: ok');

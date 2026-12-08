@@ -25,10 +25,11 @@
 --  Por dentro (mesma técnica da 198, mas com a chave): a função de hoje vira `_<nome>_base` (corpo intacto, sem acesso da chave anônima) e
 --  o nome público passa a ser um invólucro que lê a chave. Quem tinha 2 assinaturas (a de hoje e a nova com p_token) fica só com a nova,
 --  que aceita a chamada antiga pelos argumentos com valor padrão.
---  ATENÇÃO, de propósito: o corpo de hoje de close_cash_shift_secure vira `_close_cash_shift_secure_213`, e NÃO `_close_cash_shift_secure_213`.
---  close_cash_shift_v2 (205) chama `_close_cash_shift_secure_213`, que não existe na produção desde que a 198 foi desfeita (fechar caixa pelo web
---  falha hoje). Criar essa função aqui consertaria o fechamento, mas MUDARIA o que o app responde (o portão acusa), e esta migration não pode mudar nada
---  com a chave desligada. O conserto do fechamento é uma entrega à parte (plano do portão, passo 1).
+--  ATENÇÃO, de propósito: o corpo de hoje de close_cash_shift_secure vira `_close_cash_shift_secure_213` (e NÃO `_close_cash_shift_secure_base`, o nome que a 198 usava).
+--  close_cash_shift_v2 (205) chama `_close_cash_shift_secure_base`, que não existe na produção desde que a 198 foi desfeita (fechar caixa pelo web
+--  falha hoje). Se esta migration batizasse o corpo de hoje como `_close_cash_shift_secure_base`, consertaria o fechamento, mas MUDARIA o que o app
+--  responde (o portão acusa), e esta migration não pode mudar nada com a chave desligada. O conserto do fechamento é uma entrega à parte
+--  (plano do portão, passo 1). O portão de funções reprova só o que for NOVO: esse defeito já existe antes da 213 e fica como aviso.
 --
 --  NÃO aplicada na produção. Cópia local: scripts/local/local.sh, banco ntb_vendas em 127.0.0.1:54430.
 --  Volta atrás: supabase/rollbacks/213_voltar.sql (devolve cada função ao corpo de hoje e apaga a chave e o histórico).
@@ -42,7 +43,9 @@ begin
     raise exception '213: a 198 original está aplicada neste banco (existe _create_order_secure_base). Volte a 198 (supabase/rollbacks/198_voltar.sql) antes.';
   end if;
   if to_regprocedure('public._sessao_ator(text,uuid)') is null or to_regprocedure('public._ator_caixa(jsonb)') is null
-     or to_regprocedure('public._ator_cortesia(jsonb,uuid)') is null or to_regprocedure('public._ator_pode(jsonb,uuid,text)') is null then
+     or to_regprocedure('public._ator_cortesia(jsonb,uuid)') is null or to_regprocedure('public._ator_pode(jsonb,uuid,text)') is null
+     or to_regprocedure('public._ator_ok(jsonb)') is null or to_regprocedure('public._ator_master(jsonb)') is null
+     or to_regprocedure('public._ator_dono(jsonb)') is null then
     raise exception '213: faltam os ajudantes _sessao_ator/_ator_* (estado de hoje da produção).';
   end if;
   if to_regprocedure('public.create_order_secure(uuid,uuid,text,text,jsonb,text,text)') is null
@@ -89,10 +92,26 @@ create table if not exists public.travas_loja_historico (
 alter table public.travas_loja_historico enable row level security;
 revoke all on table public.travas_loja_historico from public, anon, authenticated;
 revoke all on sequence public.travas_loja_historico_id_seq from public, anon, authenticated;
+-- A chave de serviço (service_role, o papel da API com poderes totais) só LÊ as duas tabelas: escrever é só pelo definir_trava_loja (que confere
+-- o Master) ou conectado direto ao banco. O histórico é só de inserção feita pelo gatilho (security definer), então o sequence também fecha.
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    revoke insert, update, delete, truncate on table public.travas_loja from service_role;
+    revoke insert, update, delete, truncate on table public.travas_loja_historico from service_role;
+    revoke all on sequence public.travas_loja_historico_id_seq from service_role;
+  end if;
+end $$;
 
 create or replace function public._travas_loja_registrar() returns trigger
 language plpgsql security definer set search_path to 'public' as $$
 begin
+  if tg_op = 'DELETE' then
+    -- apagar a linha de uma trava (inclusive por cascata ao apagar a loja) conta como DESLIGAR e fica registrado
+    insert into travas_loja_historico (store_id, trava, ligada_antes, ligada_depois, por)
+    values (old.store_id, old.trava, old.ligada, false,
+            coalesce(nullif(current_setting('ntb.trava_quem', true), ''), 'banco:' || session_user) || ' (linha apagada)');
+    return old;
+  end if;
   if tg_op = 'INSERT' or new.ligada is distinct from old.ligada then
     insert into travas_loja_historico (store_id, trava, ligada_antes, ligada_depois, por)
     values (new.store_id, new.trava, case when tg_op = 'UPDATE' then old.ligada end, new.ligada,
@@ -102,8 +121,22 @@ begin
 end $$;
 revoke all on function public._travas_loja_registrar() from public, anon, authenticated;
 drop trigger if exists trg_travas_loja_registrar on public.travas_loja;
-create trigger trg_travas_loja_registrar after insert or update on public.travas_loja
+create trigger trg_travas_loja_registrar after insert or update or delete on public.travas_loja
   for each row execute function public._travas_loja_registrar();
+
+-- O histórico só recebe linhas novas: não se corrige nem se apaga (o drop table do plano de volta continua funcionando).
+create or replace function public._travas_loja_historico_imutavel() returns trigger
+language plpgsql set search_path to 'public' as $$
+begin
+  raise exception 'travas_loja_historico é imutável: só aceita linhas novas.' using errcode = '42501';
+end $$;
+revoke all on function public._travas_loja_historico_imutavel() from public, anon, authenticated;
+drop trigger if exists trg_travas_loja_historico_imutavel on public.travas_loja_historico;
+create trigger trg_travas_loja_historico_imutavel before update or delete on public.travas_loja_historico
+  for each row execute function public._travas_loja_historico_imutavel();
+drop trigger if exists trg_travas_loja_historico_sem_truncate on public.travas_loja_historico;
+create trigger trg_travas_loja_historico_sem_truncate before truncate on public.travas_loja_historico
+  for each statement execute function public._travas_loja_historico_imutavel();
 
 -- A chave de uma loja. Sem linha, loja nula ou trava desconhecida = DESLIGADA.
 create or replace function public._trava_ligada(p_loja uuid, p_trava text default 'exigir_app_novo') returns boolean
@@ -138,6 +171,11 @@ begin
   return jsonb_build_object('success', true, 'loja', p_loja, 'trava', p_trava, 'ligada', p_ligada, 'antes', coalesce(v_antes, false));
 end $$;
 revoke all on function public.definir_trava_loja(uuid, text, boolean, text) from public, anon, authenticated;
+-- norte_admin_svc: papel de login da conexão do MCP "norte-admin" (a IA do dono; repositório norte-admin, sql/002_leitor.sql cria o papel só de
+-- leitura que ele assume). O EXECUTE abaixo existe para o painel Master do dono poder ligar/desligar a chave pelo norte-admin no futuro. Ele NÃO
+-- dá poder sozinho: a função recusa quem não traz um token de sessão Master (tipo admin) e quem não é supabase_admin/postgres (session_user).
+-- Hoje nada no norte-admin chama definir_trava_loja (conferido em 08/12/2026). Mantido de propósito, só quando o papel existe; remover é
+-- decisão do Joaquim junto com o norte-admin (a volta atrás da 213 dropa a função, então o grant some junto).
 do $$ begin
   if exists (select 1 from pg_roles where rolname = 'norte_admin_svc') then
     grant execute on function public.definir_trava_loja(uuid, text, boolean, text) to norte_admin_svc;
@@ -387,6 +425,30 @@ end;
 $$;
 revoke all on function public.create_order_v3(uuid, uuid, text, text, jsonb, text, text, uuid, text, text) from public;
 grant execute on function public.create_order_v3(uuid, uuid, text, text, jsonb, text, text, uuid, text, text) to anon, authenticated;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- EXECUTE explícito para a chave de serviço nos 9 invólucros novos. Hoje o service_role já recebe EXECUTE pelo privilégio padrão do esquema
+-- public (o mesmo que as versões de hoje tinham); deixar escrito faz a 213 não depender desse padrão. NÃO amplia nada para a chave anônima ou
+-- a autenticada (o service_role é outro papel, e as duas continuam com exatamente os grants acima).
+do $$
+declare f text;
+begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    foreach f in array array[
+      'public.toggle_service_fee_secure(uuid, boolean, text)',
+      'public.cancel_order_item_v2(uuid, uuid, text, text, text, text)',
+      'public.move_table_v2(uuid, uuid, uuid, text)',
+      'public.open_cash_shift_secure(uuid, uuid, numeric, text, text)',
+      'public.close_cash_shift_secure(uuid, numeric, jsonb, numeric, uuid, text)',
+      'public.close_table_orders_v2(uuid, text, jsonb, uuid, text)',
+      'public.close_table_orders_secure(uuid, text, jsonb)',
+      'public.create_order_secure(uuid, uuid, text, text, jsonb, text, text, text, text)',
+      'public.create_order_v3(uuid, uuid, text, text, jsonb, text, text, uuid, text, text)'
+    ] loop
+      execute format('grant execute on function %s to service_role', f);
+    end loop;
+  end if;
+end $$;
 
 notify pgrst, 'reload schema';
 commit;

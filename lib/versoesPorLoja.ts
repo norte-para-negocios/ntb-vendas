@@ -7,7 +7,10 @@ export interface InstanciaApp { store_id: string; machine: string; platform: str
 export type Situacao = 'atual' | 'atrasado' | 'desconhecida';
 export interface DispositivoVersao { maquina: string; plataforma: string; versao: string; visto: string; vistoHaMin: number | null; situacao: Situacao }
 // 'informado' = a loja tem aparelho Android que avisou a versão sozinho (ver aparelhosAndroid); senão vale a lista manual.
-export interface AndroidLoja { versao: string | null; confirmadoEm: string | null; situacao: Situacao | 'a_confirmar' | 'informado' }
+// `aviso` (só quando situacao = 'informado'): o app Android 1.0.54 NÃO informa a versão, então uma loja em que só alguns tablets informaram
+// continua "a confirmar" quanto aos demais. A tela mostra o aviso ao lado da lista de aparelhos.
+export interface AndroidLoja { versao: string | null; confirmadoEm: string | null; situacao: Situacao | 'a_confirmar' | 'informado'; aviso: string | null }
+export const AVISO_ANDROID_PARCIAL = 'a confirmar: só os aparelhos listados foram conferidos; o 1.0.54 não informa';
 export interface LojaPainel { id: string; nome: string; ativa: boolean; dispositivos: DispositivoVersao[]; aparelhosAndroid: DispositivoVersao[]; android: AndroidLoja; atrasados: number }
 export interface PainelVersoes { windowsMaisNova: string; androidMaisNova: string; lojas: LojaPainel[]; totalAtrasados: number; lojasComAtraso: number }
 
@@ -70,10 +73,10 @@ export function montarPainelVersoes(args: {
     // Android que avisou a versão sozinho vale mais que a lista manual; a manual só entra quando nenhum aparelho da loja avisou.
     const m = l.slug ? manual[l.slug] : undefined;
     const android: AndroidLoja = aparelhosAndroid.length
-      ? { versao: null, confirmadoEm: null, situacao: 'informado' }
+      ? { versao: null, confirmadoEm: null, situacao: 'informado', aviso: AVISO_ANDROID_PARCIAL }
       : m
-        ? { versao: m.versao, confirmadoEm: m.confirmadoEm, situacao: situacaoDe(m.versao, androidMaisNova) }
-        : { versao: null, confirmadoEm: null, situacao: 'a_confirmar' };
+        ? { versao: m.versao, confirmadoEm: m.confirmadoEm, situacao: situacaoDe(m.versao, androidMaisNova), aviso: null }
+        : { versao: null, confirmadoEm: null, situacao: 'a_confirmar', aviso: null };
     const atrasados = dispositivos.filter((d) => d.situacao === 'atrasado').length
       + aparelhosAndroid.filter((d) => d.situacao === 'atrasado').length + (android.situacao === 'atrasado' ? 1 : 0);
     return { id: l.id, nome: l.name, ativa: l.is_active !== false, dispositivos, aparelhosAndroid, android, atrasados };

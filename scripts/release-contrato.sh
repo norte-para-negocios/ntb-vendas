@@ -26,7 +26,7 @@ case "$CMD" in
       else if (!/^[0-9a-f]{40}$/.test(c.commit || "")) console.log("commit do contrato ausente ou inválido")
     ' "$ARQ" "$PLAT" "$VER")"
     [ -z "$ERRO" ] || { echo "  FALTA   contrato $PLAT $VER inválido ($ARQ): $ERRO"; exit 1; }
-    COMMIT="$(node -p 'require("./'"$ARQ"'").commit')"
+    COMMIT="$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).commit))' "$ARQ")" || { echo "  FALTA   contrato $PLAT $VER inválido ($ARQ): não consegui ler o commit"; exit 1; }
     git merge-base --is-ancestor "$COMMIT" HEAD 2>/dev/null || { echo "  FALTA   contrato $PLAT $VER inválido ($ARQ): commit ${COMMIT:0:7} não está no histórico do commit atual"; exit 1; }
     echo "  PASSOU  contrato $PLAT $VER ($ARQ, gravado no commit ${COMMIT:0:7})";;
   tag)
