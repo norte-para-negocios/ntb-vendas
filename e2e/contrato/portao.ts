@@ -23,6 +23,16 @@ export function lerVersoes(linhas: any[]): VersaoEmLoja[] {
   }
   return ordenar([...m.values()].map((v) => ({ ...v, lojas: [...v.lojas].sort((a, b) => a.localeCompare(b, 'pt')) })))
 }
+/** Arquivo de versões em loja: o objeto { geradoEm, fonte, versoes } do exportador, ou a lista solta antiga (fonte "desconhecida"). */
+export type ArquivoVersoes = { versoes: VersaoEmLoja[]; fonte: string; geradoEm: string | null }
+export function lerArquivoVersoes(conteudo: unknown): ArquivoVersoes {
+  if (Array.isArray(conteudo)) return { versoes: lerVersoes(conteudo), fonte: 'desconhecida', geradoEm: null }
+  if (conteudo && typeof conteudo === 'object' && Array.isArray((conteudo as any).versoes)) {
+    const c = conteudo as any
+    return { versoes: lerVersoes(c.versoes), fonte: String(c.fonte ?? 'desconhecida'), geradoEm: c.geradoEm ? String(c.geradoEm) : null }
+  }
+  throw new Error('arquivo de versões em loja: esperado { geradoEm, fonte, versoes: [...] } (gere com scripts/portao/exportar-versoes-em-loja.sh)')
+}
 const ordenar = (v: VersaoEmLoja[]) => v.sort((a, b) => a.plataforma.localeCompare(b.plataforma) || compararVersoes(a.versao, b.versao))
 
 /** Android: lista manual (loja -> versão confirmada) mais a versão mais nova publicada. */
@@ -39,6 +49,14 @@ export function versoesAndroid(manual: Record<string, { versao: string; confirma
 /** Nomes de arquivo possíveis do contrato da versão (dentro de contratos/). */
 export function caminhosDoContrato(v: VersaoEmLoja): string[] {
   return v.plataforma === 'windows' ? [`vendas-${v.versao}.json`] : [`android-${v.versao}.json`, `vendas-android-${v.versao}.json`]
+}
+
+/** Versão em loja (Windows ou Android) sem contrato gravado = achado que reprova: o portão não pode provar o que não conhece. */
+export function achadosSemContrato(versoes: VersaoEmLoja[], existe: (nomeDoArquivo: string) => boolean): Achado[] {
+  return versoes.filter((v) => !caminhosDoContrato(v).some(existe)).map((v) => ({
+    versao: v, roteiro: '-', i: -1, nome: '-', modo: 'nova' as Modo, categoria: 'sem_contrato' as Categoria,
+    detalhe: `falta ${caminhosDoContrato(v).map((f) => `contratos/${f}`).join(' ou ')}. Grave o contrato dessa versão (e2e/contrato/gravar.sh + montar.mts) ou tire-a da lista se nenhuma loja a usa mais`,
+  }))
 }
 
 // ---------- sessão aberta antes da migration ----------

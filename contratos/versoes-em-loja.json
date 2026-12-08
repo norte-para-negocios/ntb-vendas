@@ -1,5 +1,22 @@
-[
-  { "platform": "windows", "app_version": "1.2.121", "loja": "Joy" },
-  { "platform": "windows", "app_version": "1.2.121", "loja": "Sertão" },
-  { "platform": "windows", "app_version": "1.2.121", "loja": "ODARA" }
-]
+{
+  "geradoEm": "2026-12-07T00:00:00Z",
+  "fonte": "simulada",
+  "aviso": "ARQUIVO DE EXEMPLO, não veio de app_instances. A publicação real recusa fonte simulada. Gere o de verdade com scripts/portao/exportar-versoes-em-loja.sh.",
+  "versoes": [
+    {
+      "platform": "windows",
+      "app_version": "1.2.121",
+      "loja": "Joy"
+    },
+    {
+      "platform": "windows",
+      "app_version": "1.2.121",
+      "loja": "Sertão"
+    },
+    {
+      "platform": "windows",
+      "app_version": "1.2.121",
+      "loja": "ODARA"
+    }
+  ]
+}

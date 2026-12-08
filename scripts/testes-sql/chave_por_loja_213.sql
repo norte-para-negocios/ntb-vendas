@@ -4,6 +4,7 @@
 --   B) chave LIGADA só na loja s: as regras da 198 valem em s; a loja s2 segue como hoje.
 --   C) chave desligada de novo: volta ao normal na hora.
 --   D) quem liga e desliga: nunca a chave anônima, só Master ou conexão direta ao banco.
+--   E) papéis (anon, authenticated, service_role) nos 9 invólucros e nas _base; service_role só lê as tabelas da chave; histórico imutável e com DELETE registrado.
 begin;
 do $$
 declare
@@ -11,7 +12,7 @@ declare
   dono uuid; ger uuid; gar uuid; cx uuid; outro uuid; ger2 uuid; cx2 uuid;
   m1 uuid; m2 uuid; m3 uuid; m4 uuid; mx uuid; n1 uuid; n2 uuid;
   prod uuid; cat uuid; prod2 uuid; cat2 uuid; ped uuid; item uuid; turno uuid;
-  r jsonb; v_prova text; its jsonb; its2 jsonb; ok boolean;
+  r jsonb; v_prova text; its jsonb; its2 jsonb; ok boolean; f text; n_hist int;
 begin
   insert into stores (id, name, slug, config) values (s, 'T213', 't213', '{"modules":{"caixa":true}}'), (s2, 'T213b', 't213b', '{"modules":{"caixa":true}}');
   assert not _trava_ligada(s) and not _trava_ligada(s2), 'chave nasce desligada (sem linha)';
@@ -185,5 +186,43 @@ begin
   assert (r->>'success')::boolean and not _trava_ligada(s), 'D: conexão direta ao banco desliga';
   r := definir_trava_loja(s, 'outra_trava', true);
   assert not (r->>'success')::boolean, 'D: trava desconhecida recusa';
+
+  -- ================= E) papéis e histórico =================
+  foreach f in array array[
+    'public.toggle_service_fee_secure(uuid, boolean, text)', 'public.cancel_order_item_v2(uuid, uuid, text, text, text, text)',
+    'public.move_table_v2(uuid, uuid, uuid, text)', 'public.open_cash_shift_secure(uuid, uuid, numeric, text, text)',
+    'public.close_cash_shift_secure(uuid, numeric, jsonb, numeric, uuid, text)', 'public.close_table_orders_v2(uuid, text, jsonb, uuid, text)',
+    'public.close_table_orders_secure(uuid, text, jsonb)', 'public.create_order_secure(uuid, uuid, text, text, jsonb, text, text, text, text)',
+    'public.create_order_v3(uuid, uuid, text, text, jsonb, text, text, uuid, text, text)'] loop
+    assert has_function_privilege('anon', f, 'execute') and has_function_privilege('authenticated', f, 'execute'), 'E: o app (anon/authenticated) segue chamando ' || f;
+    assert has_function_privilege('service_role', f, 'execute'), 'E: service_role executa ' || f;
+  end loop;
+  foreach f in array array[
+    'public._toggle_service_fee_secure_base(uuid, boolean)', 'public._cancel_order_item_v2_base(uuid, uuid, text, text, text)',
+    'public._move_table_v2_base(uuid, uuid, uuid)', 'public._open_cash_shift_secure_base(uuid, uuid, numeric, text)',
+    'public._close_cash_shift_secure_213(uuid, numeric, jsonb, numeric, uuid)', 'public._close_table_orders_v2_base(uuid, text, jsonb, uuid, text)',
+    'public._close_table_orders_secure_base(uuid, text, jsonb)', 'public._create_order_secure_base(uuid, uuid, text, text, jsonb, text, text)',
+    'public._create_order_v3_base(uuid, uuid, text, text, jsonb, text, text, uuid)', 'public._trava_ligada(uuid, text)'] loop
+    assert not has_function_privilege('anon', f, 'execute') and not has_function_privilege('authenticated', f, 'execute'), 'E: corpo interno fechado para o app: ' || f;
+  end loop;
+  assert has_function_privilege('service_role', 'public.definir_trava_loja(uuid, text, boolean, text)', 'execute'), 'E: service_role chega ao definir_trava_loja (que confere o Master)';
+  -- service_role só lê as duas tabelas da chave
+  foreach f in array array['public.travas_loja', 'public.travas_loja_historico'] loop
+    assert has_table_privilege('service_role', f, 'select'), 'E: service_role lê ' || f;
+    assert not has_table_privilege('service_role', f, 'insert') and not has_table_privilege('service_role', f, 'update')
+       and not has_table_privilege('service_role', f, 'delete') and not has_table_privilege('service_role', f, 'truncate'), 'E: service_role não escreve em ' || f;
+  end loop;
+  assert not has_sequence_privilege('service_role', 'public.travas_loja_historico_id_seq', 'usage'), 'E: service_role não usa o sequence do histórico';
+  -- apagar a linha da trava (ou a loja inteira) fica no histórico como desligada
+  perform definir_trava_loja(s2, 'exigir_app_novo', true);
+  select count(*) into n_hist from travas_loja_historico where store_id = s2;
+  delete from travas_loja where store_id = s2 and trava = 'exigir_app_novo';
+  assert (select count(*) from travas_loja_historico where store_id = s2) = n_hist + 1, 'E: DELETE da trava é registrado';
+  assert (select not ligada_depois and ligada_antes from travas_loja_historico where store_id = s2 order by id desc limit 1), 'E: DELETE registra ligada -> desligada';
+  assert not _trava_ligada(s2), 'E: sem linha = desligada';
+  -- histórico imutável
+  begin update travas_loja_historico set por = 'x' where store_id = s2; assert false, 'E: update do histórico deveria falhar'; exception when insufficient_privilege then null; end;
+  begin delete from travas_loja_historico where store_id = s2; assert false, 'E: delete do histórico deveria falhar'; exception when insufficient_privilege then null; end;
+  begin truncate travas_loja_historico; assert false, 'E: truncate do histórico deveria falhar'; exception when insufficient_privilege then null; end;
 end $$;
 rollback;

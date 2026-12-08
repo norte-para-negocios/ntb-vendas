@@ -7,7 +7,8 @@
 # Depois de publicar e conferir, cria a tag local app-<v> (Windows) / android-<v> no commit do release. NUNCA dá push da tag:
 # o push (git push origin app-<v> android-<v>) é com o OK do Joaquim.
 # --ensaio: só confere o contrato e cria as tags com prefixo ensaio/ (sem rede, build, feed nem produção); --gravar chama
-# $RELEASE_GRAVADOR_CMD <plataforma> <versao> <arquivo> para gravar o contrato que faltar.
+# $RELEASE_GRAVADOR_CMD <plataforma> <versao> <arquivo> para gravar o contrato que faltar. RELEASE_GRAVADOR_CMD só vale com --ensaio (o release de
+# verdade recusa --gravar: grave o contrato antes com e2e/contrato/gravar.sh).
 set -u
 cd "$(dirname "$0")/.."
 REMOTE="root@185.193.66.240"
@@ -24,6 +25,7 @@ conferir_contratos() {
   for plat in windows android; do
     if [ "$plat" = windows ]; then [ "$WIN" = 1 ] || continue; ver="$VW"; else [ "$AND" = 1 ] || continue; ver="$VA"; fi
     if [ "$GRAVAR" = 1 ] && [ ! -f "$(scripts/release-contrato.sh arquivo "$plat" "$ver")" ]; then
+      [ "$ENSAIO" = 1 ] || falha "RELEASE_GRAVADOR_CMD só vale com --ensaio (comando livre no release de verdade). Grave o contrato antes com e2e/contrato/gravar.sh e rode o release de novo"
       [ -n "${RELEASE_GRAVADOR_CMD:-}" ] || falha "--gravar sem RELEASE_GRAVADOR_CMD (o gravador real é e2e/contrato/gravar.sh e precisa do app e do banco locais)"
       echo "  gravando contrato $plat $ver com: $RELEASE_GRAVADOR_CMD"
       $RELEASE_GRAVADOR_CMD "$plat" "$ver" "$(scripts/release-contrato.sh arquivo "$plat" "$ver")" || falha "gravador do contrato $plat $ver"

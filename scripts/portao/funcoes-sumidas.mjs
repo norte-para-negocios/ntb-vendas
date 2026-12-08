@@ -5,6 +5,11 @@
 //       Acha toda função (plpgsql ou sql) que chama outra função que não existe no banco.
 //       Caso real: close_cash_shift_v2 chama _close_cash_shift_secure_base, que sumiu quando a 198 foi desfeita.
 //
+//   node scripts/portao/funcoes-sumidas.mjs novas --db <url> --migration <arquivo.sql> [--volta <arquivo.sql>]
+//       O que a publicação usa: mede ANTES da migration, aplica, mede DEPOIS, volta (se houver plano) e reprova só o que a migration
+//       criou de NOVO. Defeito que já existia na cópia (ex.: close_cash_shift_v2 -> _close_cash_shift_secure_base) sai como AVISO.
+//       (O comando `funcoes` puro continua reprovando tudo, para quem quer a lista completa.)
+//
 //   node scripts/portao/funcoes-sumidas.mjs volta --db <url> --numero 212 [--migrations dir] [--rollbacks dir]
 //   node scripts/portao/funcoes-sumidas.mjs volta --db <url> --de 196 --ate 212
 //       Prova o plano de volta: tira uma foto das funções (definição completa) e das permissões (grants),
@@ -149,6 +154,20 @@ export function acharFuncoesSumidas(url) {
   return achados.sort((a, b) => (a.funcao + a.chama).localeCompare(b.funcao + b.chama));
 }
 
+const chaveAchado = (x) => `${x.funcao}|${x.chama}`;
+
+// Mede antes, aplica a migration, mede depois e volta. Devolve {antes, depois, novos}; o banco termina como começou (se há plano de volta).
+export function funcoesNovasDaMigration(url, migration, volta) {
+  exigirBancoLocal(url);
+  const antes = acharFuncoesSumidas(url);
+  psqlArquivo(url, migration);
+  let depois;
+  try { depois = acharFuncoesSumidas(url); }
+  finally { if (volta) psqlArquivo(url, volta); }
+  const conhecidos = new Set(antes.map(chaveAchado));
+  return { antes, depois, novos: depois.filter((x) => !conhecidos.has(chaveAchado(x))) };
+}
+
 // ---------- (b) plano de volta ----------
 
 const SQL_FUNCOES = `
@@ -238,14 +257,23 @@ function argumentos(argv) {
 function principal() {
   const a = argumentos(process.argv.slice(2));
   const cmd = a._[0];
-  const usar = () => { console.error('Uso: funcoes-sumidas.mjs funcoes --db <url> | volta --db <url> (--numero N | --de N --ate M) [--migrations dir] [--rollbacks dir]'); process.exit(2); };
-  if (!a.db || !['funcoes', 'volta'].includes(cmd)) usar();
+  const usar = () => { console.error('Uso: funcoes-sumidas.mjs funcoes --db <url> | novas --db <url> --migration <arq> [--volta <arq>] | volta --db <url> (--numero N | --de N --ate M) [--migrations dir] [--rollbacks dir]'); process.exit(2); };
+  if (!a.db || !['funcoes', 'volta', 'novas'].includes(cmd)) usar();
   try { exigirBancoLocal(a.db); } catch (e) { console.error(e.message); process.exit(2); }
   if (cmd === 'funcoes') {
     const achados = acharFuncoesSumidas(a.db);
     if (!achados.length) { console.log('PASSOU: nenhuma função chama função que não existe.'); return; }
     console.log('REPROVOU: função chamando função que não existe:');
     for (const x of achados) console.log(`  ${x.funcao} chama ${x.chama}, que não existe no banco`);
+    process.exit(1);
+  }
+  if (cmd === 'novas') {
+    if (!a.migration || !existsSync(a.migration) || (a.volta && !existsSync(a.volta))) usar();
+    const r = funcoesNovasDaMigration(a.db, a.migration, a.volta);
+    for (const x of r.antes) console.log(`  AVISO (já existia antes da migration, fora do veredito): ${x.funcao} chama ${x.chama}, que não existe no banco`);
+    if (!r.novos.length) { console.log(`PASSOU: a migration não criou nenhuma função chamando função que não existe (${r.antes.length} defeito(s) já existiam antes).`); return; }
+    console.log('REPROVOU: a migration criou função chamando função que não existe:');
+    for (const x of r.novos) console.log(`  ${x.funcao} chama ${x.chama}, que não existe no banco`);
     process.exit(1);
   }
   if (a.numero == null && !(a.de != null && a.ate != null)) usar();

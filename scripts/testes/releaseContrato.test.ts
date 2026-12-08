@@ -106,3 +106,22 @@ test('release real (sem --ensaio) em repo sem contrato recusa antes de qualquer 
   assert.match(o.stdout, /contrato/i)
   assert.doesNotMatch(o.stdout, /== 3\. Versões/) // nem chegou na parte que consulta o feed
 })
+
+test('achado L7: RELEASE_GRAVADOR_CMD só vale com --ensaio (release de verdade recusa antes de rodar qualquer comando)', () => {
+  const r = repo()
+  fs.writeFileSync(path.join(r.d, 'grava.sh'), '#!/usr/bin/env bash\ntouch rodou.txt\n', { mode: 0o755 })
+  const o = spawnSync('bash', ['scripts/release-apps.sh', '--gravar'], { cwd: r.d, encoding: 'utf8', env: { ...process.env, RELEASE_GRAVADOR_CMD: './grava.sh' } })
+  assert.notEqual(o.status, 0)
+  assert.match(o.stdout, /só vale com --ensaio/)
+  assert.ok(!fs.existsSync(path.join(r.d, 'rodou.txt')), 'o comando não pode ter rodado')
+})
+
+test('achado L6: o caminho do contrato entra por argv, nunca interpolado em código JS (nome com aspas e parênteses)', () => {
+  const r = repo()
+  const ver = '9.9.9");process.exit(7);("'
+  const arq = `vendas-${ver}.json`
+  fs.writeFileSync(path.join(r.d, 'contratos', arq), JSON.stringify({ versao: 1, plataforma: 'windows', appVersao: ver, commit: r.sha }))
+  const o = spawnSync('bash', ['scripts/release-contrato.sh', 'conferir', 'windows', ver], { cwd: r.d, encoding: 'utf8' })
+  assert.equal(o.status, 0, o.stdout + o.stderr)
+  assert.match(o.stdout, /PASSOU/)
+})

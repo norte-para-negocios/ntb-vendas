@@ -16,8 +16,8 @@ import { lerEnvLocal, valorEnv } from '../robo/base.ts'
 import { segredosDosLogins } from './gravador.ts'
 import { executar, type Ambiente } from './executor.ts'
 import {
-  lerVersoes, versoesAndroid, caminhosDoContrato, pontoDeCorte, chamadasComSessaoAntiga, assinaturasDoContrato, avaliarAssinatura,
-  montarRelatorio, numeroDaMigration, extrairPlanoDeVolta, type Achado, type LinhaPg, type VersaoEmLoja, type Modo,
+  lerArquivoVersoes, versoesAndroid, caminhosDoContrato, pontoDeCorte, chamadasComSessaoAntiga, assinaturasDoContrato, avaliarAssinatura,
+  montarRelatorio, achadosSemContrato, numeroDaMigration, extrairPlanoDeVolta, type Achado, type LinhaPg, type VersaoEmLoja, type Modo,
 } from './portao.ts'
 import { ANDROID_MANUAL, ANDROID_MAIS_NOVA } from '../../lib/versoes-android-manual.ts'
 
@@ -54,7 +54,11 @@ if (outros.length) recusa(`outro robô está usando o banco local (restaurar em 
 // ---------- versões em loja ----------
 const arquivoVersoes = path.resolve(arg('versoes') ?? path.join(RAIZ, 'contratos', 'versoes-em-loja.json'))
 if (!fs.existsSync(arquivoVersoes)) recusa(`lista de versões em loja não encontrada: ${arquivoVersoes} (formato de app_instances: [{"platform":"windows","app_version":"1.2.121","loja":"Joy"}])`)
-const versoes: VersaoEmLoja[] = lerVersoes(JSON.parse(fs.readFileSync(arquivoVersoes, 'utf8')))
+const lista = lerArquivoVersoes(JSON.parse(fs.readFileSync(arquivoVersoes, 'utf8')))
+const versoes: VersaoEmLoja[] = lista.versoes
+// A lista simulada serve só para provar o portão; quem publica de verdade (scripts/publicar-migration.sh) recusa qualquer fonte que não seja app_instances.
+if (lista.fonte !== 'app_instances') console.log(`AVISO: lista de versões em loja com fonte "${lista.fonte}"${lista.geradoEm ? ` (gerada em ${lista.geradoEm})` : ''}: NÃO vale para publicar. Gere a de verdade com scripts/portao/exportar-versoes-em-loja.sh.`)
+else if (lista.geradoEm) console.log(`Versões em loja: fonte app_instances, gerada em ${lista.geradoEm}`)
 const modoAndroid = arg('android') ?? 'manual'
 if (modoAndroid === 'manual') versoes.push(...versoesAndroid(ANDROID_MANUAL, ANDROID_MAIS_NOVA).filter((a) => !versoes.some((v) => v.plataforma === 'android' && v.versao === a.versao)))
 else if (modoAndroid !== 'nenhum') recusa('--android aceita manual ou nenhum')
@@ -87,14 +91,13 @@ function catalogo(nomes: string[]): LinhaPg[] {
 type Roteiro = { rotulo: string; chamadas: Chamada[] }
 const achados: Achado[] = []
 const contratos: { v: VersaoEmLoja; roteiros: Roteiro[] }[] = []
+const existeContrato = (f: string) => fs.existsSync(path.join(RAIZ, 'contratos', f))
+const semContrato = achadosSemContrato(versoes, existeContrato)
+if (flag('permitir-sem-contrato')) for (const a of semContrato) console.log(`AVISO: ${a.versao.plataforma} ${a.versao.versao} sem contrato; NÃO foi provada. (${a.detalhe})`)
+else achados.push(...semContrato)
 for (const v of versoes) {
   const achou = caminhosDoContrato(v).map((f) => path.join(RAIZ, 'contratos', f)).find((f) => fs.existsSync(f))
-  if (!achou) {
-    const esperado = caminhosDoContrato(v).map((f) => `contratos/${f}`).join(' ou ')
-    if (flag('permitir-sem-contrato')) console.log(`AVISO: ${v.plataforma} ${v.versao} sem contrato (${esperado}); NÃO foi provada.`)
-    else achados.push({ versao: v, roteiro: '-', i: -1, nome: '-', modo: 'nova', categoria: 'sem_contrato', detalhe: `falta ${esperado}. Grave o contrato dessa versão (e2e/contrato/gravar.sh + montar.mts) ou tire-a da lista se nenhuma loja a usa mais` })
-    continue
-  }
+  if (!achou) continue
   const c = JSON.parse(fs.readFileSync(achou, 'utf8'))
   contratos.push({ v, roteiros: (c.roteiros as Roteiro[]).filter((r) => !arg('so') || r.rotulo === arg('so')) })
 }

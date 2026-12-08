@@ -1,6 +1,6 @@
 // rodar com: npx tsx scripts/testes/versoesPorLoja.test.ts
 import assert from 'node:assert/strict';
-import { compararVersoes, montarPainelVersoes } from '../../lib/versoesPorLoja';
+import { AVISO_ANDROID_PARCIAL, compararVersoes, montarPainelVersoes } from '../../lib/versoesPorLoja';
 import { ANDROID_MAIS_NOVA, ANDROID_MANUAL, WINDOWS_PISO_CONHECIDO } from '../../lib/versoes-android-manual';
 
 // semver numérico, não texto: 1.2.121 > 1.2.99
@@ -102,12 +102,16 @@ assert.ok(p3.lojas.find((l) => l.id === 'joy')!.dispositivos.every((d) => d.situ
   assert.equal(j.aparelhosAndroid[1].vistoHaMin, 2);
   // o que o aparelho informa vale mais que a lista manual: a manual (1.0.10, atrasada) é ignorada nessa loja
   assert.equal(j.android.situacao, 'informado');
+  // achado 4: só parte dos tablets informa (o 1.0.54 não informa): o aviso "a confirmar" continua, com o texto combinado
+  assert.equal(j.android.aviso, AVISO_ANDROID_PARCIAL);
+  assert.equal(AVISO_ANDROID_PARCIAL, 'a confirmar: só os aparelhos listados foram conferidos; o 1.0.54 não informa');
   assert.equal(j.atrasados, 1);
   // loja sem Android registrado continua usando a lista manual como alternativa
   const o = pa.lojas.find((l) => l.id === 'odara')!;
   assert.equal(o.aparelhosAndroid.length, 0);
   assert.equal(o.android.situacao, 'atual');
   assert.equal(o.android.versao, '1.0.54');
+  assert.equal(o.android.aviso, null, 'sem aparelho informando, vale a lista manual: sem o aviso de parcial');
   // sem nada: a confirmar
   assert.equal(pa.lojas.find((l) => l.id === 'vazia')!.android.situacao, 'a_confirmar');
   assert.equal(pa.androidMaisNova, '1.0.54');
