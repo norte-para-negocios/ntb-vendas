@@ -110,25 +110,25 @@ const sha = (f: string) => createHash('sha256').update(readFileSync(f)).digest('
   console.log('publicar: ensaio sem comandos não toca produção: ok');
 }
 
-// 6) deploy: recusa commit sem PASSOU; aceita com recibo do mesmo commit; recusa migration sem recibo
+// 6) deploy: recusa commit sem PASSOU; aceita com recibo do mesmo commit; recusa migration sem recibo (a base é o próprio commit: o teste não depende das migrations novas do repositório)
 {
   const c = cenario();
   const commit = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: RAIZ, encoding: 'utf8' }).stdout.trim();
   const envD = { ...c.env, PASSOU_DIR: c.passou } as NodeJS.ProcessEnv;
-  const sem = rodar(EXIGIR, ['--commit', commit], envD);
+  const sem = rodar(EXIGIR, ['--commit', commit, '--base', commit], envD);
   assert.equal(sem.status, 1, sem.stdout + sem.stderr);
   assert.match(sem.stdout + sem.stderr, /sem PASSOU/);
 
   mkdirSync(c.passou, { recursive: true });
   writeFileSync(join(c.passou, `deploy-${commit}.passou.json`), JSON.stringify({ tipo: 'deploy', commit, passou: true, parcial: false }));
-  const com = rodar(EXIGIR, ['--commit', commit], envD);
+  const com = rodar(EXIGIR, ['--commit', commit, '--base', commit], envD);
   assert.equal(com.status, 0, com.stdout + com.stderr);
 
-  const outro = rodar(EXIGIR, ['--commit', 'a'.repeat(40)], envD);
+  const outro = rodar(EXIGIR, ['--commit', 'a'.repeat(40), '--base', commit], envD);
   assert.equal(outro.status, 1, 'recibo de outro commit não vale');
 
   writeFileSync(join(c.passou, `deploy-${commit}.passou.json`), JSON.stringify({ tipo: 'deploy', commit, passou: true, parcial: true }));
-  assert.equal(rodar(EXIGIR, ['--commit', commit], envD).status, 1, 'execução parcial não vale');
+  assert.equal(rodar(EXIGIR, ['--commit', commit, '--base', commit], envD).status, 1, 'execução parcial não vale');
   console.log('exigir-passou: deploy sem PASSOU recusado: ok');
 }
 

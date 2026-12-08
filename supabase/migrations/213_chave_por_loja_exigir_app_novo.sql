@@ -25,8 +25,10 @@
 --  Por dentro (mesma técnica da 198, mas com a chave): a função de hoje vira `_<nome>_base` (corpo intacto, sem acesso da chave anônima) e
 --  o nome público passa a ser um invólucro que lê a chave. Quem tinha 2 assinaturas (a de hoje e a nova com p_token) fica só com a nova,
 --  que aceita a chamada antiga pelos argumentos com valor padrão.
---  Efeito colateral BOM, a conferir: close_cash_shift_v2 (205) chama `_close_cash_shift_secure_base`, que não existe na produção desde que a 198
---  foi desfeita (fechar caixa pelo web falha). Esta migration cria essa função (o corpo de hoje de close_cash_shift_secure), e o fechamento pelo web volta a funcionar.
+--  ATENÇÃO, de propósito: o corpo de hoje de close_cash_shift_secure vira `_close_cash_shift_secure_213`, e NÃO `_close_cash_shift_secure_213`.
+--  close_cash_shift_v2 (205) chama `_close_cash_shift_secure_213`, que não existe na produção desde que a 198 foi desfeita (fechar caixa pelo web
+--  falha hoje). Criar essa função aqui consertaria o fechamento, mas MUDARIA o que o app responde (o portão acusa), e esta migration não pode mudar nada
+--  com a chave desligada. O conserto do fechamento é uma entrega à parte (plano do portão, passo 1).
 --
 --  NÃO aplicada na produção. Cópia local: scripts/local/local.sh, banco ntb_vendas em 127.0.0.1:54430.
 --  Volta atrás: supabase/rollbacks/213_voltar.sql (devolve cada função ao corpo de hoje e apaga a chave e o histórico).
@@ -251,15 +253,15 @@ end $$;
 revoke all on function public.open_cash_shift_secure(uuid, uuid, numeric, text, text) from public;
 grant execute on function public.open_cash_shift_secure(uuid, uuid, numeric, text, text) to anon, authenticated;
 
-alter function public.close_cash_shift_secure(uuid, numeric, jsonb, numeric, uuid) rename to _close_cash_shift_secure_base;
-revoke all on function public._close_cash_shift_secure_base(uuid, numeric, jsonb, numeric, uuid) from public, anon, authenticated;
+alter function public.close_cash_shift_secure(uuid, numeric, jsonb, numeric, uuid) rename to _close_cash_shift_secure_213;
+revoke all on function public._close_cash_shift_secure_213(uuid, numeric, jsonb, numeric, uuid) from public, anon, authenticated;
 create or replace function public.close_cash_shift_secure(p_shift_id uuid, p_closing_counted_cash numeric, p_closing_cash_breakdown jsonb default null, p_max_tolerance numeric default null, p_approved_by_user_id uuid default null, p_token text default null)
 returns jsonb language plpgsql security definer set search_path to 'public' as $$
 declare sh cash_shifts%rowtype; a jsonb;
 begin
   select * into sh from cash_shifts where id = p_shift_id;
   if not found or not _trava_ligada(sh.store_id) then
-    return _close_cash_shift_secure_base(p_shift_id, p_closing_counted_cash, p_closing_cash_breakdown, p_max_tolerance, p_approved_by_user_id);
+    return _close_cash_shift_secure_213(p_shift_id, p_closing_counted_cash, p_closing_cash_breakdown, p_max_tolerance, p_approved_by_user_id);
   end if;
   a := _sessao_ator(p_token, sh.store_id);
   if not _ator_ok(a) then return jsonb_build_object('success', false, 'message', 'Sessão vencida. Saia e entre de novo.'); end if;
@@ -267,7 +269,7 @@ begin
   if not (_ator_dono(a) or a->>'role' = 'manager' or (sh.operator_user_id is not null and sh.operator_user_id = (a->>'user_id')::uuid)) then
     return jsonb_build_object('success', false, 'message', 'Sem permissão: só quem abriu o turno, o gerente ou o dono fecha o caixa.');
   end if;
-  return _close_cash_shift_secure_base(p_shift_id, p_closing_counted_cash, p_closing_cash_breakdown, p_max_tolerance, p_approved_by_user_id);
+  return _close_cash_shift_secure_213(p_shift_id, p_closing_counted_cash, p_closing_cash_breakdown, p_max_tolerance, p_approved_by_user_id);
 end $$;
 revoke all on function public.close_cash_shift_secure(uuid, numeric, jsonb, numeric, uuid, text) from public;
 grant execute on function public.close_cash_shift_secure(uuid, numeric, jsonb, numeric, uuid, text) to anon, authenticated;

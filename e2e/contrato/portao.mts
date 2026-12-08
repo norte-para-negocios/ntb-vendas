@@ -1,6 +1,6 @@
 // PORTÃO DE MIGRATION (ticket 04): antes de qualquer migration ir para a produção, prova que o app que está na loja continua fazendo tudo igual.
 //   npx tsx e2e/contrato/portao.mts <migration.sql> [--versoes=contratos/versoes-em-loja.json] [--android=manual|nenhum] [--volta[=arquivo.sql]]
-//        [--so=<rotulo>] [--sem-antiga] [--permitir-sem-contrato] [--estrito-valor] [--relatorio=arquivo.json]
+//        [--so=<rotulo>] [--sem-antiga] [--sem-app-antigo] [--permitir-sem-contrato] [--estrito-valor] [--relatorio=arquivo.json]
 // Para cada versão em loja (Windows: lista no formato de app_instances; Android: lib/versoes-android-manual.ts) e cada roteiro do contrato dela:
 //   1) sessão nova: restaura o banco de hoje, aplica a migration e repete TODAS as chamadas;
 //   2) sessão antiga: restaura, repete o começo (os logins), aplica a migration e repete o resto com as sessões abertas antes dela;
@@ -148,6 +148,13 @@ for (const { v, roteiros } of contratos) {
         registrar(v, r.rotulo, 'antiga', resto.filter((x) => antigas.has(x.i)))
         console.log(`  ${v.plataforma} ${v.versao} | ${r.rotulo} | sessão aberta antes da migration: ${resto.filter((x) => antigas.has(x.i) && x.diag.tipo !== 'quebrou').length}/${[...antigas].filter((i) => resto.some((x) => x.i === i)).length} iguais (corte na chamada #${corte})`)
       }
+    }
+    // 2b) aparelho que ainda está no app ANTERIOR (nunca manda p_token/p_prova): só faz as chamadas de reserva, sem token. É o caso da 198 de 01/12.
+    if (!flag('sem-app-antigo')) {
+      banco('restaurar'); banco('aplicar', migration)
+      const ant = await executar(cs, 0, cs.length, [], { ...amb, appAntigo: true })
+      chamadasTotal += ant.length; registrar(v, r.rotulo, 'app_antigo', ant)
+      console.log(`  ${v.plataforma} ${v.versao} | ${r.rotulo} | aparelho no app anterior (sem token): ${ant.filter((x) => x.diag.tipo !== 'quebrou').length}/${ant.length} iguais`)
     }
     // 3) plano de volta
     if (arqVolta) {

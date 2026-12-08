@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import type { Chamada } from './contrato.ts'
 import {
   lerVersoes, versoesAndroid, caminhosDoContrato, pontoDeCorte, chamadasComSessaoAntiga, avaliarAssinatura, assinaturasDoContrato,
-  diagnosticar, fallbackSuperado, rotuloDoFluxo, montarRelatorio, numeroDaMigration, extrairPlanoDeVolta, type Achado, type LinhaPg,
+  diagnosticar, fallbackSuperado, tentativaDeAppNovo, rotuloDoFluxo, montarRelatorio, numeroDaMigration, extrairPlanoDeVolta, type Achado, type LinhaPg,
 } from './portao.ts'
 
 const chamada = (o: Partial<Chamada> & { nome: string }): Chamada => ({
@@ -145,8 +145,23 @@ test('fallbackSuperado: a nova funcionava (404 gravado -> agora responde) e a ch
   assert.equal(fallbackSuperado(nova, chamada({ i: 658, nome: 'outra', args: { p_store_id: 'a' } })), false)
   assert.equal(fallbackSuperado(nova, chamada({ i: 658, nome: 'open_cash_shift_secure', args: { p_store_id: 'a', p_extra: 1 } })), false)
   assert.equal(fallbackSuperado({ ...nova, status: 200, erro: undefined }, reserva), false)
-  // só a chamada imediatamente seguinte
-  assert.equal(fallbackSuperado(nova, { ...reserva, i: 660 }), false)
+  // reserva com OUTRO nome: o app tenta create_order_v3 (reenvio sem duplicar) e, se não existe, cai em create_order_secure
+  const v3 = chamada({ i: 185, nome: 'create_order_v3', status: 404, erro: { codigo: 'PGRST202', mensagem: 'x' }, args: { p_table_id: 'a', p_client_request_id: 'r', p_token: 't', p_prova: 'p' } })
+  assert.equal(fallbackSuperado(v3, chamada({ i: 186, nome: 'create_order_secure', args: { p_table_id: 'a' } })), true)
+  assert.equal(fallbackSuperado(v3, chamada({ i: 186, nome: 'cancel_order_item_v2', args: { p_table_id: 'a' } })), false)
+  // só dentro da janela
+  assert.equal(fallbackSuperado(nova, { ...reserva, i: 670 }), false)
+  assert.equal(fallbackSuperado(nova, { ...reserva, i: 663 }), true) // o app lê outras coisas entre a nova e a de reserva
+  assert.equal(fallbackSuperado(nova, { ...reserva, args: { p_store_id: 'outra', p_notes: 'n' } }), false) // outro valor: é outra chamada
+})
+
+test('tentativaDeAppNovo: a chamada gravada como 404 que tem reserva logo depois é do app novo; o app antigo só faz a reserva', () => {
+  const nova = chamada({ i: 10, nome: 'toggle_service_fee_secure', status: 404, erro: { codigo: 'PGRST202', mensagem: 'x' }, args: { p_table_id: 'a', p_token: 't' } })
+  const reserva = chamada({ i: 11, nome: 'toggle_service_fee_secure', args: { p_table_id: 'a' } })
+  assert.equal(tentativaDeAppNovo([nova, reserva], nova), true)
+  assert.equal(tentativaDeAppNovo([nova, reserva], reserva), false)
+  // sem reserva depois (ex.: close_cash_shift_v2 que falha hoje): o app antigo também a faz
+  assert.equal(tentativaDeAppNovo([nova], nova), false)
 })
 
 // ---------- relatório ----------

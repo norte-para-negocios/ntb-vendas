@@ -1,10 +1,10 @@
 // Executor de chamadas do contrato contra a API da CÓPIA LOCAL (127.0.0.1:54431): o mesmo ofício do repetir.mts, mas como função, em fatias [de, ate)
 // e devolvendo o diagnóstico de cada chamada. Só chave anon (é a que o app usa). Nunca fala com outro endereço.
 import { comparar, hashValor, resolverArgs, type Chamada } from './contrato.ts'
-import { diagnosticar, fallbackSuperado, type Diagnostico } from './portao.ts'
+import { diagnosticar, fallbackSuperado, tentativaDeAppNovo, JANELA_RESERVA, type Diagnostico } from './portao.ts'
 import { ORIGEM_API_LOCAL } from '../robo/base.ts'
 
-export type Ambiente = { anon: string; marcaParaValor: Record<string, string>; estrito?: boolean; chavesNovas?: boolean }
+export type Ambiente = { anon: string; marcaParaValor: Record<string, string>; estrito?: boolean; chavesNovas?: boolean; appAntigo?: boolean /* aparelho no app anterior: só faz as chamadas de reserva, sem token */ }
 export type Resultado = { i: number; nome: string; status: number; resposta: unknown; difs: string[]; diag: Diagnostico }
 
 function urlDe(c: Chamada, respostas: unknown[], rev: Record<string, string>): string {
@@ -20,8 +20,9 @@ export async function executar(chamadas: Chamada[], de: number, ate: number, res
   const out: Resultado[] = []
   let melhorou: Chamada | null = null // a chamada nova que agora responde: a de reserva logo depois não seria feita pelo app
   for (const c of chamadas.slice(de, ate)) {
-    if (melhorou && fallbackSuperado(melhorou, c)) { respostas[c.i] = respostas[melhorou.i]; melhorou = null; continue }
-    melhorou = null
+    if (amb.appAntigo && tentativaDeAppNovo(chamadas, c)) { respostas[c.i] = undefined; continue }
+    if (!amb.appAntigo && melhorou && fallbackSuperado(melhorou, c)) { respostas[c.i] = respostas[melhorou.i]; melhorou = null; continue }
+    if (melhorou && c.i > melhorou.i + JANELA_RESERVA) melhorou = null
     if (!c.repetir || c.auth !== 'anon') { respostas[c.i] = undefined; continue }
     const headers: Record<string, string> = { apikey: amb.anon, Authorization: `Bearer ${amb.anon}`, ...c.cabecalhos }
     const init: RequestInit = { method: c.metodo, headers }

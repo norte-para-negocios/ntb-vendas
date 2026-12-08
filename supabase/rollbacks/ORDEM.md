@@ -10,7 +10,7 @@ Todas rodam em `begin ... commit`, não apagam pedido, venda nem pagamento. Roda
 
 | Ordem | Arquivo | Desfaz | Depende de (precisa já ter voltado) | O que perde ao voltar |
 |---|---|---|---|---|
-| 0 | `213_voltar.sql` | chave por loja `exigir_app_novo` e a 198 refeita (invólucros lendo a chave) | nada | apaga `travas_loja` e `travas_loja_historico`; cria de volta o estado de antes (close_cash_shift_v2 volta a chamar função inexistente, como na produção de hoje) |
+| 0 | `213_voltar.sql` | chave por loja `exigir_app_novo` e a 198 refeita (invólucros lendo a chave) | nada | apaga `travas_loja` e `travas_loja_historico`; devolve cada função ao corpo de antes |
 | 1 | `212_voltar.sql` | maquininhas da loja só com sessão de gestão (`update_store_maquininhas_secure`) | nada | caixa e cozinha com sessão voltam a poder mudar as maquininhas da loja (corpo da 195) |
 | 2 | `211_voltar.sql` | rótulo do modo Aberto explícito (`p_modo_aberto`) | nada | o rótulo "Pedido pelo modo Aberto" volta a valer para qualquer nome vazio; o app novo sem a função de 6 argumentos repete a chamada sem o argumento |
 | 3 | `210_voltar.sql` | pré-filtro de datas do histórico de vendas | 211 | volta a varrer a loja inteira a cada chamada (mais lento, mesmo resultado) |

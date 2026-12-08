@@ -80,10 +80,8 @@ async function rodada(L: Loja, novo: boolean, esperaPassar: boolean, rotulo: str
   verifica('abrir caixa (open_cash_shift_secure)', ab)
   const turno = ab.corpo?.id ?? sql(`select id from cash_shifts where store_id = '${L.id}' and status = 'open' limit 1`)
   if (turno) {
-    const fe = novo
-      ? await rpc('close_cash_shift_v2', { p_shift_id: turno, p_closing_counted_cash: 50, p_closing_cash_breakdown: null, p_max_tolerance: 100, p_aprovacao: null, ...nova(L.cx) })
-      : await rpc('close_cash_shift_secure', { p_shift_id: turno, p_closing_counted_cash: 50, p_closing_cash_breakdown: null, p_max_tolerance: 100, p_approved_by_user_id: null })
-    verifica(novo ? 'fechar caixa (close_cash_shift_v2, como o app novo)' : 'fechar caixa (close_cash_shift_secure, como o app antigo)', fe)
+    const fe = await rpc('close_cash_shift_secure', { p_shift_id: turno, p_closing_counted_cash: 50, p_closing_cash_breakdown: null, p_max_tolerance: 100, p_approved_by_user_id: null, ...(novo ? nova(L.cx) : {}) })
+    verifica(`fechar caixa (close_cash_shift_secure, ${novo ? 'com token' : 'sem token'})`, fe)
     sql(`update cash_shifts set status = 'closed', closed_at = now() where id = '${turno}' and status = 'open'`)
   }
   // libera as mesas para a próxima rodada

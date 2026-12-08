@@ -62,8 +62,8 @@ begin
   turno := (r->>'id')::uuid;
   r := close_cash_shift_secure(turno, 50, null, 100, null, 'tk213gar');
   assert (r->>'success')::boolean, 'A: fechar turno com token qualquer: ' || r::text;
-  -- close_cash_shift_v2 (205) volta a achar a base
-  assert to_regprocedure('public._close_cash_shift_secure_base(uuid,numeric,jsonb,numeric,uuid)') is not null, 'A: base do fechamento existe (conserta close_cash_shift_v2)';
+  -- a 213 NÃO conserta close_cash_shift_v2 (não pode mudar nada com a chave desligada)
+  assert to_regprocedure('public._close_cash_shift_secure_base(uuid,numeric,jsonb,numeric,uuid)') is null, 'A: a 213 não cria _close_cash_shift_secure_base (estado de hoje preservado)';
 
   insert into orders (store_id, table_id, order_type, status) values (s, m3, 'table', 'pending') returning id into ped;
   insert into order_items (order_id, product_id, quantity, status, price_at_time, store_id) values (ped, prod, 1, 'pending', 10, s);

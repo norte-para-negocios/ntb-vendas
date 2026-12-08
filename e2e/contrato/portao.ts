@@ -134,14 +134,26 @@ export function diagnosticar(c: Chamada, obtido: { status: number; resposta: unk
   return { tipo: 'quebrou', categoria: 'formato', detalhe: difs.slice(0, 3).join('; ').slice(0, 220) }
 }
 
+/** Reservas que o app faz com OUTRA função (lib/api.ts, createOrder): reenvio sem duplicar (v3) e, se não existe, a de sempre. */
+const RESERVA_COM_OUTRO_NOME: Record<string, string> = { create_order_v3: 'create_order_secure' }
+
 /** O contrato guarda o app tentando a função nova (404 na gravação) e, em seguida, a antiga sem p_token/p_prova (caminho de reserva, ver rpcComSessao).
  *  Quando a migration faz a nova responder, o app real NÃO manda a de reserva; repeti-la seria uma chamada que o app não faria (ex.: abrir o caixa 2 vezes).
- *  Só a chamada imediatamente seguinte, da mesma função, sem nenhum argumento que a nova não mandava. */
+ *  Só a chamada de reserva (mesma função, ou a de RESERVA_COM_OUTRO_NOME) dentro das próximas JANELA_RESERVA chamadas do roteiro (o app lê outras coisas no meio),
+ *  sem nenhum argumento que a nova não mandava e com o mesmo valor nos que as duas mandam. */
+export const JANELA_RESERVA = 12
 export function fallbackSuperado(anterior: Chamada, c: Chamada): boolean {
-  if (anterior.tipo !== 'rpc' || c.tipo !== 'rpc' || c.nome !== anterior.nome || c.i !== anterior.i + 1) return false
+  if (anterior.tipo !== 'rpc' || c.tipo !== 'rpc' || c.i <= anterior.i || c.i > anterior.i + JANELA_RESERVA) return false
+  if (c.nome !== anterior.nome && RESERVA_COM_OUTRO_NOME[anterior.nome] !== c.nome) return false
   if (!anterior.erro || !FALTANDO.includes(anterior.erro.codigo)) return false
   const nova = new Set(Object.keys(anterior.args ?? {}))
-  return Object.keys(c.args ?? {}).every((k) => nova.has(k))
+  return Object.entries(c.args ?? {}).every(([k, v]) => nova.has(k) && JSON.stringify((anterior.args ?? {})[k]) === JSON.stringify(v))
+}
+
+/** Simula um aparelho que ainda está no app ANTERIOR (sem p_token/p_prova): ele nunca faz a tentativa nova que o contrato gravou como 404
+ *  (quando existe a chamada de reserva logo depois); faz só a reserva, sem token. */
+export function tentativaDeAppNovo(todas: Chamada[], c: Chamada): boolean {
+  return todas.some((d) => fallbackSuperado(c, d))
 }
 
 // ---------- relatório ----------
@@ -159,7 +171,7 @@ const TITULO: Record<Categoria, string> = {
   recusa_nova: 'o servidor passou a recusar ("Sessão vencida", "sem permissão" ou "função não existe")', formato: 'a resposta mudou de formato',
   status: 'a resposta mudou de status', sem_contrato: 'sem contrato gravado dessa versão (não dá para provar)',
 }
-export type Modo = 'nova' | 'antiga' | 'volta' | 'catalogo'
+export type Modo = 'nova' | 'antiga' | 'volta' | 'catalogo' | 'app_antigo'
 export type Achado = { versao: VersaoEmLoja; roteiro: string; i: number; nome: string; modo: Modo; categoria: Categoria; detalhe: string }
 export type Contexto = { migration: string; versoes: VersaoEmLoja[]; chamadas: number; comSessaoAntiga: number; melhoras: number; voltaTestada: boolean }
 const nomeVersao = (v: VersaoEmLoja) => `${v.plataforma === 'windows' ? 'Windows' : 'Android'} ${v.versao}${v.lojas.length ? ` (${v.lojas.join(', ')})` : ''}`
@@ -186,7 +198,7 @@ export function montarRelatorio(achados: Achado[], ctx: Contexto): { passou: boo
       const antigas = g.filter((x) => x.modo === 'antiga').length
       L.push(`  - ${rotuloDoFluxo(a0.nome)} (${a0.nome}): ${TITULO[a0.categoria]}: ${g.length} ${g.length === 1 ? 'chamada' : 'chamadas'}${antigas ? `, ${antigas} com sessão aberta antes da migration` : ''}`)
       const ex = g.find((x) => x.modo === 'antiga') ?? g[0]
-      L.push(`      ex.: chamada #${ex.i} do roteiro ${ex.roteiro}${ex.modo === 'antiga' ? ' (sessão aberta antes da migration)' : ex.modo === 'volta' ? ' (depois do plano de volta)' : ''}: ${ex.detalhe}`)
+      L.push(`      ex.: chamada #${ex.i} do roteiro ${ex.roteiro}${ex.modo === 'antiga' ? ' (sessão aberta antes da migration)' : ex.modo === 'volta' ? ' (depois do plano de volta)' : ex.modo === 'app_antigo' ? ' (aparelho ainda no app anterior, sem token)' : ''}: ${ex.detalhe}`)
     }
   }
   L.push('', `Total: ${achados.length} diferença(s). Corrija a migration (mantenha a função antiga e seus argumentos até a última loja atualizar) e rode o portão de novo.`)
