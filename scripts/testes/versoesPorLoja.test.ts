@@ -82,6 +82,46 @@ const p3 = montarPainelVersoes({ lojas, instancias: [inst('joy', 'M', '', '2026-
 assert.equal(p3.lojas.find((l) => l.id === 'joy')!.dispositivos.length, 2);
 assert.ok(p3.lojas.find((l) => l.id === 'joy')!.dispositivos.every((d) => d.situacao === 'desconhecida'));
 
+// ---- Ticket 09: Android que se registra sozinho em app_instances (platform 'android')
+{
+  const ins = [
+    inst('joy', 'NTBPC01', '1.2.121', '2026-12-07T14:59:00Z'),
+    inst('joy', 'Android-AB12CD', '1.0.54', '2026-12-07T14:58:00Z', 'android'),
+    inst('joy', 'Android-EF34AB', '1.0.50', '2026-12-07T14:30:00Z', 'android'),
+    inst('fantasma', 'Android-999999', '1.0.99', '2026-12-07T14:59:00Z', 'android'),
+  ];
+  const pa = montarPainelVersoes({ lojas, instancias: ins, agora, androidManual: { odara: { versao: '1.0.54', confirmadoEm: '2026-12-07' }, joy: { versao: '1.0.10', confirmadoEm: '2026-11-01' } }, androidMaisNova: '1.0.54' });
+  const j = pa.lojas.find((l) => l.id === 'joy')!;
+  // aparelho Android não vira "computador" nem entra na conta do Windows
+  assert.equal(j.dispositivos.length, 1);
+  assert.equal(j.dispositivos[0].maquina, 'NTBPC01');
+  assert.equal(j.aparelhosAndroid.length, 2);
+  assert.equal(j.aparelhosAndroid[0].maquina, 'Android-EF34AB', 'atrasado primeiro');
+  assert.equal(j.aparelhosAndroid[0].situacao, 'atrasado');
+  assert.equal(j.aparelhosAndroid[1].situacao, 'atual');
+  assert.equal(j.aparelhosAndroid[1].vistoHaMin, 2);
+  // o que o aparelho informa vale mais que a lista manual: a manual (1.0.10, atrasada) é ignorada nessa loja
+  assert.equal(j.android.situacao, 'informado');
+  assert.equal(j.atrasados, 1);
+  // loja sem Android registrado continua usando a lista manual como alternativa
+  const o = pa.lojas.find((l) => l.id === 'odara')!;
+  assert.equal(o.aparelhosAndroid.length, 0);
+  assert.equal(o.android.situacao, 'atual');
+  assert.equal(o.android.versao, '1.0.54');
+  // sem nada: a confirmar
+  assert.equal(pa.lojas.find((l) => l.id === 'vazia')!.android.situacao, 'a_confirmar');
+  assert.equal(pa.androidMaisNova, '1.0.54');
+  assert.equal(pa.windowsMaisNova, '1.2.121', 'Android não mexe na conta do Windows');
+  // Android mais novo = o maior entre o publicado conhecido e o que os aparelhos informam; 1.0.54 vira atrasado
+  const pb = montarPainelVersoes({ lojas, agora, androidMaisNova: '1.0.54', instancias: [...ins, inst('sertao', 'Android-111111', '1.0.55', '2026-12-07T14:59:00Z', 'android')] });
+  assert.equal(pb.androidMaisNova, '1.0.55');
+  assert.equal(pb.lojas.find((l) => l.id === 'joy')!.aparelhosAndroid.every((d) => d.situacao === 'atrasado'), true);
+  assert.equal(pb.lojas.find((l) => l.id === 'sertao')!.atrasados, 0);
+  // linha de Android com versão ilegível não derruba nem vira "atrasada"
+  const pc = montarPainelVersoes({ lojas, agora, instancias: [inst('joy', 'Android-000000', 'x', '2026-12-07T14:59:00Z', 'android')] });
+  assert.equal(pc.lojas.find((l) => l.id === 'joy')!.aparelhosAndroid[0].situacao, 'desconhecida');
+}
+
 // a lista manual versionada nunca afirma loja que não conhecemos
 for (const v of Object.values(ANDROID_MANUAL)) assert.ok(v.confirmadoEm, 'toda entrada manual tem data de confirmação');
 console.log('versoesPorLoja: OK');
