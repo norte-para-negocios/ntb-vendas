@@ -5,7 +5,9 @@
 #               `ntb_vendas_contrato_base`. Só roda uma vez; se o instantâneo já existe, recusa (use `restaurar`).
 #   aplicar <arquivo.sql> = aplica o SQL no banco `ntb_vendas` da cópia e reinicia API/Realtime (recarrega o cache de funções). Usado pelo portão de migration.
 #   consultar = lê um SQL do stdin, roda no `ntb_vendas` e imprime o resultado seco (psql -tA). Só leitura por convenção.
-#   restaurar = volta o banco `ntb_vendas` ao instantâneo (derruba e recria a partir dele; reinicia API e Realtime da cópia).
+#   restaurar = volta o banco `ntb_vendas` ao instantâneo (derruba e recria a partir dele; reinicia API e Realtime da cópia) e congela o
+#               preço por horário no RELÓGIO FIXO do contrato (e2e/contrato/relogio-fixo.sql; NTB_RELOGIO_CONTRATO troca o instante de
+#               referência, padrão '2026-12-07 12:00', segunda no almoço). Sem isso o contrato passa ou reprova conforme a hora do dia.
 set -euo pipefail
 RAIZ="$(cd "$(dirname "$0")/../.." && pwd)"
 DADOS="$RAIZ/.local-data"
@@ -52,8 +54,9 @@ case "${1:-}" in
     psql_ -d postgres -c "select pg_terminate_backend(pid) from pg_stat_activity where datname in ('$BANCO') and pid <> pg_backend_pid()" >/dev/null
     psql_ -d postgres -c "drop database if exists $BANCO with (force)"
     psql_ -d postgres -c "create database $BANCO template $BASE owner supabase_admin"
+    psql_ -d "$BANCO" -v relogio="${NTB_RELOGIO_CONTRATO:-2026-12-07 12:00}" < "$(dirname "$0")/relogio-fixo.sql"
     subir_api
-    echo "Banco restaurado do instantâneo."
+    echo "Banco restaurado do instantâneo (preço por horário no relógio fixo ${NTB_RELOGIO_CONTRATO:-2026-12-07 12:00})."
     ;;
   aplicar)
     [ -f "${2:-}" ] || { echo "Uso: $0 aplicar <arquivo.sql>"; exit 2; }
