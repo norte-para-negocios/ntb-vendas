@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import type { Chamada } from './contrato.ts'
 import {
   lerVersoes, versoesAndroid, caminhosDoContrato, pontoDeCorte, chamadasComSessaoAntiga, avaliarAssinatura, assinaturasDoContrato,
-  diagnosticar, rotuloDoFluxo, montarRelatorio, numeroDaMigration, extrairPlanoDeVolta, type Achado, type LinhaPg,
+  diagnosticar, fallbackSuperado, rotuloDoFluxo, montarRelatorio, numeroDaMigration, extrairPlanoDeVolta, type Achado, type LinhaPg,
 } from './portao.ts'
 
 const chamada = (o: Partial<Chamada> & { nome: string }): Chamada => ({
@@ -134,6 +134,19 @@ test('diagnosticar: recusa que vem com status 200 e a MESMA forma (caso da 198: 
   assert.equal(diagnosticar(c, obt(200, { success: false, message: 'Sessão vencida' }), [], 'antes').tipo, 'ok')
   // sem hash para comparar não inventa recusa
   assert.equal(diagnosticar(c, obt(200, { success: false, message: 'Sessão vencida' }), []).tipo, 'ok')
+})
+
+// ---------- caminho de reserva que o app novo não faria ----------
+test('fallbackSuperado: a nova funcionava (404 gravado -> agora responde) e a chamada seguinte, igual sem p_token, era só o caminho de reserva', () => {
+  const nova = chamada({ i: 657, nome: 'open_cash_shift_secure', status: 404, erro: { codigo: 'PGRST202', mensagem: 'x' }, args: { p_store_id: 'a', p_notes: 'n', p_token: 't' } })
+  const reserva = chamada({ i: 658, nome: 'open_cash_shift_secure', args: { p_store_id: 'a', p_notes: 'n' } })
+  assert.equal(fallbackSuperado(nova, reserva), true)
+  // outra função, ou argumento que a nova não mandava, ou a nova não era 404: não é reserva
+  assert.equal(fallbackSuperado(nova, chamada({ i: 658, nome: 'outra', args: { p_store_id: 'a' } })), false)
+  assert.equal(fallbackSuperado(nova, chamada({ i: 658, nome: 'open_cash_shift_secure', args: { p_store_id: 'a', p_extra: 1 } })), false)
+  assert.equal(fallbackSuperado({ ...nova, status: 200, erro: undefined }, reserva), false)
+  // só a chamada imediatamente seguinte
+  assert.equal(fallbackSuperado(nova, { ...reserva, i: 660 }), false)
 })
 
 // ---------- relatório ----------

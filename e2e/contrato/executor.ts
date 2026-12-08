@@ -1,7 +1,7 @@
 // Executor de chamadas do contrato contra a API da CÓPIA LOCAL (127.0.0.1:54431): o mesmo ofício do repetir.mts, mas como função, em fatias [de, ate)
 // e devolvendo o diagnóstico de cada chamada. Só chave anon (é a que o app usa). Nunca fala com outro endereço.
 import { comparar, hashValor, resolverArgs, type Chamada } from './contrato.ts'
-import { diagnosticar, type Diagnostico } from './portao.ts'
+import { diagnosticar, fallbackSuperado, type Diagnostico } from './portao.ts'
 import { ORIGEM_API_LOCAL } from '../robo/base.ts'
 
 export type Ambiente = { anon: string; marcaParaValor: Record<string, string>; estrito?: boolean; chavesNovas?: boolean }
@@ -18,7 +18,10 @@ function urlDe(c: Chamada, respostas: unknown[], rev: Record<string, string>): s
 /** Repete as chamadas de índice [de, ate) do roteiro. `respostas` é compartilhada entre fatias (uma chamada pode usar a resposta de outra anterior). */
 export async function executar(chamadas: Chamada[], de: number, ate: number, respostas: unknown[], amb: Ambiente): Promise<Resultado[]> {
   const out: Resultado[] = []
+  let melhorou: Chamada | null = null // a chamada nova que agora responde: a de reserva logo depois não seria feita pelo app
   for (const c of chamadas.slice(de, ate)) {
+    if (melhorou && fallbackSuperado(melhorou, c)) { respostas[c.i] = respostas[melhorou.i]; melhorou = null; continue }
+    melhorou = null
     if (!c.repetir || c.auth !== 'anon') { respostas[c.i] = undefined; continue }
     const headers: Record<string, string> = { apikey: amb.anon, Authorization: `Bearer ${amb.anon}`, ...c.cabecalhos }
     const init: RequestInit = { method: c.metodo, headers }
@@ -31,7 +34,9 @@ export async function executar(chamadas: Chamada[], de: number, ate: number, res
     } catch (e) { resposta = { code: 'rede', message: String(e) } }
     respostas[c.i] = resposta
     const difs = comparar(c, { status, resposta }, { estrito: amb.estrito, chavesNovas: amb.chavesNovas })
-    out.push({ i: c.i, nome: c.nome, status, resposta, difs, diag: diagnosticar(c, { status, resposta }, difs, hashValor(resposta)) })
+    const diag = diagnosticar(c, { status, resposta }, difs, hashValor(resposta))
+    if (diag.tipo === 'melhorou') melhorou = c
+    out.push({ i: c.i, nome: c.nome, status, resposta, difs, diag })
   }
   return out
 }

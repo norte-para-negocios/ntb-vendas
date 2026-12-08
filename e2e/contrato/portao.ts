@@ -134,6 +134,16 @@ export function diagnosticar(c: Chamada, obtido: { status: number; resposta: unk
   return { tipo: 'quebrou', categoria: 'formato', detalhe: difs.slice(0, 3).join('; ').slice(0, 220) }
 }
 
+/** O contrato guarda o app tentando a função nova (404 na gravação) e, em seguida, a antiga sem p_token/p_prova (caminho de reserva, ver rpcComSessao).
+ *  Quando a migration faz a nova responder, o app real NÃO manda a de reserva; repeti-la seria uma chamada que o app não faria (ex.: abrir o caixa 2 vezes).
+ *  Só a chamada imediatamente seguinte, da mesma função, sem nenhum argumento que a nova não mandava. */
+export function fallbackSuperado(anterior: Chamada, c: Chamada): boolean {
+  if (anterior.tipo !== 'rpc' || c.tipo !== 'rpc' || c.nome !== anterior.nome || c.i !== anterior.i + 1) return false
+  if (!anterior.erro || !FALTANDO.includes(anterior.erro.codigo)) return false
+  const nova = new Set(Object.keys(anterior.args ?? {}))
+  return Object.keys(c.args ?? {}).every((k) => nova.has(k))
+}
+
 // ---------- relatório ----------
 const FLUXOS: [RegExp, string][] = [
   [/^create_order_/, 'Lançar pedido (garçom, balcão, QR, modo Aberto)'],
