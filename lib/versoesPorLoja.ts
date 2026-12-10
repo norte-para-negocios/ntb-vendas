@@ -12,7 +12,23 @@ export interface DispositivoVersao { maquina: string; plataforma: string; versao
 export interface AndroidLoja { versao: string | null; confirmadoEm: string | null; situacao: Situacao | 'a_confirmar' | 'informado'; aviso: string | null }
 export const AVISO_ANDROID_PARCIAL = 'a confirmar: só os aparelhos listados foram conferidos; o 1.0.54 não informa';
 export interface LojaPainel { id: string; nome: string; ativa: boolean; dispositivos: DispositivoVersao[]; aparelhosAndroid: DispositivoVersao[]; android: AndroidLoja; atrasados: number }
-export interface PainelVersoes { windowsMaisNova: string; androidMaisNova: string; lojas: LojaPainel[]; totalAtrasados: number; lojasComAtraso: number }
+// Quem segura a publicação: aparelho de loja ATIVA com versão atrás da mais nova (ou Android da lista manual atrasado).
+export interface QuemSegura { loja: string; maquina: string; plataforma: string; versao: string; visto: string; origem: 'informado' | 'lista_manual'; maisNova: string }
+export interface PainelVersoes { windowsMaisNova: string; androidMaisNova: string; lojas: LojaPainel[]; totalAtrasados: number; lojasComAtraso: number; seguram: QuemSegura[] }
+
+// dd/MM no horário de São Paulo (UTC-3, sem horário de verão desde 2019)
+const diaMes = (iso: string): string => {
+  const so = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso); // data sem hora (lista manual): vale como está
+  if (so) return `${so[3]}/${so[2]}`;
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return 'data ilegível';
+  const d = new Date(t - 3 * 3600 * 1000);
+  return `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+};
+export function rotuloQuemSegura(s: QuemSegura): string {
+  if (s.origem === 'lista_manual') return `${s.loja} (tablets/celulares, lista manual): ${s.versao} confirmado em ${diaMes(s.visto)}, atrás da ${s.maisNova}`;
+  return `${s.loja} (${s.maquina}): ${s.versao || 'sem versão'} visto em ${diaMes(s.visto)}, atrás da ${s.maisNova}`;
+}
 
 const partes = (v: string): number[] | null => {
   const m = /^v?(\d+(?:\.\d+)*)$/.exec((v || '').trim());
@@ -82,8 +98,17 @@ export function montarPainelVersoes(args: {
     return { id: l.id, nome: l.name, ativa: l.is_active !== false, dispositivos, aparelhosAndroid, android, atrasados };
   }).sort((a, b) => Number(b.ativa) - Number(a.ativa) || b.atrasados - a.atrasados || a.nome.localeCompare(b.nome));
 
+  const seguram: QuemSegura[] = [];
+  for (const l of painel) {
+    if (!l.ativa) continue;
+    for (const d of l.dispositivos) if (d.situacao === 'atrasado') seguram.push({ loja: l.nome, maquina: d.maquina, plataforma: d.plataforma, versao: d.versao, visto: d.visto, origem: 'informado', maisNova: windowsMaisNova });
+    for (const d of l.aparelhosAndroid) if (d.situacao === 'atrasado') seguram.push({ loja: l.nome, maquina: d.maquina, plataforma: d.plataforma, versao: d.versao, visto: d.visto, origem: 'informado', maisNova: androidMaisNova });
+    if (l.android.situacao === 'atrasado' && l.android.versao) seguram.push({ loja: l.nome, maquina: 'tablets/celulares', plataforma: 'android', versao: l.android.versao, visto: l.android.confirmadoEm ?? '', origem: 'lista_manual', maisNova: androidMaisNova });
+  }
+  seguram.sort((a, b) => a.loja.localeCompare(b.loja) || a.maquina.localeCompare(b.maquina));
+
   return {
-    windowsMaisNova, androidMaisNova, lojas: painel,
+    windowsMaisNova, androidMaisNova, lojas: painel, seguram,
     totalAtrasados: painel.reduce((s, l) => s + l.atrasados, 0),
     lojasComAtraso: painel.filter((l) => l.atrasados > 0).length,
   };
