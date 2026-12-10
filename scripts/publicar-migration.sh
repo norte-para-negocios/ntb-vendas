@@ -123,15 +123,20 @@ rodar_gate funcoes "${PUBLICAR_FUNCOES_CMD:-}" cmd_funcoes_real || reprovou "pla
 if [ -s "$RELATORIO" ]; then
   R_INST="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(j.instantaneo)process.stdout.write(JSON.stringify(j.instantaneo))}catch{}' "$RELATORIO")"
   [ -z "$R_INST" ] || INST_JSON="$R_INST"
+  # o portão compara com a base (mesmo instantâneo, sem a migration): relatório de portão sem isso é de versão antiga e não vale como prova
+  B_BASE="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.base_comparada===true?"true":"false")}catch{process.stdout.write("false")}' "$RELATORIO")"
+  B_JA="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(Number(j.ja_existentes_total)||0))}catch{process.stdout.write("0")}' "$RELATORIO")"
+  [ "$B_BASE" = "true" ] || reprovou "o relatório do portão não diz que comparou com a base (base_comparada). Rode o portão atual"
 fi
+B_BASE="${B_BASE:-false}"; B_JA="${B_JA:-0}"
 B_ORIGEM="$(campo_json "$INST_JSON" origem)"; B_NOME="$(campo_json "$INST_JSON" backup_nome)"; B_DATA="$(campo_json "$INST_JSON" backup_data)"
 
 # O recibo definitivo só é gravado DEPOIS de aplicar (escreve_recibo, no fim). Nada é gravado antes: portão passou + cancelou = sem recibo.
 REC="$REC_DIR/migration-$NOME-${HASH:0:12}.passou.json"
 escreve_recibo() { # recibo atômico: grava num temporário e move
   mkdir -p "$REC_DIR"
-  printf '{\n "tipo": "migration",\n "arquivo": "%s",\n "numero": "%s",\n "sha256": "%s",\n "commit": "%s",\n "passou": true,\n "aplicada": true,\n "ensaio": %s,\n "backup_origem": "%s",\n "backup_nome": "%s",\n "backup_data": "%s",\n "quando": "%s"\n}\n' \
-    "$NOME" "$NUM" "$HASH" "$COMMIT" "$([ "$ENSAIO" -eq 1 ] && echo true || echo false)" "$B_ORIGEM" "$B_NOME" "$B_DATA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$REC.tmp" && mv "$REC.tmp" "$REC"
+  printf '{\n "tipo": "migration",\n "arquivo": "%s",\n "numero": "%s",\n "sha256": "%s",\n "commit": "%s",\n "passou": true,\n "aplicada": true,\n "ensaio": %s,\n "backup_origem": "%s",\n "backup_nome": "%s",\n "backup_data": "%s",\n "base_comparada": %s,\n "ja_existentes": %s,\n "quando": "%s"\n}\n' \
+    "$NOME" "$NUM" "$HASH" "$COMMIT" "$([ "$ENSAIO" -eq 1 ] && echo true || echo false)" "$B_ORIGEM" "$B_NOME" "$B_DATA" "$B_BASE" "$B_JA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$REC.tmp" && mv "$REC.tmp" "$REC"
 }
 
 echo "-- 3. Backup do banco"

@@ -1,15 +1,20 @@
 // PORTÃO DE MIGRATION (ticket 04): antes de qualquer migration ir para a produção, prova que o app que está na loja continua fazendo tudo igual.
 //   npx tsx e2e/contrato/portao.mts <migration.sql> [--versoes=contratos/versoes-em-loja.json] [--android=manual|nenhum] [--volta[=arquivo.sql]]
-//        [--so=<rotulo>] [--sem-antiga] [--sem-app-antigo] [--permitir-sem-contrato] [--estrito-valor] [--relatorio=arquivo.json]
+//        [--so=<rotulo>] [--sem-antiga] [--sem-app-antigo] [--permitir-sem-contrato] [--estrito-valor] [--refazer-base] [--relatorio=arquivo.json]
 // Para cada versão em loja (Windows: lista no formato de app_instances; Android: lib/versoes-android-manual.ts) e cada roteiro do contrato dela:
 //   1) sessão nova: restaura o banco de hoje, aplica a migration e repete TODAS as chamadas;
 //   2) sessão antiga: restaura, repete o começo (os logins), aplica a migration e repete o resto com as sessões abertas antes dela;
 //   3) com --volta: aplica a migration e o plano de volta e repete tudo de novo (o plano de volta tem de devolver o app ao normal);
 //   4) confere no catálogo que cada função/argumento que o app usa continua existindo e com permissão da chave anon.
+//   B) BASE COMPARADA: tudo isso roda DUAS vezes sobre o MESMO instantâneo: (1) com uma migration neutra (`select 1`) = a base, feita uma vez por instantâneo e guardada
+//      em .local-data/portao-base/; (2) com a migration. Só REPROVA o que a migration PIORA (passava na base e falha agora, ou falhava na base de outro jeito: status, código,
+//      categoria e forma têm de ser IDÊNTICOS para valer como "já existente"). O que é igual nos dois lados vai para o relatório como "já existentes sem a migration", sem reprovar.
+//      Tempo esgotado é repetido até 3 vezes (nos dois lados). A base nunca relaxa o comparador de forma do contrato.
 //   0) o banco de prova é o instantâneo do backup noturno DA PRODUÇÃO (e2e/contrato/banco.sh refazer), de no máximo 24 h: sem registro, de outra origem ou velho, recusa (saída 2).
 //      O backup usado (nome, data) vai para o texto e para o relatório JSON ("instantaneo"), e dali para o recibo PASSOU.
 // Sai 0 = PASSOU, 1 = REPROVOU, 2 = recusou rodar. Só 127.0.0.1, na cópia local; nunca toca a produção.
 import fs from 'node:fs'
+import crypto from 'node:crypto'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import type { Chamada } from './contrato.ts'
@@ -19,7 +24,7 @@ import { segredosDosLogins } from './gravador.ts'
 import { executar, type Ambiente } from './executor.ts'
 import {
   lerArquivoVersoes, versoesAndroid, caminhosDoContrato, pontoDeCorte, chamadasComSessaoAntiga, assinaturasDoContrato, avaliarAssinatura,
-  montarRelatorio, achadosSemContrato, numeroDaMigration, extrairPlanoDeVolta, validarInstantaneo, type Instantaneo, type Achado, type LinhaPg, type VersaoEmLoja, type Modo,
+  montarRelatorio, achadosSemContrato, numeroDaMigration, extrairPlanoDeVolta, validarInstantaneo, registroDe, compararComBase, modoDaBase, chaveDaChamada, type RegistroChamada, type JaExistente, type Instantaneo, type Achado, type LinhaPg, type VersaoEmLoja, type Modo,
 } from './portao.ts'
 import { ANDROID_MANUAL, ANDROID_MAIS_NOVA } from '../../lib/versoes-android-manual.ts'
 
@@ -119,19 +124,96 @@ for (const v of versoes) {
 }
 
 const nomes = [...new Set(contratos.flatMap((c) => c.roteiros.flatMap((r) => r.chamadas.filter((x) => x.tipo === 'rpc').map((x) => x.nome))))]
-let chamadasTotal = 0; let comAntiga = 0; let melhoras = 0
 
-function registrar(v: VersaoEmLoja, rotulo: string, modo: Modo, res: Awaited<ReturnType<typeof executar>>, desde = 0) {
-  for (const r of res) {
-    if (r.i < desde) continue
-    if (r.diag.tipo === 'melhorou') { if (modo === 'nova') melhoras++; continue }
-    if (r.diag.tipo === 'quebrou') achados.push({ versao: v, roteiro: rotulo, i: r.i, nome: r.nome, modo, categoria: r.diag.categoria!, detalhe: r.diag.detalhe })
+// ---------- uma passada completa (todas as versões, roteiros e modos) com uma migration ----------
+// Roda igual para a BASE (migration neutra, `select 1`) e para a migration de verdade: o que muda é só o arquivo aplicado. Cada chamada vira um RegistroChamada
+// com a chave versão|roteiro|modo|índice, para comparar um lado com o outro.
+type Anotado = { reg: RegistroChamada; v: VersaoEmLoja; roteiro: string; modo: Modo; antigaReal: boolean; diag: Awaited<ReturnType<typeof executar>>[number]['diag'] }
+type Passada = { registros: Map<string, Anotado>; chamadas: number; comAntiga: number; melhoras: number; repetidas: number }
+async function passada(arqMigration: string, arqVoltaP: string | null, rotulo: string): Promise<Passada> {
+  const P: Passada = { registros: new Map(), chamadas: 0, comAntiga: 0, melhoras: 0, repetidas: 0 }
+  const anotar = (v: VersaoEmLoja, roteiro: string, modo: Modo, res: Awaited<ReturnType<typeof executar>>, antigas?: Set<number>) => {
+    for (const r of res) {
+      if (r.diag.tipo === 'melhorou' && modo === 'nova') P.melhoras++
+      if (r.tentativas > 1) P.repetidas++
+      P.registros.set(chaveDaChamada(v, roteiro, modo, r.i), { reg: registroDe(r), v, roteiro, modo, antigaReal: !antigas || antigas.has(r.i), diag: r.diag })
+    }
   }
+  for (const { v, roteiros } of contratos) {
+    for (const r of roteiros) {
+      const cs = r.chamadas
+      // 1) sessão nova
+      banco('restaurar'); banco('aplicar', arqMigration)
+      const nova = await executar(cs, 0, cs.length, [], amb)
+      P.chamadas += nova.length; anotar(v, r.rotulo, 'nova', nova)
+      console.log(`  [${rotulo}] ${v.plataforma} ${v.versao} | ${r.rotulo} | sessão nova: ${nova.filter((x) => x.diag.tipo === 'ok' || x.diag.tipo === 'melhorou').length}/${nova.length} iguais ao contrato`)
+      // 2) sessão antiga
+      if (!flag('sem-antiga')) {
+        const corte = pontoDeCorte(cs); const antigas = new Set(chamadasComSessaoAntiga(cs, corte))
+        if (!corte || !antigas.size) console.log(`  AVISO ${r.rotulo}: sem chamada com sessão aberta antes do corte; a prova de sessão antiga não cobre este roteiro`)
+        else {
+          banco('restaurar')
+          const respostas: unknown[] = []
+          await executar(cs, 0, corte, respostas, amb) // começo (logins) ainda no banco de hoje
+          banco('aplicar', arqMigration)
+          const resto = await executar(cs, corte, cs.length, respostas, amb)
+          P.comAntiga += resto.filter((x) => antigas.has(x.i)).length
+          anotar(v, r.rotulo, 'antiga', resto, antigas) // só vale como "sessão antiga" a chamada que realmente usa a sessão antiga; as outras já foram provadas no passo 1
+          console.log(`  [${rotulo}] ${v.plataforma} ${v.versao} | ${r.rotulo} | sessão aberta antes da migration: ${resto.filter((x) => antigas.has(x.i) && x.diag.tipo !== 'quebrou').length}/${[...antigas].filter((i) => resto.some((x) => x.i === i)).length} iguais ao contrato (corte na chamada #${corte})`)
+        }
+      }
+      // 2b) aparelho que ainda está no app ANTERIOR (nunca manda p_token/p_prova): só faz as chamadas de reserva, sem token. É o caso da 198 de 01/12.
+      if (!flag('sem-app-antigo')) {
+        banco('restaurar'); banco('aplicar', arqMigration)
+        const ant = await executar(cs, 0, cs.length, [], { ...amb, appAntigo: true })
+        P.chamadas += ant.length; anotar(v, r.rotulo, 'app_antigo', ant)
+        console.log(`  [${rotulo}] ${v.plataforma} ${v.versao} | ${r.rotulo} | aparelho no app anterior (sem token): ${ant.filter((x) => x.diag.tipo !== 'quebrou').length}/${ant.length} iguais ao contrato`)
+      }
+      // 3) plano de volta (só da migration; a base não tem volta)
+      if (arqVoltaP) {
+        banco('restaurar'); banco('aplicar', arqMigration); banco('aplicar', arqVoltaP)
+        const volta = await executar(cs, 0, cs.length, [], amb)
+        anotar(v, r.rotulo, 'volta', volta)
+        console.log(`  [${rotulo}] ${v.plataforma} ${v.versao} | ${r.rotulo} | depois do plano de volta: ${volta.filter((x) => x.diag.tipo !== 'quebrou').length}/${volta.length} iguais ao contrato`)
+      }
+    }
+  }
+  return P
+}
+
+// ---------- BASE: as mesmas chamadas no MESMO instantâneo, sem migration nenhuma (migration neutra) ----------
+// Feita UMA vez por instantâneo + contratos + opções e guardada em .local-data/portao-base/<chave>.json. A chave leva o sha256 do backup e o criado_em do
+// instantâneo: instantâneo novo = base nova (os arquivos de outras chaves são apagados). --refazer-base ignora o guardado.
+const NEUTRA = path.join(RAIZ, '.local-data', 'portao-neutra.sql')
+fs.mkdirSync(path.dirname(NEUTRA), { recursive: true }); fs.writeFileSync(NEUTRA, '-- migration neutra do portão: a base é o banco sem nenhuma mudança\nselect 1;\n')
+const DIR_BASE = path.join(RAIZ, '.local-data', 'portao-base')
+const VERSAO_BASE = 1
+const chaveDaBase = crypto.createHash('sha256').update(JSON.stringify({
+  v: VERSAO_BASE, inst: [instantaneo.backup_sha256 ?? instantaneo.backup_nome, instantaneo.criado_em ?? instantaneo.backup_data],
+  contratos: contratos.map((c) => [c.v.plataforma, c.v.versao, c.roteiros.map((r) => crypto.createHash('sha256').update(JSON.stringify(r)).digest('hex'))]),
+  opcoes: { estrito: flag('estrito-valor'), antiga: !flag('sem-antiga'), appAntigo: !flag('sem-app-antigo') },
+})).digest('hex').slice(0, 24)
+async function obterBase(): Promise<{ registros: Map<string, RegistroChamada>; origem: 'guardada' | 'nova'; repetidas: number }> {
+  const arq = path.join(DIR_BASE, `${chaveDaBase}.json`)
+  if (!flag('refazer-base') && fs.existsSync(arq)) {
+    try {
+      const j = JSON.parse(fs.readFileSync(arq, 'utf8'))
+      if (j.chave === chaveDaBase && j.registros) { console.log(`Base guardada (${path.relative(RAIZ, arq)}, feita em ${j.feitaEm}): ${Object.keys(j.registros).length} chamadas.`); return { registros: new Map(Object.entries(j.registros) as [string, RegistroChamada][]), origem: 'guardada', repetidas: j.repetidas ?? 0 } }
+    } catch { /* ilegível: refaz */ }
+  }
+  console.log('Base: rodando as mesmas chamadas sem a migration (uma vez por instantâneo)...')
+  const P = await passada(NEUTRA, null, 'base')
+  const registros = new Map([...P.registros].map(([k, a]) => [k, a.reg] as [string, RegistroChamada]))
+  fs.mkdirSync(DIR_BASE, { recursive: true })
+  for (const f of fs.readdirSync(DIR_BASE)) fs.rmSync(path.join(DIR_BASE, f), { force: true }) // instantâneo ou contrato mudou: as bases antigas não valem
+  fs.writeFileSync(arq, JSON.stringify({ chave: chaveDaBase, feitaEm: new Date().toISOString(), instantaneo, repetidas: P.repetidas, registros: Object.fromEntries(registros) }))
+  return { registros, origem: 'nova', repetidas: P.repetidas }
 }
 
 console.log(`Migration: ${path.relative(RAIZ, migration)}${arqVolta ? ` (com plano de volta: ${path.relative(RAIZ, arqVolta)})` : ''}`)
-// 0) catálogo: antes e depois
 let antesCat: LinhaPg[] = []; let depoisCat: LinhaPg[] = []
+const base = contratos.length ? await obterBase() : { registros: new Map<string, RegistroChamada>(), origem: 'nova' as const, repetidas: 0 }
+// 0) catálogo: antes e depois (antes = a base; função que já não servia antes não é efeito da migration)
 if (contratos.length) {
   banco('restaurar'); antesCat = catalogo(nomes)
   banco('aplicar', migration); depoisCat = catalogo(nomes)
@@ -144,52 +226,35 @@ if (contratos.length) {
   }
 }
 
-for (const { v, roteiros } of contratos) {
-  for (const r of roteiros) {
-    const cs = r.chamadas
-    // 1) sessão nova
-    banco('restaurar'); banco('aplicar', migration)
-    const nova = await executar(cs, 0, cs.length, [], amb)
-    chamadasTotal += nova.length; registrar(v, r.rotulo, 'nova', nova)
-    console.log(`  ${v.plataforma} ${v.versao} | ${r.rotulo} | sessão nova: ${nova.filter((x) => x.diag.tipo === 'ok' || x.diag.tipo === 'melhorou').length}/${nova.length} iguais`)
-    // 2) sessão antiga
-    if (!flag('sem-antiga')) {
-      const corte = pontoDeCorte(cs); const antigas = new Set(chamadasComSessaoAntiga(cs, corte))
-      if (!corte || !antigas.size) console.log(`  AVISO ${r.rotulo}: sem chamada com sessão aberta antes do corte; a prova de sessão antiga não cobre este roteiro`)
-      else {
-        banco('restaurar')
-        const respostas: unknown[] = []
-        await executar(cs, 0, corte, respostas, amb) // começo (logins) ainda no banco de hoje
-        banco('aplicar', migration)
-        const resto = await executar(cs, corte, cs.length, respostas, amb)
-        comAntiga += resto.filter((x) => antigas.has(x.i)).length
-        // só vale como "sessão antiga" a chamada que realmente usa a sessão antiga; as outras já foram provadas no passo 1
-        registrar(v, r.rotulo, 'antiga', resto.filter((x) => antigas.has(x.i)))
-        console.log(`  ${v.plataforma} ${v.versao} | ${r.rotulo} | sessão aberta antes da migration: ${resto.filter((x) => antigas.has(x.i) && x.diag.tipo !== 'quebrou').length}/${[...antigas].filter((i) => resto.some((x) => x.i === i)).length} iguais (corte na chamada #${corte})`)
-      }
-    }
-    // 2b) aparelho que ainda está no app ANTERIOR (nunca manda p_token/p_prova): só faz as chamadas de reserva, sem token. É o caso da 198 de 01/12.
-    if (!flag('sem-app-antigo')) {
-      banco('restaurar'); banco('aplicar', migration)
-      const ant = await executar(cs, 0, cs.length, [], { ...amb, appAntigo: true })
-      chamadasTotal += ant.length; registrar(v, r.rotulo, 'app_antigo', ant)
-      console.log(`  ${v.plataforma} ${v.versao} | ${r.rotulo} | aparelho no app anterior (sem token): ${ant.filter((x) => x.diag.tipo !== 'quebrou').length}/${ant.length} iguais`)
-    }
-    // 3) plano de volta
-    if (arqVolta) {
-      banco('restaurar'); banco('aplicar', migration); banco('aplicar', arqVolta)
-      const volta = await executar(cs, 0, cs.length, [], amb)
-      registrar(v, r.rotulo, 'volta', volta)
-      console.log(`  ${v.plataforma} ${v.versao} | ${r.rotulo} | depois do plano de volta: ${volta.filter((x) => x.diag.tipo !== 'quebrou').length}/${volta.length} iguais`)
-    }
-  }
+// ---------- COM a migration, e a diferença contra a base ----------
+const P = await passada(migration, arqVolta, 'migration')
+const jaExistentes: JaExistente[] = []
+for (const [k, a] of P.registros) {
+  if (a.modo === 'antiga' && !a.antigaReal) continue
+  const { veredito, motivo } = compararComBase(base.registros.get(chaveDaChamada(a.v, a.roteiro, modoDaBase(a.modo), a.reg.i)), a.reg)
+  if (veredito === 'ok') continue
+  const detalhe = veredito === 'piorou' ? `${a.diag.detalhe} [${motivo}]` : a.diag.detalhe
+  if (veredito === 'ja_existente') jaExistentes.push({ versao: a.v, roteiro: a.roteiro, i: a.reg.i, nome: a.reg.nome, modo: a.modo, categoria: a.diag.categoria!, detalhe })
+  else achados.push({ versao: a.v, roteiro: a.roteiro, i: a.reg.i, nome: a.reg.nome, modo: a.modo, categoria: a.diag.categoria!, detalhe })
+  void k
 }
 banco('restaurar') // deixa a cópia como estava
 
 // um achado por chamada e modo; a mesma chamada reprovada nos dois modos conta uma vez (a de sessão nova)
 const vistos = new Set<string>(); const unicos = achados.filter((a) => { const k = `${a.versao.plataforma}${a.versao.versao}|${a.roteiro}|${a.i}|${a.nome}|${a.modo === 'antiga' ? '' : a.modo}|${a.categoria}`; if (a.modo === 'antiga' && achados.some((b) => b.modo === 'nova' && b.versao === a.versao && b.roteiro === a.roteiro && b.i === a.i)) return false; if (vistos.has(k)) return false; vistos.add(k); return true })
-const rel = montarRelatorio(unicos, { migration: path.relative(RAIZ, migration), versoes: contratos.map((c) => c.v).concat(versoes.filter((v) => !contratos.some((c) => c.v === v))), chamadas: chamadasTotal, comSessaoAntiga: comAntiga, melhoras, voltaTestada: !!arqVolta, instantaneo })
+// "já existentes": mesma regra de uma por chamada e modo (a de sessão antiga só entra se a nova não entrou)
+const vistosJa = new Set<string>()
+const jaUnicos = jaExistentes.filter((a) => { if (a.modo === 'antiga' && jaExistentes.some((b) => b.modo === 'nova' && b.versao === a.versao && b.roteiro === a.roteiro && b.i === a.i)) return false; const k = `${a.versao.plataforma}${a.versao.versao}|${a.roteiro}|${a.i}|${a.nome}|${a.modo}`; if (vistosJa.has(k)) return false; vistosJa.add(k); return true })
+const rel = montarRelatorio(unicos, { migration: path.relative(RAIZ, migration), versoes: contratos.map((c) => c.v).concat(versoes.filter((v) => !contratos.some((c) => c.v === v))), chamadas: P.chamadas, comSessaoAntiga: P.comAntiga, melhoras: P.melhoras, voltaTestada: !!arqVolta, instantaneo, jaExistentes: jaUnicos, baseComparada: true, timeoutsRepetidos: P.repetidas + base.repetidas })
 console.log('\n' + rel.texto)
 const saida = arg('relatorio')
-if (saida) { fs.mkdirSync(path.dirname(path.resolve(saida)), { recursive: true }); fs.writeFileSync(path.resolve(saida), JSON.stringify({ migration: path.basename(migration), passou: rel.passou, instantaneo, achados: unicos, seguram: rel.seguram, chamadas: chamadasTotal, comSessaoAntiga: comAntiga }, null, 1)) }
+if (saida) {
+  fs.mkdirSync(path.dirname(path.resolve(saida)), { recursive: true })
+  fs.writeFileSync(path.resolve(saida), JSON.stringify({
+    migration: path.basename(migration), passou: rel.passou, instantaneo, base_comparada: true, base: { origem: base.origem, chave: chaveDaBase, chamadas: base.registros.size },
+    ja_existentes_total: jaUnicos.length, ja_existentes: jaUnicos.map((x) => ({ versao: `${x.versao.plataforma} ${x.versao.versao}`, roteiro: x.roteiro, i: x.i, nome: x.nome, modo: x.modo, categoria: x.categoria, detalhe: x.detalhe })),
+    chamadas_repetidas_por_tempo_esgotado: { migration: P.repetidas, base: base.repetidas },
+    achados: unicos, seguram: rel.seguram, chamadas: P.chamadas, comSessaoAntiga: P.comAntiga,
+  }, null, 1))
+}
 process.exit(rel.passou ? 0 : 1)

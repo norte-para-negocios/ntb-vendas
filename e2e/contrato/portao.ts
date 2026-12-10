@@ -1,7 +1,7 @@
 // Portão de migration, parte pura (sem banco, sem rede): versões em loja, ponto de corte da sessão antiga, conferência da assinatura das funções
 // no catálogo, diagnóstico de cada diferença e o texto do relatório. O executor (portao.mts) liga isto ao banco local e ao repetidor.
 import path from 'node:path'
-import type { Chamada } from './contrato.ts'
+import { forma, type Chamada } from './contrato.ts'
 import { compararVersoes } from '../../lib/versoesPorLoja.ts'
 
 export type Plataforma = 'windows' | 'android'
@@ -236,7 +236,7 @@ const TITULO: Record<Categoria, string> = {
 }
 export type Modo = 'nova' | 'antiga' | 'volta' | 'catalogo' | 'app_antigo'
 export type Achado = { versao: VersaoEmLoja; roteiro: string; i: number; nome: string; modo: Modo; categoria: Categoria; detalhe: string }
-export type Contexto = { migration: string; versoes: VersaoEmLoja[]; chamadas: number; comSessaoAntiga: number; melhoras: number; voltaTestada: boolean; instantaneo?: Instantaneo }
+export type Contexto = { migration: string; versoes: VersaoEmLoja[]; chamadas: number; comSessaoAntiga: number; melhoras: number; voltaTestada: boolean; instantaneo?: Instantaneo; jaExistentes?: JaExistente[]; baseComparada?: boolean; timeoutsRepetidos?: number }
 const nomeVersao = (v: VersaoEmLoja) => `${v.plataforma === 'windows' ? 'Windows' : 'Android'} ${v.versao}${v.lojas.length ? ` (${v.lojas.join(', ')})` : ''}`
 
 export type Segura = { plataforma: Plataforma; versao: string; lojas: string[] }
@@ -246,8 +246,11 @@ export function montarRelatorio(achados: Achado[], ctx: Contexto): { passou: boo
   L.push(`Versões conferidas: ${ctx.versoes.length ? ctx.versoes.map(nomeVersao).join('; ') : '(nenhuma)'}`)
   if (ctx.instantaneo) L.push(`Banco de prova: ${descreverInstantaneo(ctx.instantaneo)}.`)
   L.push(`Provas: ${ctx.chamadas} chamadas repetidas contra o banco com a migration, ${ctx.comSessaoAntiga} chamadas com sessão aberta antes da migration${ctx.voltaTestada ? ', e de novo depois do plano de volta' : ''}.`)
+  if (ctx.baseComparada) L.push(`Base comparada: as mesmas chamadas rodaram no mesmo banco SEM a migration; só conta o que a migration PIORA.${ctx.timeoutsRepetidos ? ` ${ctx.timeoutsRepetidos} chamada(s) deram tempo esgotado e foram repetidas (até ${MAX_TENTATIVAS}x).` : ''}`)
+  const ja = ctx.jaExistentes ?? []
+  if (ja.length) L.push(...textoJaExistentes(ja))
   if (!achados.length) {
-    L.push('', `PASSOU: nenhuma diferença. O app que está na loja continua fazendo tudo igual${ctx.melhoras ? ` (${ctx.melhoras} chamada(s) que antes falhavam por função inexistente agora respondem)` : ''}.`)
+    L.push('', `PASSOU: nenhuma diferença causada pela migration. O app que está na loja continua fazendo tudo igual${ctx.melhoras ? ` (${ctx.melhoras} chamada(s) que antes falhavam por função inexistente agora respondem)` : ''}${ja.length ? `; ${ja.length} diferença(s) já existiam sem a migration` : ''}.`)
     return { passou: true, texto: L.join('\n') + '\n', seguram: [] }
   }
   L.push('', 'REPROVOU: esta migration quebra o app que está na loja. NÃO publicar.')
@@ -283,4 +286,64 @@ export function extrairPlanoDeVolta(sql: string): string | null {
   const corpo = linhas.slice(ini + 1).filter((l) => l.startsWith('-- ')).map((l) => l.slice(3))
   const txt = corpo.join('\n')
   return /(^|\n)begin;/i.test(txt) ? txt + '\n' : null
+}
+
+// ---------- comparação com a base (mesmo instantâneo, sem a migration) ----------
+// O contrato foi gravado contra outro estado de dados: o banco real tem dados que mudam a forma de algumas respostas (item de balcão antigo, histórico grande
+// que estoura o tempo). Isso aparece IGUAL com e sem a migration. O portão roda a repetição duas vezes sobre o MESMO instantâneo e só reprova o que a migration PIORA.
+// A base NUNCA relaxa o comparador de forma: a chamada continua "quebrada" contra o contrato; só deixa de reprovar se for idêntica à da base.
+export const MAX_TENTATIVAS = 3
+/** Uma chamada repetida, resumida para comparar com a mesma chamada do outro lado (base x migration). */
+export type RegistroChamada = {
+  i: number; nome: string; status: number; formaJson: string; codigo: string; quebrou: boolean; categoria?: Categoria; detalhe: string; timeout: boolean; tentativas: number
+}
+export type Veredito = 'ok' | 'ja_existente' | 'piorou'
+export type JaExistente = { versao: VersaoEmLoja; roteiro: string; i: number; nome: string; modo: Modo; categoria: Categoria; detalhe: string }
+
+/** Tempo esgotado ou intermitência de rede/banco: não é resposta do app, é a cópia local sem fôlego. Só estes casos são repetidos. */
+export function ehTimeout(status: number, resposta: unknown): boolean {
+  const o = resposta && typeof resposta === 'object' ? (resposta as any) : null
+  const texto = o ? [o.message, o.details, o.hint].filter((x) => typeof x === 'string').join(' | ') : typeof resposta === 'string' ? resposta : ''
+  if (o && o.code === 'rede') return true
+  if (o && String(o.code) === '57014') return true
+  if (status === 504 || status === 408) return true
+  return status >= 500 && /statement timeout|canceling statement|timeout|timed out/i.test(texto)
+}
+export function registroDe(r: { i: number; nome: string; status: number; resposta: unknown; diag: Diagnostico; tentativas?: number }): RegistroChamada {
+  const o = r.resposta && typeof r.resposta === 'object' ? (r.resposta as any) : null
+  return {
+    i: r.i, nome: r.nome, status: r.status, formaJson: JSON.stringify(forma(r.resposta)), codigo: o && o.code !== undefined ? String(o.code) : '',
+    quebrou: r.diag.tipo === 'quebrou', categoria: r.diag.categoria, detalhe: r.diag.detalhe, timeout: ehTimeout(r.status, r.resposta), tentativas: r.tentativas ?? 1,
+  }
+}
+/** Mesma falha, do mesmo jeito: status, código do erro, categoria e forma normalizada IDÊNTICOS. Qualquer mudança é piora. */
+const mesmaFalha = (a: RegistroChamada, b: RegistroChamada) =>
+  a.status === b.status && a.codigo === b.codigo && a.categoria === b.categoria && a.formaJson === b.formaJson && a.timeout === b.timeout
+
+/** Decide uma chamada da migration contra a MESMA chamada da base. `piorou` reprova; `ja_existente` só entra no relatório. */
+export function compararComBase(base: RegistroChamada | undefined, atual: RegistroChamada): { veredito: Veredito; motivo: string } {
+  if (!atual.quebrou) return { veredito: 'ok', motivo: '' }
+  if (!base) return { veredito: 'piorou', motivo: 'a chamada não existe no resultado da base (não dá para dizer que já falhava sem a migration)' }
+  if (!base.quebrou) {
+    const t = atual.timeout ? ` (tempo esgotado em ${atual.tentativas} tentativa(s) com a migration; sem ela respondeu normalmente)` : ''
+    return { veredito: 'piorou', motivo: `passava sem a migration e falha com ela${t}` }
+  }
+  if (mesmaFalha(base, atual)) return { veredito: 'ja_existente', motivo: atual.timeout ? `tempo esgotado igual nos dois lados (${base.tentativas}/${atual.tentativas} tentativas)` : 'resposta idêntica com e sem a migration' }
+  return { veredito: 'piorou', motivo: `já falhava sem a migration, mas de outro jeito (base: status ${base.status}${base.codigo ? ` ${base.codigo}` : ''}; com a migration: status ${atual.status}${atual.codigo ? ` ${atual.codigo}` : ''}${atual.timeout && !base.timeout ? `, tempo esgotado em ${atual.tentativas} tentativa(s)` : ''})` }
+}
+/** O plano de volta devolve o app ao estado da base: a volta compara com a base de sessão nova. */
+export const modoDaBase = (m: Modo): Modo => (m === 'volta' ? 'nova' : m)
+export const chaveDaChamada = (v: VersaoEmLoja, roteiro: string, modo: Modo, i: number) => `${modo}|${v.plataforma}${v.versao}|${roteiro}|${i}`
+
+/** Resumo curto, agrupado por chamada e categoria, com contagem (o relatório não lista cada ocorrência). */
+export function textoJaExistentes(ja: JaExistente[]): string[] {
+  const g = new Map<string, JaExistente[]>()
+  for (const x of ja) { const k = `${x.nome}|${x.categoria}`; g.set(k, [...(g.get(k) ?? []), x]) }
+  const L = [`Já existentes sem a migration (não reprovam; ${ja.length} no total em ${g.size} chamada(s) diferente(s)):`]
+  for (const lista of [...g.values()].sort((a, b) => b.length - a.length).slice(0, 12)) {
+    const x = lista[0]
+    L.push(`  - ${x.nome} (${TITULO[x.categoria]}): ${lista.length}x, ex.: ${x.versao.plataforma} ${x.versao.versao} roteiro ${x.roteiro} #${x.i}: ${x.detalhe.slice(0, 120)}`)
+  }
+  if (g.size > 12) L.push(`  ... e mais ${g.size - 12} chamada(s)`)
+  return L
 }

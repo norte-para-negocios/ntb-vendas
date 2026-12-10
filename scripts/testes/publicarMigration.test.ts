@@ -322,4 +322,23 @@ const sha = (f: string) => createHash('sha256').update(readFileSync(f)).digest('
   assert.equal(rec.backup_origem, 'produção'); assert.equal(rec.backup_nome, 'vendas-2026-12-09.dump'); assert.match(rec.backup_data, /^\d{4}-\d{2}-\d{2}T/);
   console.log('publicar: banco de prova velho, simulado ou sem registro recusa; recibo leva o backup usado: ok');
 }
+// 7) base comparada: o recibo grava base_comparada e a contagem de "já existentes"; relatório sem base_comparada (portão antigo) não vale
+{
+  const escreve = (c: ReturnType<typeof cenario>, relatorio: unknown) =>
+    writeFileSync(join(c.d, 'portao.sh'), `echo "portao $MIGRATION_ARQ" >> "${join(c.d, 'log.txt')}"\ncat > "$RELATORIO" <<'JSON'\n${JSON.stringify(relatorio)}\nJSON\necho "PASSOU: igual à base"\n`);
+  const bom = cenario();
+  escreve(bom, { passou: true, instantaneo: { origem: 'produção', backup_nome: 'vendas-2026-12-09.dump', backup_data: bom.horasAtras(9) }, base_comparada: true, ja_existentes_total: 20 });
+  const ok = rodar(PUBLICAR, ['--ensaio', '213_compativel.sql'], bom.env, '213\n');
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  const recs = readdirSync(join(bom.passou, 'ensaio')).filter((f) => f.startsWith('migration-'));
+  const rec = JSON.parse(readFileSync(join(bom.passou, 'ensaio', recs[0]), 'utf8'));
+  assert.equal(rec.base_comparada, true); assert.equal(rec.ja_existentes, 20); assert.equal(rec.backup_nome, 'vendas-2026-12-09.dump');
+
+  const velho = cenario();
+  escreve(velho, { passou: true, instantaneo: { origem: 'produção', backup_nome: 'vendas-2026-12-09.dump', backup_data: velho.horasAtras(9) } })
+  const rv = rodar(PUBLICAR, ['--ensaio', '213_compativel.sql'], velho.env, '213\n');
+  assert.equal(rv.status, 1, rv.stdout + rv.stderr); assert.match(rv.stdout, /base_comparada/);
+  assert.ok(!velho.lido().includes('aplicar') && !velho.lido().includes('backup'), 'portão sem base não leva a backup nem a aplicar');
+  console.log('publicar: recibo leva base_comparada e já existentes; portão sem base não vale: ok');
+}
 console.log('publicarMigration: ok');
