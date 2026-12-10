@@ -725,6 +725,8 @@ async function secComandaEConta(C) {
     const m = C.devs.gerente;
     await fecharJanelas(m);
     await abrirAdmin(m, 'Configurações', 'Impressão');
+    // A aba carrega por rede ("Carregando…"): espera o interruptor aparecer antes de ler o texto (sem isso o teste lê a tela vazia e acusa falta falsa).
+    await m.page.locator('main').getByText(/Comanda autom[aá]tica/i).first().waitFor({ state: 'visible', timeout: 20000 }).catch(() => {});
     const t = await m.page.locator('main').innerText();
     const erros = [];
     if (/Pré-conta/i.test(t)) erros.push('a tela ainda chama a comanda de "Pré-conta"');
@@ -1107,6 +1109,7 @@ async function secRegressaoImpressao(C) {
     await cx.ctx.setOffline(false); await sleep(3000);
     await cx.page.evaluate(() => window.dispatchEvent(new Event('online')));
     await sleep(4000);
+    await sleep(8000); // as tentativas que falharam durante a queda ainda registram "offline detectado" depois da volta: segue em silêncio até assentarem
     cx.silencio = false;
   }, {});
   await orcamento(C, 'trocar de aba do navegador e voltar = nenhum documento novo', async () => {

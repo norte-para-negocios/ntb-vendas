@@ -50,7 +50,9 @@ case "$cmd" in
     ARQ="$DADOS/dump/$(basename "$ULTIMO")"
     # Confere que é mesmo o ntb_vendas (e não outro banco) olhando só o índice do dump.
     if command -v pg_restore >/dev/null; then IDX="$(pg_restore -l "$ARQ")"; else docker_ok; IDX="$(docker exec -i $DB pg_restore -l < "$ARQ")"; fi
-    if echo "$IDX" | grep -q 'dbname: ntb_vendas$' && echo "$IDX" | grep -q ' TABLE public stores ' && echo "$IDX" | grep -q ' TABLE public store_users '; then
+    # here-string e não `echo | grep -q`: com `set -o pipefail`, o grep -q fecha o cano no primeiro acerto, o echo leva SIGPIPE (141) e a conferência
+    # reprovava um dump bom quando o índice era grande (visto em 09/12/2026 com o dump de 17 MB, 1302 entradas).
+    if grep -q 'dbname: ntb_vendas$' <<<"$IDX" && grep -q ' TABLE public stores ' <<<"$IDX" && grep -q ' TABLE public store_users ' <<<"$IDX"; then
       echo "Dump conferido: banco ntb_vendas (stores, store_users)."
     else
       rm -f "$ARQ"; echo "O arquivo baixado NÃO é o ntb_vendas. Apaguei e parei. Avise o Joaquim; não tente outro comando no servidor."; exit 1

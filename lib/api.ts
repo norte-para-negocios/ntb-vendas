@@ -3615,6 +3615,14 @@ export const fetchPrintAgentStatus = async (storeId: string): Promise<{ lastSeen
   return { lastSeenAt: data.last_seen_at, printersLoaded: data.printers_loaded };
 };
 
+// Painel de versões (ticket 08, SÓ LEITURA): o que cada computador da loja informou em `app_instances` (migration 129).
+// Não grava nada. `null` = não conseguiu ler (a tela mostra erro, nunca "tudo em dia").
+export const fetchAppInstances = async (): Promise<{ store_id: string; machine: string; platform: string; app_version: string; last_seen_at: string }[] | null> => {
+  const { data, error } = await supabase.from('app_instances').select('store_id, machine, platform, app_version, last_seen_at');
+  if (error) { console.error('Error fetching app instances:', error); return null; }
+  return data || [];
+};
+
 export const createPrinterConfig = async (params: {
   storeId: string;
   name: string;

@@ -218,6 +218,16 @@ consumo de free tier na Vercel).
 
 ## Banco de dados (`supabase/migrations/`)
 
+**⚠️ REGRA (portão de compatibilidade, ticket 06): migration só entra na produção por
+`scripts/publicar-migration.sh <NNN_nome.sql>`**, uma por vez. Ele roda o portão (apps em loja, plano de
+volta, função chamando função sumida), faz o backup, pede a confirmação do Joaquim na tela (digitar o
+número da migration) e só aplica com PASSOU, gravando o recibo (hash + commit). **É proibido aplicar
+migration por qualquer outro caminho** (`ssh`+`docker exec psql`, `aplicar-migration.mjs`, Supabase MCP,
+colar SQL no painel). Os caminhos descritos logo abaixo são só o que o script faz por dentro. O deploy do
+web exige o PASSOU do mesmo commit (`scripts/exigir-passou.sh`; ver `docs/portao/deploy-exigir-passou.md`).
+Provar sem tocar produção: `scripts/publicar-migration.sh --ensaio ...` (teste em
+`scripts/testes/publicarMigration.test.ts`).
+
 Migrations são aplicadas manualmente via `node scripts/aplicar-migration.mjs
 <arquivo>.sql` (não há CLI do Supabase configurada) — o script resolve a
 conexão via pooler (`aws-1-sa-east-1.pooler.supabase.com`) usando
@@ -2607,6 +2617,11 @@ código, que era o Supabase Cloud apagado: todo aparelho que atualizou ficou "Se
 - `scripts/release-apps.sh [--dry-run] [--so-windows|--so-android]`: árvore limpa e commit no `origin/main` -> `.env.local` dos webapps (copia da pasta
   principal se faltar) -> versão ainda não está no feed -> portão completo -> build -> trava de servidor -> backup do feed em
   `/root/backups/feed-pre-<desktop>-<android>/` -> publica -> baixa o que publicou e confere tamanho/servidor.
+- Contrato e tag (portão de compatibilidade, ticket 07): o release recusa se faltar `contratos/vendas-<v>.json` (Windows) ou `contratos/android-<v>.json`
+  (Android) da versão nova, gravado por `e2e/contrato/gravar.sh` e com `commit` no histórico do commit do release (`scripts/release-contrato.sh conferir`).
+  Depois de publicar e conferir, cria a tag local `app-<v>` / `android-<v>` no commit do release. O push da tag NÃO é automático
+  (`git push origin app-<v> android-<v>`, só com OK do Joaquim). `--ensaio [--gravar]` confere contrato e cria tags `ensaio/...` sem rede, build nem produção.
+  Tags locais já criadas: `app-1.2.121` e `android-1.0.54` em `104871d`. Teste: `scripts/testes/releaseContrato.test.ts`.
 - `scripts/rollback-apps.sh [<desktop>-<android>]` restaura o feed anterior. Quem já atualizou não volta (sem downgrade).
 - Atualização é sempre OPCIONAL e nunca no meio do serviço (Ramon pediu 04/10). Nunca mandar link fixo ao cliente.
 
