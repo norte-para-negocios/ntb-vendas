@@ -4,7 +4,7 @@
 // Mostrado dentro do Master Admin (/painel), que só abre para login da Norte/dev.
 import React, { useCallback, useEffect, useState } from 'react';
 import { fetchAllStores, fetchAppInstances } from '@/lib/api';
-import { montarPainelVersoes, type PainelVersoes, type Situacao } from '@/lib/versoesPorLoja';
+import { montarPainelVersoes, rotuloQuemSegura, type PainelVersoes, type Situacao } from '@/lib/versoesPorLoja';
 import { Badge, Card } from '@/components/ui';
 import { formatDistanceToNowStrict, parseISO } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
@@ -49,6 +49,16 @@ export function VersoesPorLojaView() {
         </div>
         <button onClick={() => void carregar()} className="ml-auto min-h-11 px-4 rounded-[10px] bg-[var(--surface-2)] font-semibold">Atualizar</button>
       </Card>
+      {painel.seguram.length > 0 && (
+        <Card className="p-4 border border-red-300">
+          <p className="font-semibold text-red-600">Seguram a publicação (trava nova só depois que estes atualizarem):</p>
+          <ul className="mt-1 list-disc pl-5 space-y-0.5">
+            {painel.seguram.map((s) => (
+              <li key={`${s.loja}-${s.maquina}`} className="text-[var(--text)]">{rotuloQuemSegura(s)}</li>
+            ))}
+          </ul>
+        </Card>
+      )}
       <p className="text-[13px] text-[var(--text-muted)]">
         Windows vem do que cada computador informa (&quot;visto&quot; é o último sinal do computador, não a data da atualização). Android: o aparelho com app novo informa sozinho, mas o 1.0.54 não informa: por isso, mesmo com aparelhos na lista, o aviso &quot;a confirmar&quot; fica (só os listados foram conferidos). Sem nenhum informe, vale a lista manual e, sem confirmação, aparece &quot;a confirmar&quot;.
       </p>

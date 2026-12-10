@@ -1,6 +1,6 @@
 // rodar com: npx tsx scripts/testes/versoesPorLoja.test.ts
 import assert from 'node:assert/strict';
-import { AVISO_ANDROID_PARCIAL, compararVersoes, montarPainelVersoes } from '../../lib/versoesPorLoja';
+import { AVISO_ANDROID_PARCIAL, compararVersoes, montarPainelVersoes, rotuloQuemSegura } from '../../lib/versoesPorLoja';
 import { ANDROID_MAIS_NOVA, ANDROID_MANUAL, WINDOWS_PISO_CONHECIDO } from '../../lib/versoes-android-manual';
 
 // semver numérico, não texto: 1.2.121 > 1.2.99
@@ -124,6 +124,29 @@ assert.ok(p3.lojas.find((l) => l.id === 'joy')!.dispositivos.every((d) => d.situ
   // linha de Android com versão ilegível não derruba nem vira "atrasada"
   const pc = montarPainelVersoes({ lojas, agora, instancias: [inst('joy', 'Android-000000', 'x', '2026-12-07T14:59:00Z', 'android')] });
   assert.equal(pc.lojas.find((l) => l.id === 'joy')!.aparelhosAndroid[0].situacao, 'desconhecida');
+}
+
+// Achado 2 (revisão): o painel diz QUAL máquina/loja segura a publicação
+{
+  const ins = [
+    inst('joy', 'NTBPC01', '1.2.121', '2026-12-07T14:59:00Z'),
+    inst('odara', 'PC-SALAO', '1.2.120', '2026-12-04T15:00:00Z'),
+    inst('velha', 'PC-ANTIGO', '1.0.1', '2026-10-01T15:00:00Z'), // loja inativa: não segura nada
+    inst('joy', 'Android-EF34AB', '1.0.50', '2026-12-07T14:30:00Z', 'android'),
+  ];
+  const q = montarPainelVersoes({ lojas, instancias: ins, agora, androidMaisNova: '1.0.54' });
+  assert.deepEqual(q.seguram.map((s) => `${s.loja}|${s.maquina}|${s.versao}`), ['Joy Sushi Bar|Android-EF34AB|1.0.50', 'ODARA|PC-SALAO|1.2.120']);
+  assert.equal(rotuloQuemSegura(q.seguram[1]), 'ODARA (PC-SALAO): 1.2.120 visto em 04/12, atrás da 1.2.121');
+  assert.equal(rotuloQuemSegura(q.seguram[0]), 'Joy Sushi Bar (Android-EF34AB): 1.0.50 visto em 07/12, atrás da 1.0.54');
+  // Android pela lista manual atrasada também segura, com a data da confirmação
+  const m = montarPainelVersoes({ lojas, instancias: [], agora, androidMaisNova: '1.0.54', androidManual: { sertao: { versao: '1.0.50', confirmadoEm: '2026-12-01' } } });
+  assert.equal(m.seguram.length, 1);
+  assert.equal(rotuloQuemSegura(m.seguram[0]), 'Sertão (tablets/celulares, lista manual): 1.0.50 confirmado em 01/12, atrás da 1.0.54');
+  // virada de dia: 02:30 UTC de 05/12 ainda é 04/12 em São Paulo
+  const v = montarPainelVersoes({ lojas, instancias: [inst('odara', 'X', '1.2.1', '2026-12-05T02:30:00Z'), inst('joy', 'Y', '1.2.121', '2026-12-07T14:59:00Z')], agora });
+  assert.match(rotuloQuemSegura(v.seguram[0]), /visto em 04\/12/);
+  // todos em dia: ninguém segura
+  assert.equal(montarPainelVersoes({ lojas, instancias: [inst('joy', 'A', '1.2.121', '2026-12-07T14:59:00Z')], agora }).seguram.length, 0);
 }
 
 // a lista manual versionada nunca afirma loja que não conhecemos
