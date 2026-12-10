@@ -2,7 +2,8 @@
 # Gera contratos/versoes-em-loja.json a partir de app_instances (versões que as lojas estão rodando de verdade). SOMENTE LEITURA.
 #   scripts/portao/exportar-versoes-em-loja.sh --local <postgresql://usuario@127.0.0.1:porta/banco> [--saida arquivo] [--dias 30]
 #   scripts/portao/exportar-versoes-em-loja.sh --producao                                         [--saida arquivo] [--dias 30]
-# O arquivo sai como { geradoEm, fonte: "app_instances", janelaDias, versoes: [{platform, app_version, loja, visto}] }.
+# O arquivo sai como { geradoEm, fonte: "app_instances", janelaDias, versoes: [{platform, app_version, loja, visto, maquinas}] }
+# (maquinas = computadores/aparelhos daquela loja que rodam a versão; o portão usa loja, maquinas e visto para dizer QUEM segura a publicação).
 # scripts/publicar-migration.sh só aceita esse arquivo com geradoEm de no máximo 24 h: rode este script logo antes de publicar.
 #
 # SEGURANÇA: uma única consulta SELECT, dentro de BEGIN READ ONLY e com default_transaction_read_only=on. Não grava nada no banco.
@@ -29,8 +30,8 @@ done
 [[ "$DIAS" =~ ^[0-9]{1,3}$ ]] && [ "$DIAS" -ge 1 ] || { echo "--dias precisa ser um número de 1 a 999"; exit 2; }
 
 SQL="begin read only;
-select coalesce(json_agg(json_build_object('platform', platform, 'app_version', app_version, 'loja', loja, 'visto', visto) order by platform, app_version, loja), '[]'::json)
-  from (select i.platform, i.app_version, coalesce(s.name, i.store_id::text) as loja, max(i.last_seen_at) as visto
+select coalesce(json_agg(json_build_object('platform', platform, 'app_version', app_version, 'loja', loja, 'visto', visto, 'maquinas', maquinas) order by platform, app_version, loja), '[]'::json)
+  from (select i.platform, i.app_version, coalesce(s.name, i.store_id::text) as loja, max(i.last_seen_at) as visto, array_agg(distinct i.machine order by i.machine) as maquinas
           from app_instances i left join stores s on s.id = i.store_id
          where i.last_seen_at > now() - interval '$DIAS days' and btrim(coalesce(i.app_version, '')) <> ''
          group by 1, 2, 3) x;

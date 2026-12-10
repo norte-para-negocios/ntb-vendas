@@ -18,7 +18,7 @@ case "${1:-}" in
     until docker exec "$PILHA-db" pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; do sleep 2; done
     if [ "$(psql_ -d postgres -tAc "select 1 from pg_database where datname='ntb_vendas'")" != 1 ]; then
       # só lê da cópia compartilhada (um pg_dump do instantâneo); não derruba nem altera nada nela
-      docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$ORIGEM_DB" psql -h 127.0.0.1 -U supabase_admin -d postgres -tAc "select 1 from pg_database where datname='ntb_vendas_contrato_base'" | grep -q 1 || { echo "RECUSADO: a cópia compartilhada não tem o instantâneo ntb_vendas_contrato_base (rode banco.sh preparar)"; exit 2; }
+      docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$ORIGEM_DB" psql -h 127.0.0.1 -U supabase_admin -d postgres -tAc "select 1 from pg_database where datname='ntb_vendas_contrato_base'" | grep -q 1 || { echo "RECUSADO: a cópia compartilhada não tem o instantâneo ntb_vendas_contrato_base (rode banco.sh refazer)"; exit 2; }
       # papéis que a cópia compartilhada tem e a imagem nova ainda não (ex.: supabase_realtime_admin); os que já existem dão "already exists" e seguem
       docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$ORIGEM_DB" pg_dumpall -h 127.0.0.1 -U supabase_admin --roles-only --no-role-passwords | docker exec -i -e PGPASSWORD="$POSTGRES_PASSWORD" "$PILHA-db" psql -h 127.0.0.1 -U supabase_admin -d postgres -q -o /dev/null 2>/dev/null || true
       psql_ -d postgres -c "drop database if exists ntb_vendas with (force)"
@@ -34,6 +34,11 @@ case "${1:-}" in
       psql_ -d postgres -c "create database ntb_vendas_contrato_base template ntb_vendas owner supabase_admin"
       "${DC[@]}" up -d
     fi
+    # o pg_dump acima vai sem comentários: leva o registro de origem do instantâneo (backup da produção, data) da cópia compartilhada para o da pilha,
+    # senão o portão da pilha recusa "banco de prova sem registro de origem"
+    META="$(docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$ORIGEM_DB" psql -h 127.0.0.1 -U supabase_admin -d postgres -tAc "select coalesce(shobj_description(oid,'pg_database'),'') from pg_database where datname='ntb_vendas_contrato_base'")"
+    case "$META" in *\'*) echo "RECUSADO: registro de origem com aspas simples"; exit 2 ;; esac
+    [ -z "$META" ] || psql_ -d postgres -c "comment on database ntb_vendas_contrato_base is '$META'"
     echo "Pilha $PILHA pronta. Use: export NTB_PILHA=$PILHA NTB_PORTA_PG=$NTB_PORTA_PG NTB_PORTA_API=$NTB_PORTA_API  (e .env.local com NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:$NTB_PORTA_API)"
     ;;
   parar) "${DC[@]}" stop ;;

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Grava o roteiro de UM robô: restaura o banco do instantâneo e roda o robô com o gravador ligado. Só 127.0.0.1 (as travas dos robôs recusam o resto).
-# Pré-requisitos: scripts do banco (banco.sh preparar já rodou) e o Vendas DA VERSÃO que se quer gravar no ar em http://127.0.0.1:3108
+# Pré-requisitos: scripts do banco (banco.sh refazer já rodou) e o Vendas DA VERSÃO que se quer gravar no ar em http://127.0.0.1:3108
 # (para o 1.2.121: worktree do commit 104871d com .env.local da cópia, `next dev -p 3108 -H 127.0.0.1`).
 # Uso: e2e/contrato/gravar.sh <rotulo> <robo.mts> [VAR=valor ...]    Ex.: e2e/contrato/gravar.sh conta-zz-pc conta.mts ROBO_LOJA=zz ROBO_TAMANHO=pc
 set -euo pipefail

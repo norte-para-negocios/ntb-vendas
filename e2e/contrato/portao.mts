@@ -6,6 +6,8 @@
 //   2) sessão antiga: restaura, repete o começo (os logins), aplica a migration e repete o resto com as sessões abertas antes dela;
 //   3) com --volta: aplica a migration e o plano de volta e repete tudo de novo (o plano de volta tem de devolver o app ao normal);
 //   4) confere no catálogo que cada função/argumento que o app usa continua existindo e com permissão da chave anon.
+//   0) o banco de prova é o instantâneo do backup noturno DA PRODUÇÃO (e2e/contrato/banco.sh refazer), de no máximo 24 h: sem registro, de outra origem ou velho, recusa (saída 2).
+//      O backup usado (nome, data) vai para o texto e para o relatório JSON ("instantaneo"), e dali para o recibo PASSOU.
 // Sai 0 = PASSOU, 1 = REPROVOU, 2 = recusou rodar. Só 127.0.0.1, na cópia local; nunca toca a produção.
 import fs from 'node:fs'
 import path from 'node:path'
@@ -17,7 +19,7 @@ import { segredosDosLogins } from './gravador.ts'
 import { executar, type Ambiente } from './executor.ts'
 import {
   lerArquivoVersoes, versoesAndroid, caminhosDoContrato, pontoDeCorte, chamadasComSessaoAntiga, assinaturasDoContrato, avaliarAssinatura,
-  montarRelatorio, achadosSemContrato, numeroDaMigration, extrairPlanoDeVolta, type Achado, type LinhaPg, type VersaoEmLoja, type Modo,
+  montarRelatorio, achadosSemContrato, numeroDaMigration, extrairPlanoDeVolta, validarInstantaneo, type Instantaneo, type Achado, type LinhaPg, type VersaoEmLoja, type Modo,
 } from './portao.ts'
 import { ANDROID_MANUAL, ANDROID_MAIS_NOVA } from '../../lib/versoes-android-manual.ts'
 
@@ -35,6 +37,20 @@ if (!fs.existsSync(migration)) recusa(`não achei ${migration}`)
 const ANON = valorEnv(lerEnvLocal(RAIZ) ?? '', 'NEXT_PUBLIC_SUPABASE_ANON_KEY') ?? recusa('.env.local sem NEXT_PUBLIC_SUPABASE_ANON_KEY')
 const rev: Record<string, string> = Object.fromEntries(Object.entries(segredosDosLogins(RAIZ)).map(([v, k]) => [k, v]))
 const amb: Ambiente = { anon: ANON, marcaParaValor: rev, estrito: flag('estrito-valor') }
+
+// ---------- banco de prova: tem de ser a produção de ontem à noite, não uma foto velha ----------
+function lerInstantaneo(): Instantaneo {
+  let bruto = ''
+  try { bruto = execFileSync(BANCO_SH, ['instantaneo'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim() } catch (e: any) {
+    return recusa(`não consegui ler o registro do banco de prova: ${String(e.stdout ?? '').trim() || String(e.stderr ?? '').trim() || e.message}`)
+  }
+  let j: Instantaneo | null = null
+  try { j = bruto ? JSON.parse(bruto) : null } catch { /* registro ilegível = sem registro */ }
+  const problemas = validarInstantaneo(j)
+  if (problemas.length) return recusa(`banco de prova não vale:\n${problemas.map((x) => '  - ' + x).join('\n')}`)
+  return j as Instantaneo
+}
+const instantaneo = lerInstantaneo()
 
 // ---------- o banco local é UM só: nada mais pode estar usando enquanto o portão restaura e aplica ----------
 // (em 07/12 dois robôs restauraram ao mesmo tempo: "database ntb_vendas already exists" e resultados trocados). Recusa em vez de dar resultado falso.
@@ -172,8 +188,8 @@ banco('restaurar') // deixa a cópia como estava
 
 // um achado por chamada e modo; a mesma chamada reprovada nos dois modos conta uma vez (a de sessão nova)
 const vistos = new Set<string>(); const unicos = achados.filter((a) => { const k = `${a.versao.plataforma}${a.versao.versao}|${a.roteiro}|${a.i}|${a.nome}|${a.modo === 'antiga' ? '' : a.modo}|${a.categoria}`; if (a.modo === 'antiga' && achados.some((b) => b.modo === 'nova' && b.versao === a.versao && b.roteiro === a.roteiro && b.i === a.i)) return false; if (vistos.has(k)) return false; vistos.add(k); return true })
-const rel = montarRelatorio(unicos, { migration: path.relative(RAIZ, migration), versoes: contratos.map((c) => c.v).concat(versoes.filter((v) => !contratos.some((c) => c.v === v))), chamadas: chamadasTotal, comSessaoAntiga: comAntiga, melhoras, voltaTestada: !!arqVolta })
+const rel = montarRelatorio(unicos, { migration: path.relative(RAIZ, migration), versoes: contratos.map((c) => c.v).concat(versoes.filter((v) => !contratos.some((c) => c.v === v))), chamadas: chamadasTotal, comSessaoAntiga: comAntiga, melhoras, voltaTestada: !!arqVolta, instantaneo })
 console.log('\n' + rel.texto)
 const saida = arg('relatorio')
-if (saida) { fs.mkdirSync(path.dirname(path.resolve(saida)), { recursive: true }); fs.writeFileSync(path.resolve(saida), JSON.stringify({ migration: path.basename(migration), passou: rel.passou, achados: unicos, chamadas: chamadasTotal, comSessaoAntiga: comAntiga }, null, 1)) }
+if (saida) { fs.mkdirSync(path.dirname(path.resolve(saida)), { recursive: true }); fs.writeFileSync(path.resolve(saida), JSON.stringify({ migration: path.basename(migration), passou: rel.passou, instantaneo, achados: unicos, seguram: rel.seguram, chamadas: chamadasTotal, comSessaoAntiga: comAntiga }, null, 1)) }
 process.exit(rel.passou ? 0 : 1)

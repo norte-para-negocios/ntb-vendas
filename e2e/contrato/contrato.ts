@@ -51,6 +51,15 @@ function mesclar(fs: any[]): any {
   return tipos.join('|')
 }
 
+/** Texto curto de uma forma para a mensagem de diferença (um objeto inteiro estourava o limite do relatório e escondia o "veio"). */
+function rotuloDaForma(f: any): string {
+  if (f && typeof f === 'object' && !Array.isArray(f)) {
+    const ks = Object.keys(f).map((k) => k.replace(/\?$/, ''))
+    return `um objeto (${ks.length} ${ks.length === 1 ? 'campo' : 'campos'}: ${ks.slice(0, 3).join(', ')}${ks.length > 3 ? ', ...' : ''})`
+  }
+  return JSON.stringify(f)
+}
+
 /** Diferenças entre o formato gravado (esp) e o observado (obt). Lista vazia = mesmo formato. Lista vazia de um lado casa com qualquer lista. */
 export function difForma(esp: any, obt: any, cam = '', opc: { chavesNovas?: boolean } = {}): string[] {
   if (typeof esp === 'string' || typeof obt === 'string') {
@@ -60,7 +69,7 @@ export function difForma(esp: any, obt: any, cam = '', opc: { chavesNovas?: bool
       const e = new Set(esp.split('|')); const o = obt.split('|').filter((t) => t !== 'null')
       return o.every((t) => e.has(t)) ? [] : [`forma ${cam || '(raiz)'}: era ${esp}, veio ${obt}`]
     }
-    return [`forma ${cam || '(raiz)'}: era ${JSON.stringify(esp)}, veio ${JSON.stringify(obt)}`]
+    return [`forma ${cam || '(raiz)'}: era ${rotuloDaForma(esp)}, veio ${rotuloDaForma(obt)}`]
   }
   if (Array.isArray(esp) || Array.isArray(obt)) {
     if (!(Array.isArray(esp) && Array.isArray(obt))) return [`forma ${cam || '(raiz)'}: lista vs objeto`]

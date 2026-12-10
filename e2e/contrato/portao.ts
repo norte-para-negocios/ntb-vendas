@@ -5,7 +5,9 @@ import type { Chamada } from './contrato.ts'
 import { compararVersoes } from '../../lib/versoesPorLoja.ts'
 
 export type Plataforma = 'windows' | 'android'
-export type VersaoEmLoja = { plataforma: Plataforma; versao: string; lojas: string[] }
+/** Onde a versão roda: loja, quando foi vista pela última vez (app_instances.last_seen_at) e em quais computadores (app_instances.machine). */
+export type OndeRoda = { loja: string; visto?: string; maquinas?: string[] }
+export type VersaoEmLoja = { plataforma: Plataforma; versao: string; lojas: string[]; onde?: OndeRoda[] }
 
 // ---------- versões em loja ----------
 /** Linhas de `app_instances` (platform, app_version, e opcionalmente o nome da loja em `loja`) ou {plataforma, versao, lojas?}. */
@@ -19,9 +21,15 @@ export function lerVersoes(linhas: any[]): VersaoEmLoja[] {
     const v = m.get(k) ?? { plataforma, versao, lojas: [] }
     const lojas = [...(Array.isArray(l.lojas) ? l.lojas : []), ...(l.loja ? [l.loja] : [])]
     for (const x of lojas) if (!v.lojas.includes(x)) v.lojas.push(x)
+    if (l.loja && (l.visto || l.maquinas || l.machine)) {
+      const maq = [...(Array.isArray(l.maquinas) ? l.maquinas : []), ...(l.machine ? [l.machine] : [])].map(String)
+      const o = (v.onde ??= []).find((x) => x.loja === l.loja) ?? (v.onde.push({ loja: l.loja }), v.onde[v.onde.length - 1])
+      if (l.visto && (!o.visto || Date.parse(l.visto) > Date.parse(o.visto))) o.visto = String(l.visto)
+      if (maq.length) o.maquinas = [...new Set([...(o.maquinas ?? []), ...maq])].sort()
+    }
     m.set(k, v)
   }
-  return ordenar([...m.values()].map((v) => ({ ...v, lojas: [...v.lojas].sort((a, b) => a.localeCompare(b, 'pt')) })))
+  return ordenar([...m.values()].map((v) => ({ ...v, lojas: [...v.lojas].sort((a, b) => a.localeCompare(b, 'pt')), ...(v.onde ? { onde: [...v.onde].sort((a, b) => a.loja.localeCompare(b.loja, 'pt')) } : {}) })))
 }
 /** Arquivo de versões em loja: o objeto { geradoEm, fonte, versoes } do exportador, ou a lista solta antiga (fonte "desconhecida"). */
 export type ArquivoVersoes = { versoes: VersaoEmLoja[]; fonte: string; geradoEm: string | null }
@@ -40,7 +48,8 @@ export function versoesAndroid(manual: Record<string, { versao: string; confirma
   const m = new Map<string, VersaoEmLoja>()
   for (const [loja, x] of Object.entries(manual)) {
     const v = m.get(x.versao) ?? { plataforma: 'android' as const, versao: x.versao, lojas: [] }
-    v.lojas.push(loja); m.set(x.versao, v)
+    v.lojas.push(loja); if (x.confirmadoEm) (v.onde ??= []).push({ loja, visto: x.confirmadoEm })
+    m.set(x.versao, v)
   }
   if (maisNova && !m.has(maisNova)) m.set(maisNova, { plataforma: 'android', versao: maisNova, lojas: [] })
   return ordenar([...m.values()])
@@ -174,6 +183,42 @@ export function tentativaDeAppNovo(todas: Chamada[], c: Chamada): boolean {
   return todas.some((d) => fallbackSuperado(c, d))
 }
 
+// ---------- instantâneo do banco de prova ----------
+/** Registro gravado junto do instantâneo por `e2e/contrato/banco.sh refazer` (comentário do banco ntb_vendas_contrato_base). */
+export type Instantaneo = { origem: string; backup_nome: string; backup_data: string; backup_bytes?: number; backup_sha256?: string; criado_em?: string }
+export const MAX_HORAS_INSTANTANEO = 24
+const FUSO = 'America/Sao_Paulo'
+const dataCurta = (iso: string) => new Intl.DateTimeFormat('pt-BR', { timeZone: FUSO, day: '2-digit', month: '2-digit' }).format(new Date(iso))
+const dataHora = (iso: string) => {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('pt-BR', { timeZone: FUSO, day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(iso)).map((x) => [x.type, x.value]))
+  return `${p.day}/${p.month}/${p.year} ${p.hour}:${p.minute}`
+}
+/** Lista de problemas (vazia = vale). O portão só prova contra o backup noturno DA PRODUÇÃO, de no máximo 24 h; foto velha ou simulada não prova nada. */
+export function validarInstantaneo(i: Partial<Instantaneo> | null | undefined, agora: Date = new Date(), maxHoras = MAX_HORAS_INSTANTANEO): string[] {
+  if (!i || typeof i !== 'object') return ['o banco de prova não tem registro de origem (sem registro de origem não dá para saber se é a produção). Refaça com e2e/contrato/banco.sh refazer']
+  const p: string[] = []
+  if (i.origem !== 'produção') p.push(`a origem do banco de prova é ${JSON.stringify(i.origem ?? null)}, não a produção. Refaça com e2e/contrato/banco.sh refazer`)
+  if (!String(i.backup_nome ?? '').trim()) p.push('o registro do banco de prova não diz o backup_nome')
+  const t = Date.parse(String(i.backup_data ?? ''))
+  if (!Number.isFinite(t)) p.push('backup_data ausente ou ilegível no registro do banco de prova')
+  else {
+    const horas = (agora.getTime() - t) / 3600e3
+    if (horas < -0.1) p.push(`backup_data no futuro (${i.backup_data})`)
+    else if (horas > maxHoras) p.push(`banco de prova velho: o backup é de ${dataHora(new Date(t).toISOString())}, há ${Math.floor(horas)} h (máximo ${maxHoras} h). Refaça com e2e/contrato/banco.sh refazer`)
+  }
+  return p
+}
+export const descreverInstantaneo = (i: Instantaneo) => `backup noturno da ${i.origem} ${i.backup_nome} (feito em ${dataHora(i.backup_data)})`
+
+/** Lojas e computadores que rodam a versão: é quem segura a publicação quando ela reprova. */
+export function quemSegura(v: VersaoEmLoja): string[] {
+  const por = new Map((v.onde ?? []).map((o) => [o.loja, o]))
+  return v.lojas.map((loja) => {
+    const o = por.get(loja)
+    return `${loja} ${v.versao}${o?.maquinas?.length ? ` (${o.maquinas.join(', ')})` : ''}${o?.visto ? ` visto em ${dataCurta(o.visto)}` : ''}`
+  })
+}
+
 // ---------- relatório ----------
 const FLUXOS: [RegExp, string][] = [
   [/^create_order_/, 'Lançar pedido (garçom, balcão, QR, modo Aberto)'],
@@ -191,23 +236,27 @@ const TITULO: Record<Categoria, string> = {
 }
 export type Modo = 'nova' | 'antiga' | 'volta' | 'catalogo' | 'app_antigo'
 export type Achado = { versao: VersaoEmLoja; roteiro: string; i: number; nome: string; modo: Modo; categoria: Categoria; detalhe: string }
-export type Contexto = { migration: string; versoes: VersaoEmLoja[]; chamadas: number; comSessaoAntiga: number; melhoras: number; voltaTestada: boolean }
+export type Contexto = { migration: string; versoes: VersaoEmLoja[]; chamadas: number; comSessaoAntiga: number; melhoras: number; voltaTestada: boolean; instantaneo?: Instantaneo }
 const nomeVersao = (v: VersaoEmLoja) => `${v.plataforma === 'windows' ? 'Windows' : 'Android'} ${v.versao}${v.lojas.length ? ` (${v.lojas.join(', ')})` : ''}`
 
-export function montarRelatorio(achados: Achado[], ctx: Contexto): { passou: boolean; texto: string } {
+export type Segura = { plataforma: Plataforma; versao: string; lojas: string[] }
+export function montarRelatorio(achados: Achado[], ctx: Contexto): { passou: boolean; texto: string; seguram: Segura[] } {
   const L: string[] = []
   L.push(`PORTÃO DE MIGRATION: ${ctx.migration}`)
   L.push(`Versões conferidas: ${ctx.versoes.length ? ctx.versoes.map(nomeVersao).join('; ') : '(nenhuma)'}`)
+  if (ctx.instantaneo) L.push(`Banco de prova: ${descreverInstantaneo(ctx.instantaneo)}.`)
   L.push(`Provas: ${ctx.chamadas} chamadas repetidas contra o banco com a migration, ${ctx.comSessaoAntiga} chamadas com sessão aberta antes da migration${ctx.voltaTestada ? ', e de novo depois do plano de volta' : ''}.`)
   if (!achados.length) {
     L.push('', `PASSOU: nenhuma diferença. O app que está na loja continua fazendo tudo igual${ctx.melhoras ? ` (${ctx.melhoras} chamada(s) que antes falhavam por função inexistente agora respondem)` : ''}.`)
-    return { passou: true, texto: L.join('\n') + '\n' }
+    return { passou: true, texto: L.join('\n') + '\n', seguram: [] }
   }
   L.push('', 'REPROVOU: esta migration quebra o app que está na loja. NÃO publicar.')
   const porVersao = new Map<string, Achado[]>()
   for (const a of achados) { const k = nomeVersao(a.versao); porVersao.set(k, [...(porVersao.get(k) ?? []), a]) }
   for (const [versao, lista] of porVersao) {
     L.push('', `${versao}:`)
+    const quem = quemSegura(lista[0].versao)
+    L.push(`  Quem segura a publicação: ${quem.length ? quem.join('; ') : 'nenhuma loja registrada rodando esta versão (versão mais nova publicada ou lista manual)'}`)
     const grupos = new Map<string, Achado[]>()
     for (const a of lista) { const k = `${a.categoria}|${a.categoria === 'sem_contrato' ? '' : rotuloDoFluxo(a.nome)}|${a.nome}`; grupos.set(k, [...(grupos.get(k) ?? []), a]) }
     for (const g of grupos.values()) {
@@ -220,7 +269,9 @@ export function montarRelatorio(achados: Achado[], ctx: Contexto): { passou: boo
     }
   }
   L.push('', `Total: ${achados.length} diferença(s). Corrija a migration (mantenha a função antiga e seus argumentos até a última loja atualizar) e rode o portão de novo.`)
-  return { passou: false, texto: L.join('\n') + '\n' }
+  const vistas = new Map<string, VersaoEmLoja>()
+  for (const a of achados) vistas.set(`${a.versao.plataforma}|${a.versao.versao}`, a.versao)
+  return { passou: false, texto: L.join('\n') + '\n', seguram: [...vistas.values()].map((v) => ({ plataforma: v.plataforma, versao: v.versao, lojas: quemSegura(v) })) }
 }
 
 // ---------- migration e volta ----------

@@ -6,6 +6,7 @@ import type { Chamada } from './contrato.ts'
 import {
   lerVersoes, lerArquivoVersoes, achadosSemContrato, versoesAndroid, caminhosDoContrato, pontoDeCorte, chamadasComSessaoAntiga, avaliarAssinatura, assinaturasDoContrato,
   diagnosticar, fallbackSuperado, tentativaDeAppNovo, rotuloDoFluxo, montarRelatorio, numeroDaMigration, extrairPlanoDeVolta, type Achado, type LinhaPg,
+  validarInstantaneo, quemSegura, descreverInstantaneo, type Instantaneo,
 } from './portao.ts'
 
 const chamada = (o: Partial<Chamada> & { nome: string }): Chamada => ({
@@ -222,4 +223,66 @@ test('numeroDaMigration e extrairPlanoDeVolta', () => {
   const sql = ['-- 199: x', 'begin;', 'select 1;', 'commit;', '--', '-- PLANO DE VOLTA ATRÁS (rodar só se precisar):', '--', '-- begin;', '-- drop function f();', '-- commit;'].join('\n')
   assert.equal(extrairPlanoDeVolta(sql), 'begin;\ndrop function f();\ncommit;\n')
   assert.equal(extrairPlanoDeVolta('select 1;'), null)
+})
+
+// ---------- instantâneo do banco: tem de ser o backup noturno DA PRODUÇÃO, de no máximo 24 h ----------
+const AGORA = new Date('2026-12-09T15:00:00Z')
+const inst = (o: Partial<Instantaneo> = {}): Instantaneo => ({ origem: 'produção', backup_nome: 'vendas-2026-12-09.dump', backup_data: '2026-12-09T06:00:00Z', backup_bytes: 12345, ...o })
+test('validarInstantaneo: backup da produção de 9 h atrás vale', () => {
+  assert.deepEqual(validarInstantaneo(inst(), AGORA), [])
+})
+test('validarInstantaneo: sem registro nenhum recusa e manda refazer', () => {
+  const p = validarInstantaneo(null, AGORA)
+  assert.equal(p.length, 1); assert.match(p[0], /sem registro de origem/); assert.match(p[0], /banco\.sh refazer/)
+})
+test('validarInstantaneo: origem que não é produção (foto simulada, cópia à mão) recusa', () => {
+  assert.match(validarInstantaneo(inst({ origem: 'simulada' }), AGORA).join('|'), /origem.*produção/)
+  assert.match(validarInstantaneo(inst({ origem: undefined as any }), AGORA).join('|'), /origem.*produção/)
+})
+test('validarInstantaneo: mais de 24 h recusa dizendo há quantas horas; 23 h ainda vale', () => {
+  assert.match(validarInstantaneo(inst({ backup_data: '2026-12-08T14:00:00Z' }), AGORA).join('|'), /velho.*25 h.*24 h/)
+  assert.deepEqual(validarInstantaneo(inst({ backup_data: '2026-12-08T16:30:00Z' }), AGORA), [])
+})
+test('validarInstantaneo: data ausente, ilegível ou no futuro recusa; sem nome do backup recusa', () => {
+  assert.match(validarInstantaneo(inst({ backup_data: undefined as any }), AGORA).join('|'), /backup_data/)
+  assert.match(validarInstantaneo(inst({ backup_data: 'ontem' }), AGORA).join('|'), /backup_data/)
+  assert.match(validarInstantaneo(inst({ backup_data: '2026-12-10T15:00:00Z' }), AGORA).join('|'), /futuro/)
+  assert.match(validarInstantaneo(inst({ backup_nome: '' }), AGORA).join('|'), /backup_nome/)
+})
+test('descreverInstantaneo: nome, data no fuso da loja e origem', () => {
+  assert.equal(descreverInstantaneo(inst()), 'backup noturno da produção vendas-2026-12-09.dump (feito em 09/12/2026 03:00)')
+})
+test('lerVersoes: guarda quando cada loja foi vista e em quais computadores (formato do exportador)', () => {
+  const v = lerVersoes([
+    { platform: 'windows', app_version: '1.2.120', loja: 'ODARA', visto: '2026-12-04T18:00:00Z', maquinas: ['PC-CAIXA', 'PC2'] },
+    { platform: 'windows', app_version: '1.2.120', loja: 'Joy', visto: '2026-12-08T12:00:00Z' },
+  ])
+  assert.deepEqual(v[0].lojas, ['Joy', 'ODARA'])
+  assert.deepEqual(v[0].onde, [
+    { loja: 'Joy', visto: '2026-12-08T12:00:00Z' },
+    { loja: 'ODARA', visto: '2026-12-04T18:00:00Z', maquinas: ['PC-CAIXA', 'PC2'] },
+  ])
+})
+test('quemSegura: lista loja, versão, computador e dia em que foi vista', () => {
+  const v = { plataforma: 'windows' as const, versao: '1.2.120', lojas: ['ODARA'], onde: [{ loja: 'ODARA', visto: '2026-12-04T18:00:00Z', maquinas: ['PC-CAIXA'] }] }
+  assert.deepEqual(quemSegura(v), ['ODARA 1.2.120 (PC-CAIXA) visto em 04/12'])
+  assert.deepEqual(quemSegura({ plataforma: 'windows', versao: '1.2.120', lojas: ['Joy'] }), ['Joy 1.2.120'])
+  assert.deepEqual(quemSegura({ plataforma: 'android', versao: '1.0.54', lojas: [] }), [])
+})
+test('montarRelatorio: REPROVOU diz QUAL loja e computador segura a publicação, e o JSON leva a mesma lista', () => {
+  const v = { plataforma: 'windows' as const, versao: '1.2.120', lojas: ['ODARA'], onde: [{ loja: 'ODARA', visto: '2026-12-04T18:00:00Z', maquinas: ['PC-CAIXA'] }] }
+  const r = montarRelatorio([achado({ versao: v })], { migration: '198_x.sql', versoes: [v], chamadas: 10, comSessaoAntiga: 1, melhoras: 0, voltaTestada: false, instantaneo: inst() })
+  assert.match(r.texto, /Quem segura a publicação: ODARA 1\.2\.120 \(PC-CAIXA\) visto em 04\/12/)
+  assert.deepEqual(r.seguram, [{ plataforma: 'windows', versao: '1.2.120', lojas: ['ODARA 1.2.120 (PC-CAIXA) visto em 04/12'] }])
+  assert.match(r.texto, /Banco de prova: backup noturno da produção vendas-2026-12-09\.dump/)
+})
+test('montarRelatorio: versão sem loja registrada reprova sem inventar loja', () => {
+  const v = { plataforma: 'android' as const, versao: '1.0.54', lojas: [] }
+  const r = montarRelatorio([achado({ versao: v })], { migration: 'x.sql', versoes: [v], chamadas: 1, comSessaoAntiga: 0, melhoras: 0, voltaTestada: false })
+  assert.match(r.texto, /Quem segura a publicação: nenhuma loja registrada/)
+})
+test('montarRelatorio: PASSOU também registra de qual backup da produção veio a prova', () => {
+  const r = montarRelatorio([], { migration: '213_x.sql', versoes: [], chamadas: 1, comSessaoAntiga: 0, melhoras: 0, voltaTestada: true, instantaneo: inst() })
+  assert.match(r.texto, /PASSOU/); assert.match(r.texto, /Banco de prova: backup noturno da produção vendas-2026-12-09\.dump \(feito em 09\/12\/2026 03:00\)/)
+  assert.deepEqual(r.seguram, [])
 })
