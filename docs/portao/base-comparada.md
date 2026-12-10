@@ -30,3 +30,18 @@ Uma migration vazia (`select 1`) dava as mesmas diferenças que a 213. Decisão 
 - Chamada que falha igual nos dois lados esconde uma piora que **não** muda status, código, categoria nem forma (ex.: valor errado dentro da mesma forma). O modo `--estrito-valor` compara conteúdo contra o contrato, não contra a base.
 - A idade do instantâneo usa a data do cabeçalho do dump lida como UTC (conservador, ver `banco.sh`): o backup das 03:30 de Brasília vale até 00:30 do dia seguinte, e entre 00:30 e 03:30 o portão recusa até haver backup novo.
 - Tempo esgotado que some na segunda tentativa na base e fica nas 3 com a migration reprova (pode ser falso positivo de máquina cheia: rode de novo com a máquina parada).
+
+## Revisão do Opus: o que foi corrigido e o que ainda é limite
+
+Corrigido:
+- **Mesma falha = mesma mensagem.** Além de status, código, categoria e forma, a comparação usa o texto do erro (ids e números tirados). Um `success:false` com outro motivo é "piorou".
+- **Função sumida / sem grant nunca é "já existente"**, mesmo se a base também falhar (restore incompleto).
+- **`banco.sh refazer` recusa dentro de pilha** (`NTB_PILHA`); `pilha.sh criar` recopia se o registro do instantâneo mudou.
+- **`refazer` recusa restore com erro** (ignora só "already exists", papéis e extensões).
+- **`publicar-migration.sh` reprova publicação real sem relatório do portão.**
+- Cache da base passou para a versão 2 (formato novo).
+
+Limites que continuam (não bloqueiam, mas é bom saber):
+- O teto de "já existentes" não é limitado: muitas falhas antigas na base ficam só listadas no relatório (coberturas perdidas nelas não reprovam).
+- A chave do cache da base não leva o hash dos arquivos do comparador; mudou o comparador sem mudar `VERSAO_BASE`, use `--refazer-base`.
+- Timeout repetido até 3x sem pausa entre as tentativas.

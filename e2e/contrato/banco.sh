@@ -41,6 +41,8 @@ case "${1:-}" in
     echo "RECUSADO: 'preparar' simulava a volta da 198 numa cópia velha e foi aposentado. Use '$0 refazer' (backup noturno da produção, sem simular nada)."; exit 2
     ;;
   refazer)
+    # o instantâneo é da cópia compartilhada: as pilhas (pilha.sh) o copiam dela. Refazer dentro de uma pilha deixaria a cópia compartilhada velha.
+    [ -z "${NTB_PILHA:-}" ] || { echo "RECUSADO: 'refazer' só vale na cópia compartilhada (sem NTB_PILHA). Refaça lá e depois rode 'pilha.sh criar' para a pilha copiar o instantâneo novo."; exit 2; }
     # 1) baixar (leitura) e 2) restaurar: os dois scripts já existentes da cópia local; este aqui só confere e tira o instantâneo.
     DUMPS="$DADOS/dump"; mkdir -p "$DUMPS"
     "$RAIZ/scripts/local/local.sh" baixar
@@ -57,6 +59,9 @@ case "${1:-}" in
       || { echo "RECUSADO: não entendi a data do dump ('$CRIADO') ou ela não bate com o nome $NOME"; exit 1; }
     BYTES="$(wc -c < "$DUMP" | tr -d ' ')"; SHA="$(shasum -a 256 "$DUMP" | cut -d' ' -f1)"
     "$RAIZ/scripts/local/local.sh" restaurar
+    # restore com erro = banco incompleto (função sumida, grant faltando): a prova ficaria enganosa. Erros esperados e inofensivos de roles/extensões são ignorados.
+    ERROS="$(grep -i 'error' "$DADOS/restaura.log" 2>/dev/null | grep -vi -E 'already exists|role .* does not exist|must be owner of (extension|event trigger)|extension .* (does not exist|is not available)' || true)"
+    [ -z "$ERROS" ] || { echo "RECUSADO: o restore do backup teve erros que podem deixar o banco incompleto (instantâneo NÃO feito). Primeiros:"; printf '%s\n' "$ERROS" | head -8; echo "Veja $DADOS/restaura.log"; exit 1; }
     # a marca de limpeza (limpar-segredos.sql) tem de estar no banco restaurado antes de virar instantâneo
     [ "$(psql_ -d "$BANCO" -tAc "select 1 from ntb_local.copia_limpa where id = 1" 2>/dev/null)" = 1 ] || { echo "RECUSADO: o banco restaurado não tem a marca de 'cópia limpa'. Instantâneo NÃO feito."; exit 1; }
     # estatísticas do planejador: o pg_restore não deixa nenhuma e a produção tem (autovacuum). Sem elas a cópia escolhe planos ruins e o histórico de vendas

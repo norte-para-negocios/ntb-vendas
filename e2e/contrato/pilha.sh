@@ -16,6 +16,15 @@ case "${1:-}" in
     docker info >/dev/null 2>&1 || { echo "Docker parado"; exit 2; }
     "${DC[@]}" up -d db
     until docker exec "$PILHA-db" pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; do sleep 2; done
+    # pilha antiga com instantâneo de OUTRO backup: apaga e recopia (senão o portão da pilha provaria contra dado velho)
+    META_ORIGEM="$(docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$ORIGEM_DB" psql -h 127.0.0.1 -U supabase_admin -d postgres -tAc "select coalesce(shobj_description(oid,'pg_database'),'') from pg_database where datname='ntb_vendas_contrato_base'")"
+    META_PILHA="$(psql_ -d postgres -tAc "select coalesce(shobj_description(oid,'pg_database'),'') from pg_database where datname='ntb_vendas_contrato_base'")"
+    if [ -n "$META_ORIGEM" ] && [ "$META_ORIGEM" != "$META_PILHA" ]; then
+      echo "Instantâneo da pilha difere do da cópia compartilhada: recopiando."
+      docker stop "$PILHA-rest" "$PILHA-realtime" >/dev/null 2>&1 || true
+      psql_ -d postgres -c "drop database if exists ntb_vendas_contrato_base with (force)"
+      psql_ -d postgres -c "drop database if exists ntb_vendas with (force)"
+    fi
     if [ "$(psql_ -d postgres -tAc "select 1 from pg_database where datname='ntb_vendas'")" != 1 ]; then
       # só lê da cópia compartilhada (um pg_dump do instantâneo); não derruba nem altera nada nela
       docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$ORIGEM_DB" psql -h 127.0.0.1 -U supabase_admin -d postgres -tAc "select 1 from pg_database where datname='ntb_vendas_contrato_base'" | grep -q 1 || { echo "RECUSADO: a cópia compartilhada não tem o instantâneo ntb_vendas_contrato_base (rode banco.sh refazer)"; exit 2; }

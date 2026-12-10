@@ -120,6 +120,9 @@ echo "-- 2. Plano de volta e funções que chamam funções"
 rodar_gate funcoes "${PUBLICAR_FUNCOES_CMD:-}" cmd_funcoes_real || reprovou "plano de volta ou função chamando função sumida"
 
 # o que a prova de fato usou (o portão grava o registro no relatório); sem relatório (ensaio com dublê), vale o registro conferido no começo
+if [ ! -s "$RELATORIO" ] && [ "$ENSAIO" -eq 0 ]; then
+  reprovou "o portão não deixou relatório ($RELATORIO): sem ele não há como provar a base comparada nem o backup usado"
+fi
 if [ -s "$RELATORIO" ]; then
   R_INST="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(j.instantaneo)process.stdout.write(JSON.stringify(j.instantaneo))}catch{}' "$RELATORIO")"
   [ -z "$R_INST" ] || INST_JSON="$R_INST"

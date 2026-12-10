@@ -75,3 +75,24 @@ test('relatório: com achado de piora continua REPROVOU, mesmo com já existente
   const r = montarRelatorio([{ versao: v, roteiro: 'r', i: 9, nome: 'rpc:toggle_service_fee_secure', modo: 'nova', categoria: 'recusa_nova', detalhe: 'x' }], { migration: '198_x.sql', versoes: [v], chamadas: 10, comSessaoAntiga: 0, melhoras: 0, voltaTestada: false, jaExistentes: [], baseComparada: true })
   assert.equal(r.passou, false); assert.match(r.texto, /REPROVOU/)
 })
+
+test('mesma status/código mas mensagem de erro diferente = piorou (success:false do app)', () => {
+  const d = quebrou('status')
+  const a = reg({ status: 200, resposta: { success: false, error: 'mesa fechada' }, diag: d })
+  const b = reg({ status: 200, resposta: { success: false, error: 'sem permissão no caixa' }, diag: d })
+  assert.equal(compararComBase(a, b).veredito, 'piorou')
+  const c = reg({ status: 200, resposta: { success: false, error: 'mesa fechada' }, diag: d })
+  assert.equal(compararComBase(a, c).veredito, 'ja_existente')
+})
+test('ids e números na mensagem não contam como diferença', () => {
+  const d = quebrou('status')
+  const a = reg({ status: 400, resposta: { message: 'pedido 12 da mesa 4 não existe' }, diag: d })
+  const b = reg({ status: 400, resposta: { message: 'pedido 98 da mesa 7 não existe' }, diag: d })
+  assert.equal(compararComBase(a, b).veredito, 'ja_existente')
+})
+test('função sumida ou sem grant nunca é já existente, nem se a base também falha', () => {
+  for (const c of ['funcao_sumida', 'sem_grant'] as const) {
+    const x = reg({ status: 404, resposta: { code: 'PGRST202', message: 'x' }, diag: quebrou(c) })
+    assert.equal(compararComBase(x, x).veredito, 'piorou')
+  }
+})

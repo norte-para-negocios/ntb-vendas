@@ -295,7 +295,7 @@ export function extrairPlanoDeVolta(sql: string): string | null {
 export const MAX_TENTATIVAS = 3
 /** Uma chamada repetida, resumida para comparar com a mesma chamada do outro lado (base x migration). */
 export type RegistroChamada = {
-  i: number; nome: string; status: number; formaJson: string; codigo: string; quebrou: boolean; categoria?: Categoria; detalhe: string; timeout: boolean; tentativas: number
+  i: number; nome: string; status: number; formaJson: string; codigo: string; quebrou: boolean; categoria?: Categoria; detalhe: string; timeout: boolean; tentativas: number; msg: string
 }
 export type Veredito = 'ok' | 'ja_existente' | 'piorou'
 export type JaExistente = { versao: VersaoEmLoja; roteiro: string; i: number; nome: string; modo: Modo; categoria: Categoria; detalhe: string }
@@ -309,16 +309,23 @@ export function ehTimeout(status: number, resposta: unknown): boolean {
   if (status === 504 || status === 408) return true
   return status >= 500 && /statement timeout|canceling statement|timeout|timed out/i.test(texto)
 }
+/** Texto do erro sem o que muda a cada chamada (ids, números, datas): serve para dizer se é a MESMA falha, não só o mesmo status. */
+export function mensagemNormalizada(resposta: unknown): string {
+  const o = resposta && typeof resposta === 'object' ? (resposta as any) : null
+  const partes = o ? [o.message, o.details, o.hint, o.error, o.code, o.success === false ? 'success:false' : ''] : [typeof resposta === 'string' ? resposta : '']
+  return partes.filter((x) => typeof x === 'string' && x).join(' | ').toLowerCase()
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '#').replace(/\d+/g, '#').replace(/\s+/g, ' ').slice(0, 400)
+}
 export function registroDe(r: { i: number; nome: string; status: number; resposta: unknown; diag: Diagnostico; tentativas?: number }): RegistroChamada {
   const o = r.resposta && typeof r.resposta === 'object' ? (r.resposta as any) : null
   return {
     i: r.i, nome: r.nome, status: r.status, formaJson: JSON.stringify(forma(r.resposta)), codigo: o && o.code !== undefined ? String(o.code) : '',
-    quebrou: r.diag.tipo === 'quebrou', categoria: r.diag.categoria, detalhe: r.diag.detalhe, timeout: ehTimeout(r.status, r.resposta), tentativas: r.tentativas ?? 1,
+    quebrou: r.diag.tipo === 'quebrou', categoria: r.diag.categoria, detalhe: r.diag.detalhe, timeout: ehTimeout(r.status, r.resposta), tentativas: r.tentativas ?? 1, msg: mensagemNormalizada(r.resposta),
   }
 }
 /** Mesma falha, do mesmo jeito: status, código do erro, categoria e forma normalizada IDÊNTICOS. Qualquer mudança é piora. */
 const mesmaFalha = (a: RegistroChamada, b: RegistroChamada) =>
-  a.status === b.status && a.codigo === b.codigo && a.categoria === b.categoria && a.formaJson === b.formaJson && a.timeout === b.timeout
+  a.status === b.status && a.codigo === b.codigo && a.categoria === b.categoria && a.formaJson === b.formaJson && a.timeout === b.timeout && a.msg === b.msg
 
 /** Decide uma chamada da migration contra a MESMA chamada da base. `piorou` reprova; `ja_existente` só entra no relatório. */
 export function compararComBase(base: RegistroChamada | undefined, atual: RegistroChamada): { veredito: Veredito; motivo: string } {
@@ -328,6 +335,8 @@ export function compararComBase(base: RegistroChamada | undefined, atual: Regist
     const t = atual.timeout ? ` (tempo esgotado em ${atual.tentativas} tentativa(s) com a migration; sem ela respondeu normalmente)` : ''
     return { veredito: 'piorou', motivo: `passava sem a migration e falha com ela${t}` }
   }
+  // função sumida / sem grant NUNCA é "já existente": é exatamente o que derruba o app em loja, mesmo que a base (restore incompleto) também esteja assim
+  if (atual.categoria === 'funcao_sumida' || atual.categoria === 'sem_grant') return { veredito: 'piorou', motivo: `${atual.categoria === 'sem_grant' ? 'sem permissão (grant)' : 'função sumida'}: não vale como "já existente" (a base também falha; confira se o banco de prova foi restaurado sem erro)` }
   if (mesmaFalha(base, atual)) return { veredito: 'ja_existente', motivo: atual.timeout ? `tempo esgotado igual nos dois lados (${base.tentativas}/${atual.tentativas} tentativas)` : 'resposta idêntica com e sem a migration' }
   return { veredito: 'piorou', motivo: `já falhava sem a migration, mas de outro jeito (base: status ${base.status}${base.codigo ? ` ${base.codigo}` : ''}; com a migration: status ${atual.status}${atual.codigo ? ` ${atual.codigo}` : ''}${atual.timeout && !base.timeout ? `, tempo esgotado em ${atual.tentativas} tentativa(s)` : ''})` }
 }

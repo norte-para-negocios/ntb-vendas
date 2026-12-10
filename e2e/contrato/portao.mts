@@ -187,7 +187,7 @@ async function passada(arqMigration: string, arqVoltaP: string | null, rotulo: s
 const NEUTRA = path.join(RAIZ, '.local-data', 'portao-neutra.sql')
 fs.mkdirSync(path.dirname(NEUTRA), { recursive: true }); fs.writeFileSync(NEUTRA, '-- migration neutra do portão: a base é o banco sem nenhuma mudança\nselect 1;\n')
 const DIR_BASE = path.join(RAIZ, '.local-data', 'portao-base')
-const VERSAO_BASE = 1
+const VERSAO_BASE = 2
 const chaveDaBase = crypto.createHash('sha256').update(JSON.stringify({
   v: VERSAO_BASE, inst: [instantaneo.backup_sha256 ?? instantaneo.backup_nome, instantaneo.criado_em ?? instantaneo.backup_data],
   contratos: contratos.map((c) => [c.v.plataforma, c.v.versao, c.roteiros.map((r) => crypto.createHash('sha256').update(JSON.stringify(r)).digest('hex'))]),
