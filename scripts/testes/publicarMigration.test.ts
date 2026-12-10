@@ -26,15 +26,21 @@ function cenario() {
   const versoes = join(d, 'versoes-em-loja.json');
   const gravarVersoes = (o: unknown) => writeFileSync(versoes, JSON.stringify(o));
   gravarVersoes({ geradoEm: new Date().toISOString(), fonte: 'app_instances', versoes: [{ platform: 'windows', app_version: '1.2.121', loja: 'Joy' }] });
+  // banco de prova falso: backup da produção de 9 h atrás (o real vem de e2e/contrato/banco.sh instantaneo)
+  const instJson = join(d, 'instantaneo.json');
+  const gravarInstantaneo = (o: unknown) => writeFileSync(instJson, JSON.stringify(o));
+  const horasAtras = (h: number) => new Date(Date.now() - h * 3600e3).toISOString();
+  gravarInstantaneo({ origem: 'produção', backup_nome: 'vendas-2026-12-09.dump', backup_data: horasAtras(9), backup_bytes: 100 });
   const env = {
     ...process.env,
+    PUBLICAR_INSTANTANEO_CMD: `cat ${instJson}`,
     PUBLICAR_VERSOES_ARQ: versoes,
     PUBLICAR_MIGRATIONS_DIR: migs, PASSOU_DIR: passou, PUBLICAR_BACKUP_DIR: backups,
     PUBLICAR_PORTAO_CMD: `bash ${join(d, 'portao.sh')}`, PUBLICAR_FUNCOES_CMD: `bash ${join(d, 'funcoes.sh')}`,
     PUBLICAR_BACKUP_CMD: `bash ${join(d, 'backup.sh')}`, PUBLICAR_APLICAR_CMD: `bash ${join(d, 'aplicar.sh')}`,
   } as NodeJS.ProcessEnv;
   const lido = () => (existsSync(log) ? readFileSync(log, 'utf8') : '');
-  return { d, migs, passou, backups, env, lido, versoes, gravarVersoes };
+  return { d, migs, passou, backups, env, lido, versoes, gravarVersoes, gravarInstantaneo, horasAtras, instJson };
 }
 const rodar = (script: string, args: string[], env: NodeJS.ProcessEnv, input = '') =>
   spawnSync('bash', [script, ...args], { env, input, encoding: 'utf8' });
@@ -285,5 +291,35 @@ const sha = (f: string) => createHash('sha256').update(readFileSync(f)).digest('
   assert.ok(!c2.lido().includes('aplicar'), 'não aplica migration trocada no meio do caminho');
   assert.ok(!existsSync(c2.passou) || readdirSync(c2.passou, { recursive: true }).filter((f) => String(f).endsWith('.passou.json')).length === 0, 'sem recibo');
   console.log('publicar: HEAD em origin/main e sha256 refeito antes de aplicar: ok');
+}
+
+// 13) achado 1 da revisão 2: o banco de prova tem de ser o backup da PRODUÇÃO de no máximo 24 h; a data/origem do backup vai para o recibo
+{
+  const roda = (c: ReturnType<typeof cenario>) => rodar(PUBLICAR, ['--ensaio', '213_compativel.sql'], c.env, '213\n');
+  const semNada = (c: ReturnType<typeof cenario>) => { assert.equal(c.lido(), '', 'recusou antes de rodar o portão'); assert.ok(!existsSync(c.passou) || readdirSync(c.passou, { recursive: true }).length === 0, 'sem recibo'); };
+
+  const velho = cenario(); velho.gravarInstantaneo({ origem: 'produção', backup_nome: 'vendas-2026-12-07.dump', backup_data: velho.horasAtras(30) });
+  const rv = roda(velho); assert.equal(rv.status, 2, rv.stdout + rv.stderr); assert.match(rv.stdout + rv.stderr, /velho.*30 h/); semNada(velho);
+
+  const simulado = cenario(); simulado.gravarInstantaneo({ origem: 'simulada', backup_nome: 'x.dump', backup_data: simulado.horasAtras(1) });
+  const rs = roda(simulado); assert.equal(rs.status, 2, rs.stdout + rs.stderr); assert.match(rs.stdout + rs.stderr, /não a produção/); semNada(simulado);
+
+  const sem = cenario(); writeFileSync(sem.instJson, '');
+  const rn = roda(sem); assert.equal(rn.status, 2, rn.stdout + rn.stderr); assert.match(rn.stdout + rn.stderr, /sem registro de origem/); semNada(sem);
+
+  const semComando = cenario(); semComando.env.PUBLICAR_INSTANTANEO_CMD = 'exit 1';
+  const rc = roda(semComando); assert.equal(rc.status, 2, rc.stdout + rc.stderr); semNada(semComando);
+
+  // PUBLICAR_INSTANTANEO_CMD só vale no ensaio
+  const real = cenario();
+  const rr = spawnSync('bash', [PUBLICAR, '213_compativel.sql'], { env: real.env, input: '', encoding: 'utf8' });
+  assert.equal(rr.status, 2); assert.match(rr.stdout, /PUBLICAR_.*só vale com --ensaio/);
+
+  const bom = cenario(); const ok = roda(bom);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr); assert.match(ok.stdout, /Prova\s*: contra o backup da produção vendas-2026-12-09\.dump/);
+  const recs = readdirSync(join(bom.passou, 'ensaio')).filter((f) => f.startsWith('migration-'));
+  const rec = JSON.parse(readFileSync(join(bom.passou, 'ensaio', recs[0]), 'utf8'));
+  assert.equal(rec.backup_origem, 'produção'); assert.equal(rec.backup_nome, 'vendas-2026-12-09.dump'); assert.match(rec.backup_data, /^\d{4}-\d{2}-\d{2}T/);
+  console.log('publicar: banco de prova velho, simulado ou sem registro recusa; recibo leva o backup usado: ok');
 }
 console.log('publicarMigration: ok');

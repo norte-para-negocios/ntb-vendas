@@ -227,7 +227,9 @@ test('CLI: sai com 2 quando o banco não é local e com 1 quando reprova', () =>
 function acharDump(): string | null {
   if (process.env.NORTE_DUMP_VENDAS && existsSync(process.env.NORTE_DUMP_VENDAS)) return process.env.NORTE_DUMP_VENDAS;
   for (const base of [resolve('.local-data/dump'), resolve('../vendas-robo-teste-etapa1/.local-data/dump')]) {
-    if (existsSync(base)) { const f = readdirSync(base).filter((x) => /^vendas-2.*\.dump$/.test(x)).sort().pop(); if (f) return join(base, f); }
+    // Este teste parte do esquema de ANTES das 196 a 212 (a 196 recusa aplicar sobre o corpo que já é o dela). O backup noturno da produção de hoje
+    // (banco.sh refazer) já tem a 196 a 212 aplicadas (menos a 198), então só servem dumps de antes de 01/12/2026, quando o pacote subiu.
+    if (existsSync(base)) { const f = readdirSync(base).filter((x) => /^vendas-2.*\.dump$/.test(x) && (x.match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? '9999') < '2026-12-01').sort().pop(); if (f) return join(base, f); }
   }
   return null;
 }

@@ -386,7 +386,9 @@ end $$;
 revoke all on function public.create_order_secure(uuid, uuid, text, text, jsonb, text, text, text, text) from public;
 grant execute on function public.create_order_secure(uuid, uuid, text, text, jsonb, text, text, text, text) to anon, authenticated;
 
--- create_order_v3 (reenvio sem duplicar): o corpo de hoje, mais p_token/p_prova repassados à create_order_secure. A de hoje fica como _base (volta atrás).
+-- create_order_v3 (reenvio sem duplicar). A de hoje fica como _base (volta atrás). Com a chave DESLIGADA a nova só repassa a chamada ao corpo de hoje
+-- (_create_order_v3_base, que por dentro chama a create_order_secure de cima com p_token e p_prova nulos = o de hoje), sem recopiar o corpo: responde
+-- igual a hoje para qualquer app. Só com a chave LIGADA ela segue o corpo abaixo, que repassa p_token/p_prova à create_order_secure.
 alter function public.create_order_v3(uuid, uuid, text, text, jsonb, text, text, uuid) rename to _create_order_v3_base;
 revoke all on function public._create_order_v3_base(uuid, uuid, text, text, jsonb, text, text, uuid) from public, anon, authenticated;
 create or replace function public.create_order_v3(p_table_id uuid, p_store_id uuid, p_order_type text, p_customer_name text, p_items jsonb, p_added_by_role text, p_added_by_name text, p_client_request_id uuid, p_token text default null, p_prova text default null)
@@ -395,6 +397,10 @@ declare
   v_prev jsonb;
   v_res jsonb;
 begin
+  if not _trava_ligada(p_store_id) then
+    return _create_order_v3_base(p_table_id, p_store_id, p_order_type, p_customer_name, p_items, p_added_by_role, p_added_by_name, p_client_request_id);
+  end if;
+
   if p_client_request_id is null then
     return create_order_secure(p_table_id, p_store_id, p_order_type, p_customer_name, p_items, p_added_by_role, p_added_by_name, p_token, p_prova);
   end if;

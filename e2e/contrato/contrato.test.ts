@@ -1,7 +1,7 @@
 // Seams (pontos de teste): forma(), mascarar(), construirRoteiro() e comparar(). Tudo puro, sem rede.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { limparDisp, forma, hashValor, construirRoteiro, comparar, resolverArgs, type Captura } from './contrato.ts'
+import { limparDisp, forma, hashValor, construirRoteiro, comparar, resolverArgs, difForma, type Captura } from './contrato.ts'
 
 const U1 = '11111111-1111-4111-8111-111111111111'
 const U2 = '22222222-2222-4222-8222-222222222222'
@@ -113,4 +113,14 @@ test('gravador: anota rpc e tabela de um contexto de navegador, com papel do JWT
   const ch = g.roteiro().chamadas
   assert.deepEqual(ch.map((c) => [c.tipo, c.nome, c.auth, c.disp]), [['rpc', 'login', 'anon', 'garcom'], ['tabela', 'products', 'anon', 'garcom']])
   assert.ok(!JSON.stringify(ch).includes('SegredoXyz123'))
+})
+
+test('difForma: objeto que virou null (ou o contrário) diz os dois lados em poucas palavras, sem cortar o "veio"', () => {
+  const objeto = { area: 'null', created_at: 'data', id: 'uuid', number: 'number', status: 'string', store_id: 'uuid', pin: 'string', pin_attempts: 'number' }
+  const d = difForma({ order: { tables: objeto } }, { order: { tables: 'null|objeto' } })
+  assert.equal(d.length, 1)
+  assert.match(d[0], /order\.tables: era um objeto \(8 campos: area, created_at, id/)
+  assert.match(d[0], /veio "null\|objeto"/)
+  assert.ok(d[0].length < 200, d[0])
+  assert.match(difForma({ a: 'string' }, { a: { x: 'string' } })[0], /era "string", veio um objeto \(1 campo: x\)/)
 })

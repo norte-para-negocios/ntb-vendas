@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
-# Banco de hoje (cópia local) para o contrato: prepara e restaura a base do gravador/repetidor. SÓ 127.0.0.1, cópia local. Nunca toca a produção.
-# Uso: e2e/contrato/banco.sh <preparar|restaurar|status>
-#   preparar  = aplica na cópia o "PLANO DE VOLTA ATRÁS" da 198 (é o estado da produção hoje: a 198 foi desfeita em 01/12) e tira o instantâneo
-#               `ntb_vendas_contrato_base`. Só roda uma vez; se o instantâneo já existe, recusa (use `restaurar`).
+# Banco de prova do contrato e do portão: o backup noturno DA PRODUÇÃO, restaurado na cópia local. SÓ 127.0.0.1. Nunca escreve na produção.
+# Uso: e2e/contrato/banco.sh <refazer|instantaneo|restaurar|aplicar|consultar|status>
+#   refazer   = refaz o instantâneo `ntb_vendas_contrato_base` a partir do backup noturno MAIS NOVO da produção, sem simular nada:
+#               1) scripts/local/local.sh baixar    (só LEITURA no servidor: ls + scp do backup que já existe; nenhum pg_dump novo)
+#               2) scripts/local/local.sh restaurar (restore + limpar-segredos + logins e cenários de teste; recusa copia sem marca de limpeza)
+#               3) roda ANALYZE (estatísticas como na produção), tira o instantâneo e grava junto dele, como comentário do banco, o registro { origem: "produção", backup_nome, backup_data,
+#                  backup_bytes, backup_sha256, criado_em }. backup_data é a hora em que o pg_dump foi feito (cabeçalho do próprio dump).
+#               O portão (portao.mts) e o publicar-migration.sh recusam registro ausente, de outra origem ou com mais de 24 h.
+#               O instantâneo novo só substitui o antigo no fim, depois de pronto (falha no meio não deixa a cópia sem instantâneo).
+#   instantaneo = imprime o registro (JSON, uma linha). Sem instantâneo ou sem registro: nada na saída e código 2.
 #   aplicar <arquivo.sql> = aplica o SQL no banco `ntb_vendas` da cópia e reinicia API/Realtime (recarrega o cache de funções). Usado pelo portão de migration.
 #   consultar = lê um SQL do stdin, roda no `ntb_vendas` e imprime o resultado seco (psql -tA). Só leitura por convenção.
 #   restaurar = volta o banco `ntb_vendas` ao instantâneo (derruba e recria a partir dele; reinicia API e Realtime da cópia) e congela o
@@ -32,24 +38,51 @@ existe() { [ "$(psql_ -d postgres -tAc "select 1 from pg_database where datname=
 
 case "${1:-}" in
   preparar)
-    existe "$BASE" && { echo "RECUSADO: o instantâneo $BASE já existe (use 'restaurar')."; exit 2; }
-    MIG="$(ls "$RAIZ"/supabase/migrations/198_*.sql)"
-    TMP="$(mktemp)"; trap 'rm -f "$TMP"' EXIT
-    # O plano de volta está comentado no fim da 198, depois da linha "PLANO DE VOLTA ATRÁS": tira o primeiro "-- " de cada linha.
-    awk '/PLANO DE VOLTA ATR/{f=1; next} f && /^-- /{sub(/^-- /,""); print} f && /^--$/{next}' "$MIG" | grep -v '^$' > "$TMP"
-    grep -q '^begin;' "$TMP" && grep -q '^commit;' "$TMP" || { echo "plano de volta da 198 não encontrado em $MIG"; exit 1; }
-    if psql_ -d "$BANCO" -tAc "select 1 from pg_proc where proname='_close_cash_shift_secure_base'" | grep -q 1; then
-      echo "Aplicando o plano de volta da 198 na cópia (a produção está assim desde 01/12)..."
-      psql_ -d "$BANCO" < "$TMP"
-    else echo "A cópia já está sem a 198."; fi
+    echo "RECUSADO: 'preparar' simulava a volta da 198 numa cópia velha e foi aposentado. Use '$0 refazer' (backup noturno da produção, sem simular nada)."; exit 2
+    ;;
+  refazer)
+    # 1) baixar (leitura) e 2) restaurar: os dois scripts já existentes da cópia local; este aqui só confere e tira o instantâneo.
+    DUMPS="$DADOS/dump"; mkdir -p "$DUMPS"
+    "$RAIZ/scripts/local/local.sh" baixar
+    DUMP="$(ls -t "$DUMPS"/vendas-2*.dump 2>/dev/null | head -1 || true)"
+    [ -n "$DUMP" ] && [ -n "$(find "$DUMP" -mmin -30 2>/dev/null)" ] || { echo "RECUSADO: o 'baixar' não deixou um dump novo em $DUMPS (nada foi feito além de ler o servidor)."; exit 1; }
+    NOME="$(basename "$DUMP")"
+    case "$NOME" in *[!A-Za-z0-9._-]*) echo "RECUSADO: nome de backup estranho ($NOME)"; exit 1 ;; esac
+    # hora em que o pg_dump foi feito: cabeçalho do próprio dump ("; Archive created at 2026-12-09 03:30:01 -03"). O pg_restore imprime esses campos com a
+    # sigla de fuso de QUEM LÊ (a cópia diz -03, o contêiner diz UTC), então a sigla não prova nada: os campos são tratados como UTC, que é a leitura
+    # mais antiga possível (conservadora: nunca faz o backup parecer mais novo do que é). O dia tem de bater com o do nome do arquivo.
+    CRIADO="$(docker exec -i "$DB" pg_restore -l < "$DUMP" | sed -n 's/^; Archive created at //p' | head -1)"
+    [ -n "$CRIADO" ] || { echo "RECUSADO: o dump $NOME não diz quando foi feito (cabeçalho sem 'Archive created at'). Sem a data não há como provar que é recente."; exit 1; }
+    BACKUP_DATA="$(node -e 'const m=process.argv[1].match(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})/); if(!m){process.exit(1)}; const d=new Date(`${m[1]}T${m[2]}Z`); if(isNaN(d)){process.exit(1)}; if(!process.argv[2].includes(m[1])){console.error("o dia do cabeçalho ("+m[1]+") não bate com o nome do arquivo");process.exit(1)}; console.log(d.toISOString())' "$CRIADO" "$NOME")" \
+      || { echo "RECUSADO: não entendi a data do dump ('$CRIADO') ou ela não bate com o nome $NOME"; exit 1; }
+    BYTES="$(wc -c < "$DUMP" | tr -d ' ')"; SHA="$(shasum -a 256 "$DUMP" | cut -d' ' -f1)"
+    "$RAIZ/scripts/local/local.sh" restaurar
+    # a marca de limpeza (limpar-segredos.sql) tem de estar no banco restaurado antes de virar instantâneo
+    [ "$(psql_ -d "$BANCO" -tAc "select 1 from ntb_local.copia_limpa where id = 1" 2>/dev/null)" = 1 ] || { echo "RECUSADO: o banco restaurado não tem a marca de 'cópia limpa'. Instantâneo NÃO feito."; exit 1; }
+    # estatísticas do planejador: o pg_restore não deixa nenhuma e a produção tem (autovacuum). Sem elas a cópia escolhe planos ruins e o histórico de vendas
+    # (fetch_sales_history_secure sem datas) estoura o statement_timeout só aqui (visto em 09/12/2026: 200 -> 500 "canceling statement due to statement timeout").
+    psql_ -d "$BANCO" -c "analyze"
+    META="$(node -e 'console.log(JSON.stringify({origem:"produção",backup_nome:process.argv[1],backup_data:process.argv[2],backup_bytes:Number(process.argv[3]),backup_sha256:process.argv[4],criado_em:new Date().toISOString()}))' "$NOME" "$BACKUP_DATA" "$BYTES" "$SHA")"
+    case "$META" in *\'*) echo "RECUSADO: registro com aspas simples"; exit 1 ;; esac
+    NOVO="${BASE}_novo"
     parar_api
     psql_ -d postgres -c "select pg_terminate_backend(pid) from pg_stat_activity where datname='$BANCO' and pid <> pg_backend_pid()" >/dev/null
-    psql_ -d postgres -c "create database $BASE template $BANCO owner supabase_admin"
+    psql_ -d postgres -c "drop database if exists $NOVO with (force)"
+    psql_ -d postgres -c "create database $NOVO template $BANCO owner supabase_admin"
+    psql_ -d postgres -c "comment on database $NOVO is '$META'"
+    psql_ -d postgres -c "drop database if exists $BASE with (force)"
+    psql_ -d postgres -c "alter database $NOVO rename to $BASE"
     subir_api
-    echo "Instantâneo $BASE criado."
+    echo "Instantâneo $BASE refeito do backup $NOME (feito em $BACKUP_DATA, $BYTES bytes, origem produção)."
+    ;;
+  instantaneo)
+    existe "$BASE" || { echo "sem instantâneo: rode '$0 refazer'" >&2; exit 2; }
+    META="$(psql_ -d postgres -tAc "select coalesce(shobj_description(oid,'pg_database'),'') from pg_database where datname='$BASE'")"
+    [ -n "$META" ] || { echo "o instantâneo existe mas não tem registro de origem: rode '$0 refazer'" >&2; exit 2; }
+    printf '%s\n' "$META"
     ;;
   restaurar)
-    existe "$BASE" || { echo "sem instantâneo: rode 'preparar'"; exit 2; }
+    existe "$BASE" || { echo "sem instantâneo: rode '$0 refazer'"; exit 2; }
     parar_api
     psql_ -d postgres -c "select pg_terminate_backend(pid) from pg_stat_activity where datname in ('$BANCO') and pid <> pg_backend_pid()" >/dev/null
     psql_ -d postgres -c "drop database if exists $BANCO with (force)"
@@ -69,6 +102,7 @@ case "${1:-}" in
   status)
     existe "$BASE" && echo "instantâneo: sim" || echo "instantâneo: não"
     psql_ -d "$BANCO" -tAc "select 'sem a 198: '||((select count(*) from pg_proc where proname='_close_cash_shift_secure_base')=0)"
+    existe "$BASE" && echo "registro: $(psql_ -d postgres -tAc "select coalesce(shobj_description(oid,'pg_database'),'(sem registro)') from pg_database where datname='$BASE'")"
     ;;
-  *) echo "Uso: $0 <preparar|restaurar|aplicar|consultar|status>"; exit 2 ;;
+  *) echo "Uso: $0 <refazer|instantaneo|restaurar|aplicar|consultar|status>"; exit 2 ;;
 esac

@@ -43,6 +43,10 @@ test('exporta versão x loja (Windows e Android), tira o que sumiu há mais de 3
   assert.ok(Math.abs(Date.now() - Date.parse(c.geradoEm)) < 60000, 'geradoEm é agora');
   assert.deepEqual(c.versoes.map((v: any) => `${v.platform} ${v.app_version} ${v.loja}`), ['android 1.0.55 Sertão', 'windows 1.2.115 Sertão', 'windows 1.2.121 Joy']);
   assert.deepEqual(validarArquivoVersoes(c), []);
+  // computadores de cada loja, para o portão dizer QUAL máquina segura a publicação
+  assert.deepEqual(c.versoes.find((v: any) => v.loja === 'Joy').maquinas, ['PC1', 'PC2']);
+  assert.deepEqual(c.versoes.find((v: any) => v.loja === 'Sertão' && v.platform === 'android').maquinas, ['Android-AB12CD']);
+  assert.ok(Date.parse(c.versoes[0].visto) > 0);
 });
 
 test('não altera nada no banco (somente leitura)', () => {
