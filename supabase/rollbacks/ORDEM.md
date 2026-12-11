@@ -5,6 +5,8 @@ produção (backup de 21/11/2026) para 196, 197 e 198, e do corpo anterior da mi
 
 > A `195_maquininhas_da_loja.sql` (recurso da maquininha, vinda da `main`) não tem volta aqui: ela é independente das 196 a 211 (só soma a coluna `stores.maquininhas` e a função `update_store_maquininhas_secure`). A 212 só reescreve essa função (confere sessão de gestão); a volta da 212 devolve o corpo da 195. Estas migrations eram 195 a 210 antes de integrar com a `main` (renumeradas em 24/11/2026: antigo + 1).
 
+> A `214_motivo_da_cortesia.sql` (Voucher e Consumo sócios, 11/12/2026) é independente das 196 a 213: só reescreve `fetch_cash_shift_summary_secure` a partir do corpo que estava na produção. `214_voltar.sql` devolve esse corpo e não depende de nenhuma outra volta. Se o pacote 196-213 for reaplicado depois, conferir se ele redefine essa função e refazer nela as duas adições da 214.
+
 **Regra: de trás para frente. Nunca pule um número e nunca volte a 196 com a 204 ainda aplicada.** Cada migration usa funções da anterior.
 Todas rodam em `begin ... commit`, não apagam pedido, venda nem pagamento. Rodar com `psql -v ON_ERROR_STOP=1 -f <arquivo>`.
 

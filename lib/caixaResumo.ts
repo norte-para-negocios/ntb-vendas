@@ -61,13 +61,23 @@ export function formasSemCortesia(totals: Record<string, number> | null | undefi
   return completarFormas(Object.fromEntries(Object.entries(totals ?? {}).filter(([k]) => k !== 'COURTESY')));
 }
 
+/** 214: cortesia separada por motivo (Cortesia / Voucher / Consumo sócios), na ordem fixa. Banco sem a 214 = vazio. */
+export function cortesiaPorMotivo(r: CashShiftSummary): { motivo: string; total: number; contas: number }[] {
+  const m = r.courtesy_by_reason ?? {};
+  const ordem = ['CORTESIA', 'VOUCHER', 'SOCIOS'];
+  return Object.keys(m)
+    .sort((a, b) => (ordem.indexOf(a) + 99 * +(ordem.indexOf(a) < 0)) - (ordem.indexOf(b) + 99 * +(ordem.indexOf(b) < 0)))
+    .map((k) => ({ motivo: k, total: Number(m[k]?.total) || 0, contas: Number(m[k]?.contas) || 0 }))
+    .filter((x) => x.total > 0.005);
+}
+
 export function detalheDoResumo(r: CashShiftSummary): DetalheFechamento | null {
   if (r.items_total == null) return null; // banco sem a migration 173
   const n = (v: unknown) => Number(v) || 0;
   return {
     itens: n(r.items_total), qtdItens: n(r.items_count), desconto: n(r.discount_total), taxa: n(r.service_fee_total), taxaQtd: n(r.service_fee_count),
     outras: n(r.other_fees_total), excesso: n(r.overpaid_total), cortesiaParcial: n(r.courtesy_partial_total), faturado: n(r.payments_total),
-    cortesia: { total: n(r.courtesy_total), contas: n(r.courtesy_count) },
+    cortesia: { total: n(r.courtesy_total), contas: n(r.courtesy_count), porMotivo: cortesiaPorMotivo(r) },
     cancelados: { qtd: n(r.canceled_items_count), total: n(r.canceled_items_total) }, zeradas: n(r.zeroed_count),
     estornadas: { qtd: n(r.refunded_count), total: n(r.refunded_total) },
     funcionarios: { qtd: n(r.staff_count), total: n(r.staff_total) },

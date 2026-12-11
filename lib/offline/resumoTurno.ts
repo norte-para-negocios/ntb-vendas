@@ -8,7 +8,7 @@
 import type { CashShiftSummary } from '@/lib/api';
 
 type Acao = { type: string; payload: unknown; createdAt?: number };
-type Forma = { method: string; amount: number; brand?: string | null };
+type Forma = { method: string; amount: number; brand?: string | null; courtesy_reason?: string | null };
 
 /** Pagamento da fila, se for deste turno. */
 function pagamentoDoTurno(a: Acao, shiftId: string): { methods: Forma[]; id?: string } | null {
@@ -46,7 +46,14 @@ export function resumoSemServidor(shift: CashShiftSummary['shift'], base: CashSh
         const v = Number(f.amount) || 0;
         if (!v) continue;
         r.totals_by_method[f.method] = r2((r.totals_by_method[f.method] || 0) + v);
-        if (f.method === 'COURTESY') { r.courtesy_total = r2((r.courtesy_total || 0) + v); continue; }
+        if (f.method === 'COURTESY') {
+          r.courtesy_total = r2((r.courtesy_total || 0) + v);
+          // 214: separado por motivo (sem motivo = CORTESIA); contas aqui = pagamentos da fila.
+          const motivo = f.courtesy_reason || 'CORTESIA';
+          const atual = (r.courtesy_by_reason ??= {})[motivo] ?? { total: 0, contas: 0 };
+          r.courtesy_by_reason[motivo] = { total: r2(atual.total + v), contas: atual.contas + 1 };
+          continue;
+        }
         cobrado += v;
         if (f.method === 'CASH') r.expected_cash = r2(r.expected_cash + v);
         if ((f.method === 'CREDIT' || f.method === 'DEBIT') && f.brand) {

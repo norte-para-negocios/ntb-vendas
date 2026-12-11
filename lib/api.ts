@@ -1591,7 +1591,7 @@ export const closeCounterOrder = async (
   // StoreModule.tsx, handleFinishCounterPayment). Usado por
   // _cash_shift_expected_cash/fetch_cash_shift_summary_secure (migration
   // 051) pra somar o dinheiro entrado num turno.
-  paymentData?: { total: number; methods: { method: string; amount: number; brand?: string | null; acquirer?: string | null }[]; emitir_nota?: boolean; cash_shift_id?: string },
+  paymentData?: { total: number; methods: { method: string; amount: number; brand?: string | null; acquirer?: string | null; courtesy_reason?: string | null }[]; emitir_nota?: boolean; cash_shift_id?: string },
   destinatario?: { cpfCnpj: string; nome: string },
 ) => {
   try {
@@ -1635,7 +1635,7 @@ export const closeCounterOrder = async (
 // SEM fechar o pedido — ele segue vivo até ser entregue.
 export const registrarPagamentoBalcao = async (
   orderId: string,
-  paymentData: { total: number; methods: { method: string; amount: number; brand?: string | null; acquirer?: string | null }[]; emitir_nota?: boolean; cash_shift_id?: string },
+  paymentData: { total: number; methods: { method: string; amount: number; brand?: string | null; acquirer?: string | null; courtesy_reason?: string | null }[]; emitir_nota?: boolean; cash_shift_id?: string },
   destinatario?: { cpfCnpj: string; nome: string },
   // Só usado no caminho OFFLINE, pra achar o cache certo (ver abaixo).
   storeId?: string,
@@ -1675,7 +1675,7 @@ export const registrarPagamentoBalcao = async (
 const marcarPedidoBalcaoPagoNoCache = async (
   storeId: string,
   orderId: string,
-  paymentData: { total: number; methods: { method: string; amount: number; brand?: string | null; acquirer?: string | null }[] },
+  paymentData: { total: number; methods: { method: string; amount: number; brand?: string | null; acquirer?: string | null; courtesy_reason?: string | null }[] },
 ) => {
   const cached = await getCachedCounterOrders(storeId);
   if (!cached?.orders) return;
@@ -2148,7 +2148,7 @@ export const closeTableSession = async (
   // a bandeira do cartão silenciosamente, sem nenhum erro de tipo.
   // Task 4: idem closeCounterOrder acima — `emitir_nota` é novo e opcional.
   // Task 2 (frente-de-caixa): idem `cash_shift_id`, ver closeCounterOrder.
-  paymentData?: { total: number; methods: { method: string; amount: number; brand?: string | null; acquirer?: string | null }[]; emitir_nota?: boolean; cash_shift_id?: string },
+  paymentData?: { total: number; methods: { method: string; amount: number; brand?: string | null; acquirer?: string | null; courtesy_reason?: string | null }[]; emitir_nota?: boolean; cash_shift_id?: string },
   destinatario?: { cpfCnpj: string; nome: string },
 ): Promise<{ success: boolean; message?: string; queued?: boolean }> => {
   const paymentMethod = paymentData
@@ -2419,6 +2419,8 @@ export interface CashShiftSummary {
   courtesy_total?: number;
   courtesy_partial_total?: number;
   courtesy_count?: number;
+  /** 214: cortesia por motivo ('CORTESIA' | 'VOUCHER' | 'SOCIOS'). Ausente antes dela. */
+  courtesy_by_reason?: Record<string, { total: number; contas: number }>;
   /** Contas fechadas em zero (tudo cancelado). */
   zeroed_count?: number;
   canceled_items_total?: number;
@@ -2436,7 +2438,7 @@ export interface CashShiftSummary {
 export interface CashShiftConta {
   quando: string; mesa: string | null; tipo: 'mesa' | 'balcao'; operador: string | null;
   itens: number; desconto: number; taxa: number; outras: number; excesso: number; cortesia: number; recebido: number;
-  cancelado: number; estornada: boolean; funcionario?: string | null; formas: { method: string; brand: string | null; amount: number }[];
+  cancelado: number; estornada: boolean; funcionario?: string | null; formas: { method: string; brand: string | null; amount: number; courtesy_reason?: string | null }[];
 }
 
 // Task 13 (fix offline): mesmo padrão de `fetchOpenCashShift` acima — só

@@ -85,7 +85,7 @@ import { podeVerCaixasDaEquipe } from '@/lib/caixasAoVivo';
 import { roleCan, roleCanOr } from '@/lib/rolePermissions';
 import { dentroDoTempoLivre, limitarQuantidade, minutosLivres } from '@/lib/cancelamentoLivre';
 import { ThemeToggle } from '@/components/ThemeToggle';
-import { getRoleLabel, getTableStatusLabel, getPaymentMethodLabel, getOrderItemDisplayName, PRODUCT_TAGS, getTagDisplay, CARD_BRAND_LABELS, getCardBrandLabel, MAQUININHA_LABELS, getMaquininhaLabel, getCardTotalLabel, TABLE_OUT_OF_JURISDICTION_LABEL, parseItemNote, clienteNoTicket } from '@/lib/labels';
+import { getRoleLabel, getTableStatusLabel, getPaymentMethodLabel, getPaymentEntryLabel, metodoDoBotaoDePagamento, getOrderItemDisplayName, PRODUCT_TAGS, getTagDisplay, CARD_BRAND_LABELS, getCardBrandLabel, MAQUININHA_LABELS, getMaquininhaLabel, getCardTotalLabel, TABLE_OUT_OF_JURISDICTION_LABEL, parseItemNote, clienteNoTicket } from '@/lib/labels';
 import logoNorteVendas from '@/components/assets/norte-vendas-logo-branco.png';
 import { setorDoItem } from '@/lib/setores';
 import { chavePreConta, preContaAutomaticaLigada } from '@/lib/preConta';
@@ -2818,6 +2818,9 @@ const PaymentCaptureFields: React.FC<{
                 { id: 'PIX', label: 'PIX', icon: QrCode },
                 { id: 'CASH', label: 'Dinheiro', icon: Banknote },
                 { id: 'COURTESY', label: 'Cortesia', icon: Gift },
+                // 214: Voucher e Consumo sócios são cortesia com motivo (pedido da Taise/grupo Donana).
+                { id: 'COURTESY_VOUCHER', label: 'Voucher', icon: Receipt },
+                { id: 'COURTESY_SOCIOS', label: 'Consumo sócios', icon: Users },
             ].map(m => (
                 <button
                     key={m.id}
@@ -2913,7 +2916,7 @@ const PaymentCaptureFields: React.FC<{
                         <li key={idx} className="flex justify-between items-center text-[15px] px-4 py-2.5">
                             <div className="flex items-center gap-2">
                                 <span className="font-semibold text-[var(--text)]">
-                                    {getPaymentMethodLabel(p.method)}
+                                    {getPaymentEntryLabel(p)}
                                     {p.brand && <span className="font-normal text-[var(--text-muted)]"> · {getCardBrandLabel(p.brand)}</span>}
                                     {p.acquirer && <span className="font-normal text-[var(--text-muted)]"> · {getMaquininhaLabel(p.acquirer)}</span>}
                                 </span>
@@ -3576,7 +3579,7 @@ const TablesView: React.FC<{
     // preenchido quando currentPaymentMethod é CREDIT/DEBIT (ver seletor de
     // bandeira abaixo). Aditivo: cada entrada continua valendo como estava
     // (método + valor) pra quem não usa cartão.
-    const [paymentMethods, setPaymentMethods] = useState<{ method: string, amount: number, brand?: string, acquirer?: string }[]>([]);
+    const [paymentMethods, setPaymentMethods] = useState<{ method: string, amount: number, brand?: string, acquirer?: string, courtesy_reason?: string }[]>([]);
     const [currentPaymentAmount, setCurrentPaymentAmount] = useState('');
     const [removedServiceFees, setRemovedServiceFees] = useState<Set<string>>(new Set());
     const [currentPaymentMethod, setCurrentPaymentMethod] = useState('CREDIT');
@@ -4377,7 +4380,7 @@ NOTIFY pgrst, 'reload schema';`;
             return;
         }
         setPaymentMethods(prev => [...prev, {
-            method: currentPaymentMethod,
+            ...metodoDoBotaoDePagamento(currentPaymentMethod),
             amount,
             ...(isCard ? { brand: currentPaymentBrand } : {}),
             ...(acquirerEscolhida ? { acquirer: acquirerEscolhida } : {}),
@@ -7151,7 +7154,7 @@ const CounterView: React.FC<{
     // (paymentMethods/currentPaymentAmount/currentPaymentMethod/
     // currentPaymentBrand), reaproveitado via PaymentCaptureFields.
     const [paymentOrder, setPaymentOrder] = useState<Order | null>(null);
-    const [paymentMethods, setPaymentMethods] = useState<{ method: string; amount: number; brand?: string; acquirer?: string }[]>([]);
+    const [paymentMethods, setPaymentMethods] = useState<{ method: string; amount: number; brand?: string; acquirer?: string; courtesy_reason?: string }[]>([]);
     const [currentPaymentAmount, setCurrentPaymentAmount] = useState('');
     const [currentPaymentMethod, setCurrentPaymentMethod] = useState('CREDIT');
     const [currentPaymentBrand, setCurrentPaymentBrand] = useState('');
@@ -7570,7 +7573,7 @@ const CounterView: React.FC<{
             return;
         }
         setPaymentMethods(prev => [...prev, {
-            method: currentPaymentMethod,
+            ...metodoDoBotaoDePagamento(currentPaymentMethod),
             amount,
             ...(isCard ? { brand: currentPaymentBrand } : {}),
             ...(acquirerEscolhida ? { acquirer: acquirerEscolhida } : {}),
@@ -13679,7 +13682,7 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
                                                 methods.map((m: any, i: number) => (
                                                     <div key={i} className="flex justify-between">
                                                         <span className="text-[var(--text-muted)]">
-                                                            {getPaymentMethodLabel(m.method)}
+                                                            {getPaymentEntryLabel(m)}
                                                             {m.brand && ` · ${getCardBrandLabel(m.brand)}`}
                                                         </span>
                                                         <span className="font-medium text-[var(--text)]">R$ {formatBRL(m.amount)}</span>

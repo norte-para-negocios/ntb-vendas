@@ -6,7 +6,7 @@ import { ChevronDown } from 'lucide-react';
 import type { CashShiftSummary } from '@/lib/api';
 import { detalheDoResumo } from '@/lib/caixaResumo';
 import { formatBRL } from '@/lib/calc';
-import { getPaymentMethodLabel, getCardBrandLabel } from '@/lib/labels';
+import { getPaymentEntryLabel, getCourtesyReasonLabel, getCardBrandLabel } from '@/lib/labels';
 
 const Linha = ({ rotulo, valor, sinal = '', forte = false, tom }: { rotulo: string; valor: number; sinal?: string; forte?: boolean; tom?: 'warn' | 'muted' }) => (
   <div className={`flex items-center justify-between px-3 py-2 text-sm ${forte ? 'bg-[var(--surface-2)]' : ''}`}>
@@ -43,7 +43,9 @@ export function FaturamentoDoTurno({ resumo }: { resumo: CashShiftSummary }) {
         )}
         {d.cortesia.total > 0.005 && (
           <p className="text-[13px] text-[var(--warn)]">
-            Cortesia: R$ {formatBRL(d.cortesia.total)} em {d.cortesia.contas} {d.cortesia.contas === 1 ? 'conta' : 'contas'}. Não entra no faturamento.
+            {(d.cortesia.porMotivo ?? []).some((m) => m.motivo !== 'CORTESIA')
+              ? <>{(d.cortesia.porMotivo ?? []).map((m) => `${getCourtesyReasonLabel(m.motivo)}: R$ ${formatBRL(m.total)} em ${m.contas} ${m.contas === 1 ? 'conta' : 'contas'}`).join(' · ')}. Não entram no faturamento.</>
+              : <>Cortesia: R$ {formatBRL(d.cortesia.total)} em {d.cortesia.contas} {d.cortesia.contas === 1 ? 'conta' : 'contas'}. Não entra no faturamento.</>}
           </p>
         )}
       </div>
@@ -102,7 +104,7 @@ export function FaturamentoDoTurno({ resumo }: { resumo: CashShiftSummary }) {
                       <td className="px-3 py-2 num whitespace-nowrap">{hora(c.quando)}</td>
                       <td className="px-3 py-2 whitespace-nowrap">{c.tipo === 'balcao' ? 'Balcão' : `Mesa ${c.mesa ?? '?'}`}{c.funcionario ? <span className="ml-1.5 px-1.5 py-0.5 rounded-full bg-[var(--info)]/10 text-[var(--info)] text-[11px] font-semibold">Funcionário</span> : null}</td>
                       <td className="px-3 py-2 text-[var(--text-muted)]">
-                        {(c.formas as { method: string; brand?: string | null }[]).map((f) => `${getPaymentMethodLabel(f.method)}${f.brand ? ` ${getCardBrandLabel(f.brand)}` : ''}`).join(' + ') || '—'}
+                        {(c.formas as { method: string; brand?: string | null; courtesy_reason?: string | null }[]).map((f) => `${getPaymentEntryLabel(f)}${f.brand ? ` ${getCardBrandLabel(f.brand)}` : ''}`).join(' + ') || '—'}
                       </td>
                       <td className="px-3 py-2 text-right num">{formatBRL(c.itens - c.desconto)}</td>
                       <td className="px-3 py-2 text-right num">{c.taxa + c.excesso > 0.005 ? formatBRL(c.taxa + c.excesso) : '—'}</td>
