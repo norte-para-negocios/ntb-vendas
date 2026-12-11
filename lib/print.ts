@@ -13,7 +13,7 @@ import { formatServiceFeeRate, formatBRL } from './calc';
 // no comprovante impresso vem sempre daqui — nunca escrito inline aqui
 // (regra do projeto, já foi bug real 3x). Sem dependência de volta pra
 // print.ts em lib/labels.ts, então importar aqui não cria ciclo.
-import { getPaymentMethodLabel, getCardBrandLabel, nomeComEscolha } from './labels';
+import { getPaymentEntryLabel, getCourtesyReasonLabel, getCardBrandLabel, nomeComEscolha } from './labels';
 import { buildRelatorioHtml, buildTabelaHtml, RELATORIO_STYLES, cabecalho, rodape, type RelatorioMeta } from './reports/relatorioHtml';
 import { buildRelatorioCompletoHtml, tabelaContas, ESTILO_COMPLETO, type SecaoRelatorio } from './reports/relatorioCompletoHtml';
 import { buildEquipeHtml, buildPessoaHtml } from './reports/relatorioEquipeHtml';
@@ -276,6 +276,8 @@ async function openThermalPrint(title: string, bodyHtml: string, paperWidthMm?: 
 }
 
 /** Texto pronto (ex.: fechamento de caixa) na impressora deste aparelho, quando a loja não tem impressora de rede/USB para ele. */
+const semAcentoMotivo = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
 export function printPlainTextThermal(title: string, text: string, paperWidthMm?: 48 | 58 | 80): Promise<boolean> {
   const body = `<pre style="font-family:monospace;font-size:11px;white-space:pre-wrap;margin:0">${escapeHtml(text)}</pre>`;
   return openThermalPrint(title, body, paperWidthMm, text, true);
@@ -621,7 +623,7 @@ export function printBillReceipt(opts: {
     ? opts.payment.methods
         .map((m) => {
           const brandSuffix = m.brand ? ` (${escapeHtml(getCardBrandLabel(m.brand))})` : '';
-          return `<tr><td>${escapeHtml(getPaymentMethodLabel(m.method))}${brandSuffix}</td><td class="right">R$ ${formatBRL(m.amount)}</td></tr>`;
+          return `<tr><td>${escapeHtml(getPaymentEntryLabel(m))}${brandSuffix}</td><td class="right">R$ ${formatBRL(m.amount)}</td></tr>`;
         })
         .join('')
     : '';
@@ -737,7 +739,7 @@ export function buildBillReceiptText(opts: {
     lines.push('FORMA DE PAGAMENTO');
     opts.payment.methods.forEach((m) => {
       const brandSuffix = m.brand ? ` (${getCardBrandLabel(m.brand)})` : '';
-      lines.push(esqDir(`${getPaymentMethodLabel(m.method)}${brandSuffix}`, `R$ ${formatBRL(m.amount)}`, W));
+      lines.push(esqDir(`${semAcentoMotivo(getPaymentEntryLabel(m))}${brandSuffix}`, `R$ ${formatBRL(m.amount)}`, W));
     });
     if (opts.payment.changeDue > 0) lines.push(esqDir('Troco', `R$ ${formatBRL(opts.payment.changeDue)}`, W));
     lines.push(simples);
@@ -963,7 +965,14 @@ export function buildCashClosingText(opts: {
 
   const dt = opts.detalhe;
   if (dt && dt.cortesia.total > 0.005) {
-    lines.push(esqDir(`Cortesia (${dt.cortesia.contas} conta${dt.cortesia.contas === 1 ? '' : 's'})`, formatBRL(dt.cortesia.total), W), 'Cortesia NAO entra no faturamento.', simples);
+    const motivos = dt.cortesia.porMotivo ?? [];
+    if (motivos.length > 1 || (motivos.length === 1 && motivos[0].motivo !== 'CORTESIA')) {
+      // 214: separa Cortesia / Voucher / Consumo socios (pedido da Taise). Impressora termica: sem acento.
+      motivos.forEach((m) => lines.push(esqDir(`${semAcentoMotivo(getCourtesyReasonLabel(m.motivo))} (${m.contas} conta${m.contas === 1 ? '' : 's'})`, formatBRL(m.total), W)));
+      lines.push('Cortesia/Voucher/Socios NAO entram no faturamento.', simples);
+    } else {
+      lines.push(esqDir(`Cortesia (${dt.cortesia.contas} conta${dt.cortesia.contas === 1 ? '' : 's'})`, formatBRL(dt.cortesia.total), W), 'Cortesia NAO entra no faturamento.', simples);
+    }
   }
 
   if (opts.vendas) {
@@ -1046,7 +1055,7 @@ export function buildCashClosingText(opts: {
 export interface DetalheFechamento {
   itens: number; qtdItens: number; desconto: number; taxa: number; taxaQtd: number; outras: number; excesso: number;
   cortesiaParcial: number; faturado: number;
-  cortesia: { total: number; contas: number };
+  cortesia: { total: number; contas: number; porMotivo?: { motivo: string; total: number; contas: number }[] };
   cancelados: { qtd: number; total: number }; zeradas: number; estornadas: { qtd: number; total: number };
   funcionarios: { qtd: number; total: number };
   movimentos: { tipo: 'sangria' | 'suprimento'; valor: number; motivo: string | null; quando: string }[];

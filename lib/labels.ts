@@ -47,6 +47,27 @@ export const PAYMENT_METHOD_LABELS: Record<string, string> = {
 export const getPaymentMethodLabel = (method?: string | null): string =>
     method ? (PAYMENT_METHOD_LABELS[method] || method) : 'Não especificado';
 
+// Motivo da cortesia (migration 214, pedido da Taise/grupo Donana, 11/12/2026). A forma de pagamento continua COURTESY
+// (sem nota, fora do faturamento, mesma baixa de estoque); o motivo só separa os valores no fechamento e nos relatórios.
+// Pagamento sem motivo (app antigo) conta como CORTESIA.
+export const COURTESY_REASON_LABELS: Record<string, string> = {
+    CORTESIA: 'Cortesia',
+    VOUCHER: 'Voucher',
+    SOCIOS: 'Consumo sócios',
+};
+export const COURTESY_REASONS = ['CORTESIA', 'VOUCHER', 'SOCIOS'] as const;
+export const getCourtesyReasonLabel = (reason?: string | null): string =>
+    COURTESY_REASON_LABELS[reason || 'CORTESIA'] || reason || 'Cortesia';
+/** Rótulo de uma forma de pagamento já lançada: cortesia mostra o motivo (Voucher, Consumo sócios). */
+export const getPaymentEntryLabel = (p: { method?: string | null; courtesy_reason?: string | null }): string =>
+    p.method === 'COURTESY' ? getCourtesyReasonLabel(p.courtesy_reason) : getPaymentMethodLabel(p.method);
+/** Botões da tela de pagamento: Voucher e Consumo sócios são cortesia com motivo. */
+export const metodoDoBotaoDePagamento = (id: string): { method: string; courtesy_reason?: string } =>
+    id === 'COURTESY_VOUCHER' ? { method: 'COURTESY', courtesy_reason: 'VOUCHER' }
+    : id === 'COURTESY_SOCIOS' ? { method: 'COURTESY', courtesy_reason: 'SOCIOS' }
+    : id === 'COURTESY' ? { method: 'COURTESY', courtesy_reason: 'CORTESIA' }
+    : { method: id };
+
 // Bandeiras de cartão (Task 4, módulo Caixa) — catálogo fechado, mesmo
 // princípio de PRODUCT_TAGS abaixo: evita texto livre no comprovante
 // impresso (que já é obrigado a escapar campo livre, ver lib/print.ts) e
