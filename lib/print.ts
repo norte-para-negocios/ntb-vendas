@@ -590,6 +590,8 @@ export function printBillReceipt(opts: {
   items: BillReceiptItem[];
   subtotal: number;
   serviceFee?: BillServiceFeeInfo;
+  // Desconto dado pelo gerente (ticket 02). Opcional e aditivo: sem ele o comprovante é igual ao de antes. `total` já vem líquido.
+  discount?: { amount: number; label: string };
   total: number;
   // Opcional e aditivo: o único chamador anterior a esta task
   // (printTableBill em StoreModule.tsx, usado ANTES do pagamento pra
@@ -671,6 +673,7 @@ export function printBillReceipt(opts: {
           </table>`
         : ''
     }
+    ${opts.discount && opts.discount.amount > 0 ? `<table class="summary-table"><tr><td>Desconto (${escapeHtml(opts.discount.label)})</td><td class="right">- R$ ${formatBRL(opts.discount.amount)}</td></tr></table>` : ''}
     <div class="total">TOTAL: R$ ${formatBRL(opts.total)}</div>
     ${paymentSection}
     <div class="footer">Obrigado pela preferência!</div>
@@ -692,6 +695,8 @@ export function buildBillReceiptText(opts: {
   items: BillReceiptItem[];
   subtotal: number;
   serviceFee?: BillServiceFeeInfo;
+  // Desconto dado pelo gerente (ticket 02). Opcional e aditivo: sem ele o comprovante é igual ao de antes. `total` já vem líquido.
+  discount?: { amount: number; label: string };
   total: number;
   payment?: BillPaymentInfo;
   paperWidthMm?: number | null;
@@ -731,6 +736,9 @@ export function buildBillReceiptText(opts: {
     } else {
       lines.push(...wrapLine(opts.serviceFee.removedForTable ? 'Taxa de serviço opcional removida nesta mesa' : 'Este estabelecimento não cobra taxa de serviço', W));
     }
+  }
+  if (opts.discount && opts.discount.amount > 0) {
+    lines.push(esqDir(`Desconto (${semAcentoMotivo(opts.discount.label)})`, `- R$ ${formatBRL(opts.discount.amount)}`, W));
   }
   lines.push(dupla);
   lines.push(esqDir('TOTAL', `R$ ${formatBRL(opts.total)}`, W));

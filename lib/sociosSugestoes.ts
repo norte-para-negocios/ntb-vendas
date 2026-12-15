@@ -15,10 +15,11 @@ type PedidoLike = { payment_details?: unknown } | null | undefined;
 export function nomesDeSocios(pedidos: PedidoLike[] | null | undefined): string[] {
   const achados = new Map<string, { nome: string; vezes: number }>();
   for (const o of pedidos ?? []) {
-    const pd = (o?.payment_details ?? null) as { methods?: { method?: string; partner_name?: string | null }[] } | null;
-    if (!Array.isArray(pd?.methods)) continue;
-    for (const m of pd.methods) {
-      const nome = limparNomeDoSocio(String(m?.partner_name ?? ''));
+    const pd = (o?.payment_details ?? null) as { methods?: { method?: string; partner_name?: string | null }[]; discount?: { partner_name?: string | null } | null } | null;
+    // Nome do sócio vem da forma Consumo sócios e do desconto com motivo Sócio (ticket 02).
+    const nomes = [...(Array.isArray(pd?.methods) ? pd.methods.map((m) => m?.partner_name) : []), pd?.discount?.partner_name];
+    for (const bruto of nomes) {
+      const nome = limparNomeDoSocio(String(bruto ?? ''));
       if (!nome) continue;
       const k = chaveDoSocio(nome);
       const a = achados.get(k);

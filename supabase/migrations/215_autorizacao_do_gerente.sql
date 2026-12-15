@@ -9,6 +9,14 @@
 -- Senha errada, e-mail inexistente e pessoa sem cargo de gerente respondem a MESMA mensagem (não revela se o e-mail existe).
 -- p_token (sessão de quem está no caixa) é opcional: se vier e for válido, grava quem pediu a liberação; sem ele a liberação
 -- continua valendo (app sem token / sem sessão no servidor).
+--
+-- close_table_orders_desconto_v1 (ticket 02): fechar mesa de uma venda COM desconto. close_table_orders_v2 (191) recusa pagamento
+-- menor que os itens, então ela não serve para venda com desconto. Em vez de mexer na v2 (o app da loja a usa em toda venda), esta
+-- função é NOVA e só o app novo a chama, e só quando a conta tem payment_details.discount. Mesmo contrato e mesmas conferências da
+-- v2 (sessão, mesa, itens, pagamento), trocando só a conferência de valor (valor devido menos o desconto, sempre sobrando 1 centavo).
+-- Se o desconto traz autorizacao_id, confere que a liberação existe, é da mesma loja, é de DESCONTO, não foi usada, tem no máximo
+-- 6 horas e cobre o valor; e a marca como usada. Sem autorizacao_id (gerente logado ou conferida sem internet) segue: a recusa
+-- "sem liberação" do servidor é uma trava de outro passo, só depois de todas as lojas no app novo.
 begin;
 
 create table if not exists public.autorizacoes_gerente (
@@ -118,6 +126,102 @@ end $$;
 
 revoke all on function public.autorizar_gerente_secure(uuid, text, text, text, numeric, text, text) from public;
 grant execute on function public.autorizar_gerente_secure(uuid, text, text, text, numeric, text, text) to anon, authenticated;
+
+create or replace function public.close_table_orders_desconto_v1(
+  p_table_id uuid, p_payment_method text default null, p_payment_details jsonb default null,
+  p_operator_user_id uuid default null, p_token text default null)
+returns jsonb
+language plpgsql security definer set search_path to 'public' as $$
+declare
+  v_store uuid;
+  v_ids uuid[];
+  v_devido numeric;
+  v_total numeric;
+  v_soma numeric;
+  v_metodos jsonb;
+  v_det jsonb := p_payment_details;
+  v_dsc jsonb;
+  v_desc numeric;
+  v_min numeric;
+  v_aut uuid;
+  v_a autorizacoes_gerente%rowtype;
+begin
+  select store_id into v_store from tables where id = p_table_id;
+  if not found then return jsonb_build_object('success', false, 'code', 'mesa', 'message', 'Mesa não encontrada.'); end if;
+  if not _sessao_equipe_ok(p_token, v_store, true) then
+    return jsonb_build_object('success', false, 'code', 'sessao', 'message', 'Sessão vencida. Saia e entre de novo.');
+  end if;
+  if v_det is null or jsonb_typeof(v_det) <> 'object' or coalesce(jsonb_typeof(v_det->'discount'), '') <> 'object' then
+    return jsonb_build_object('success', false, 'code', 'pagamento', 'message', 'Pagamento inválido.');
+  end if;
+  v_dsc := v_det->'discount';
+  if coalesce(jsonb_typeof(v_dsc->'total_desconto'), '') <> 'number' or (v_dsc->>'total_desconto')::numeric <= 0 then
+    return jsonb_build_object('success', false, 'code', 'desconto', 'message', 'Desconto inválido.');
+  end if;
+  v_desc := (v_dsc->>'total_desconto')::numeric;
+  perform 1 from tables where id = p_table_id for update; -- dois caixas fechando a mesma mesa: um espera o outro
+
+  select array_agg(id) into v_ids from orders
+   where table_id = p_table_id and store_id = v_store and status not in ('delivered', 'canceled');
+  if v_ids is null then return jsonb_build_object('success', true, 'fechados', 0); end if;
+
+  select coalesce(round(sum(quantity * price_at_time)::numeric, 2), 0) into v_devido
+    from order_items where order_id = any(v_ids) and status <> 'canceled';
+
+  v_metodos := case when jsonb_typeof(v_det->'methods') = 'array' then v_det->'methods' else '[]'::jsonb end;
+  -- conta com desconto sempre tem valor a cobrar (sobra no mínimo R$ 0,01): precisa de pelo menos uma forma de pagamento
+  if jsonb_array_length(v_metodos) = 0 then
+    return jsonb_build_object('success', false, 'code', 'pagamento', 'message', 'Informe a forma de pagamento antes de fechar a mesa.');
+  end if;
+  if not exists (select 1 from jsonb_array_elements(v_metodos) m where m->>'method' = 'COURTESY') then
+    v_total := case when jsonb_typeof(v_det->'total') = 'number' then (v_det->>'total')::numeric end;
+    select coalesce(sum(case when jsonb_typeof(m->'amount') = 'number' then (m->>'amount')::numeric else 0 end), 0)
+      into v_soma from jsonb_array_elements(v_metodos) m;
+    v_min := greatest(0.01, round(v_devido - v_desc, 2));
+    if v_total is null or v_total < v_min - 0.01 or v_soma < v_min - 0.01 then
+      return jsonb_build_object('success', false, 'code', 'valor', 'devido', v_min,
+        'message', 'O valor pago é menor que o total da mesa com o desconto (R$ ' || replace(to_char(v_min, 'FM999999990.00'), '.', ',') || '). Confira a conta e receba de novo.');
+    end if;
+  end if;
+
+  -- liberação do gerente, quando o app trouxe o id
+  if coalesce(v_dsc->>'autorizacao_id', '') <> '' then
+    begin
+      v_aut := (v_dsc->>'autorizacao_id')::uuid;
+    exception when others then
+      return jsonb_build_object('success', false, 'code', 'desconto', 'message', 'Liberação do gerente inválida. Peça de novo.');
+    end;
+    select * into v_a from autorizacoes_gerente where id = v_aut for update;
+    if not found or v_a.store_id <> v_store or v_a.acao <> 'DESCONTO' or v_a.usado_em is not null
+       or v_a.criado_em < now() - interval '6 hours' or (v_a.valor is not null and v_desc > v_a.valor + 0.01) then
+      return jsonb_build_object('success', false, 'code', 'desconto', 'message', 'A liberação do gerente não vale mais para este desconto. Peça de novo.');
+    end if;
+    update autorizacoes_gerente set usado_em = now(), order_id = v_ids[1] where id = v_aut;
+  end if;
+
+  if p_operator_user_id is not null and not (v_det ? 'operador_id')
+     and exists (select 1 from store_users where id = p_operator_user_id and store_id = v_store) then
+    v_det := v_det || jsonb_build_object('operador_id', p_operator_user_id);
+  end if;
+  if not (v_det ? 'pago_em') then
+    v_det := v_det || jsonb_build_object('pago_em', now());
+  end if;
+
+  update orders set
+    status = 'delivered',
+    payment_method = coalesce(p_payment_method, payment_method),
+    payment_details = v_det,
+    updated_at = now()
+  where id = any(v_ids);
+
+  update order_items set status = 'delivered'
+   where order_id = any(v_ids) and status <> 'canceled';
+
+  return jsonb_build_object('success', true, 'fechados', array_length(v_ids, 1));
+end $$;
+
+revoke all on function public.close_table_orders_desconto_v1(uuid, text, jsonb, uuid, text) from public;
+grant execute on function public.close_table_orders_desconto_v1(uuid, text, jsonb, uuid, text) to anon, authenticated;
 
 notify pgrst, 'reload schema';
 commit;

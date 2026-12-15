@@ -25,7 +25,7 @@ import RegrasCaixaView from '@/components/modules/admin/RegrasCaixaView';
 import type { AbaId, NavCtx } from '@/lib/adminNav';
 import CouponManagementView from '@/components/modules/CouponManagementView';
 import { dentroDoPrazoCancelamento, limiteCancelamento, mensagemPrazoEncerrado, PRAZO_CANCELAMENTO_TEXTO } from '@/lib/fiscal/prazoCancelamento';
-import { LayoutDashboard, UtensilsCrossed, ChefHat, LogOut, CheckCircle, Clock, RotateCcw, Lock, Store as StoreIcon, AlertCircle, Plus, Edit2, Trash2, Image as ImageIcon, ToggleLeft, ToggleRight, X, Coffee, Receipt, LayoutGrid, RefreshCw, Upload, Camera, Settings, Ban, Unlock, User, BellRing, Search, Minus, BarChart3, Printer, Wallet, CreditCard, Banknote, QrCode, Gift, ArrowRight, ArrowRightLeft, ChevronLeft, ChevronRight, Eye, EyeOff, GripVertical, Wine, Users, List, Calculator, CheckSquare, Square, Menu, Download, Star, FileText, Pencil, Pause, Play, TrendingDown, TrendingUp, History, Shield, WifiOff, AlertTriangle, ChevronDown } from 'lucide-react';
+import { LayoutDashboard, UtensilsCrossed, ChefHat, LogOut, CheckCircle, Clock, RotateCcw, Lock, Store as StoreIcon, AlertCircle, Plus, Edit2, Trash2, Image as ImageIcon, ToggleLeft, ToggleRight, X, Coffee, Receipt, LayoutGrid, RefreshCw, Upload, Camera, Settings, Ban, Unlock, User, BellRing, Search, Minus, BarChart3, Printer, Wallet, CreditCard, Banknote, QrCode, Gift, ArrowRight, ArrowRightLeft, ChevronLeft, ChevronRight, Eye, EyeOff, GripVertical, Wine, Users, List, Calculator, CheckSquare, Square, Menu, Download, Star, FileText, Pencil, Pause, Play, TrendingDown, TrendingUp, History, Shield, WifiOff, AlertTriangle, ChevronDown, Percent } from 'lucide-react';
 import { DragDropContext, Droppable, Draggable, DropResult, DraggableProvided, DraggableStateSnapshot } from '@hello-pangea/dnd';
 import { differenceInDays, format, parseISO } from 'date-fns';
 import { Button, Card, Badge, Modal, Input, Collapsible, SegmentedControl } from '@/components/ui';
@@ -88,6 +88,9 @@ import { ThemeToggle } from '@/components/ThemeToggle';
 import { getRoleLabel, getTableStatusLabel, getPaymentMethodLabel, getPaymentEntryLabel, metodoDoBotaoDePagamento, getOrderItemDisplayName, PRODUCT_TAGS, getTagDisplay, CARD_BRAND_LABELS, getCardBrandLabel, MAQUININHA_LABELS, getMaquininhaLabel, getCardTotalLabel, TABLE_OUT_OF_JURISDICTION_LABEL, parseItemNote, clienteNoTicket } from '@/lib/labels';
 import logoNorteVendas from '@/components/assets/norte-vendas-logo-branco.png';
 import { setorDoItem } from '@/lib/setores';
+import { useAbatimentos } from '@/components/modules/pagamento/Abatimentos';
+import { rotuloDoDesconto, faltaPagar, podeFinalizarConta, type DescontoGravado, type LiberacaoGerente } from '@/lib/descontoConta';
+import { formaPedeLiberacao } from '@/lib/liberacaoGerente';
 import { limparNomeDoSocio, nomesDeSocios, juntarNomes, lerSociosLembrados, lembrarSocio, sugerirSocios, nomeCanonico } from '@/lib/sociosSugestoes';
 import { chavePreConta, preContaAutomaticaLigada } from '@/lib/preConta';
 import { itensAtivos, qtdItensAtivos, subtotalItensAtivos, rotuloQtdItens, itemCancelado } from '@/lib/itensVenda';
@@ -2761,7 +2764,7 @@ const StoreTableMenu: React.FC<{ storeId: string, onAddItem: (product: Product, 
 // pro próprio bloco de destinatário.
 const PaymentCaptureFields: React.FC<{
     total: number;
-    methods: { method: string; amount: number; brand?: string; acquirer?: string; courtesy_reason?: string; partner_name?: string }[];
+    methods: { method: string; amount: number; brand?: string; acquirer?: string; courtesy_reason?: string; partner_name?: string; authorized_by?: string | null; authorization_id?: string | null }[];
     currentMethod: string;
     onMethodChange: (m: string) => void;
     currentBrand: string;
@@ -2800,6 +2803,14 @@ const PaymentCaptureFields: React.FC<{
     // antes. Opcional de propósito: só mesa tem taxa de serviço por comanda,
     // o balcão (CounterView, mesmo componente) não passa nada aqui.
     serviceFeeToggle?: React.ReactNode;
+    // Desconto e liberação do gerente (ticket 02, 15/12/2026). `total` já vem com o desconto. Sem isto, a tela é a de antes.
+    abatimentos?: {
+        bruto: number;
+        desconto: DescontoGravado | null;
+        onDesconto: () => void;
+        onRemoverDesconto: () => void;
+        liberacaoCortesia: LiberacaoGerente | null;
+    };
     children?: React.ReactNode;
 }> = ({
     total, methods, currentMethod, onMethodChange, currentBrand, onBrandChange,
@@ -2807,26 +2818,27 @@ const PaymentCaptureFields: React.FC<{
     currentPartner = '', onPartnerChange, partnerSuggestions = [],
     currentAmount, onAmountChange, onAddPayment, onRemovePayment, remainingToPay,
     changeDue, onFinish, finishDisabled, finishLabel,
-    showEmitirNotaToggle, emitirNota, onEmitirNotaChange, serviceFeeToggle, children,
+    showEmitirNotaToggle, emitirNota, onEmitirNotaChange, serviceFeeToggle, abatimentos, children,
 }) => (
     <div className="space-y-6 pt-2">
         <div className="text-center pt-1">
             <p className="text-[13px] font-medium text-[var(--text-muted)]">Total a receber</p>
             <p className="text-[40px] leading-tight font-bold num tracking-[-0.02em] text-[var(--text)] mt-0.5">R$ <AnimatedNumber value={total} format={formatBRL} /></p>
+            {abatimentos?.desconto && (
+                <p className="text-[13px] text-[var(--text-muted)] mt-1">
+                    Conta R$ {formatBRL(abatimentos.bruto)} · Desconto - R$ {formatBRL(abatimentos.desconto.total_desconto)}
+                </p>
+            )}
             {serviceFeeToggle}
         </div>
 
-        {/* Payment Methods */}
-        <div className="grid grid-cols-3 gap-2">
+        {/* Formas de pagamento */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {[
                 { id: 'CREDIT', label: 'Crédito', icon: CreditCard },
                 { id: 'DEBIT', label: 'Débito', icon: CreditCard },
                 { id: 'PIX', label: 'PIX', icon: QrCode },
                 { id: 'CASH', label: 'Dinheiro', icon: Banknote },
-                { id: 'COURTESY', label: 'Cortesia', icon: Gift },
-                // Voucher é forma de pagamento própria (entra no faturamento); Consumo sócios é cortesia com motivo (214).
-                { id: 'VOUCHER', label: 'Voucher', icon: Receipt },
-                { id: 'COURTESY_SOCIOS', label: 'Consumo sócios', icon: Users },
             ].map(m => (
                 <button
                     key={m.id}
@@ -2841,6 +2853,59 @@ const PaymentCaptureFields: React.FC<{
                     <span className="text-[13px] font-semibold">{m.label}</span>
                 </button>
             ))}
+        </div>
+
+        {/* Abatimentos: tudo que reduz o que o cliente paga em dinheiro/cartão, no mesmo lugar. Desconto e Cortesia pedem o gerente;
+            Voucher é forma de pagamento própria (entra no faturamento) e não pede. */}
+        <div>
+            <p className="text-[13px] font-semibold text-[var(--text-muted)] mb-2">Abatimentos</p>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {abatimentos && (
+                    <button
+                        onClick={abatimentos.onDesconto}
+                        className={`flex flex-col items-center justify-center min-h-[72px] p-3 rounded-[14px] u-motion u-press-sm ${
+                            abatimentos.desconto
+                            ? 'ring-2 ring-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand)]'
+                            : 'bg-[var(--surface-2)] text-[var(--text)] hover:bg-[var(--border)]'
+                        }`}
+                    >
+                        <Percent size={22} className="mb-1.5" />
+                        <span className="text-[13px] font-semibold">Desconto</span>
+                    </button>
+                )}
+                {[
+                    { id: 'VOUCHER', label: 'Voucher', icon: Receipt },
+                    { id: 'COURTESY', label: 'Cortesia', icon: Gift },
+                    { id: 'COURTESY_SOCIOS', label: 'Consumo sócios', icon: Users },
+                ].map(m => (
+                    <button
+                        key={m.id}
+                        onClick={() => onMethodChange(m.id)}
+                        className={`flex flex-col items-center justify-center min-h-[72px] p-3 rounded-[14px] u-motion u-press-sm ${
+                            currentMethod === m.id
+                            ? 'ring-2 ring-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand)]'
+                            : 'bg-[var(--surface-2)] text-[var(--text)] hover:bg-[var(--border)]'
+                        }`}
+                    >
+                        <m.icon size={22} className="mb-1.5" />
+                        <span className="text-[13px] font-semibold">{m.label}</span>
+                    </button>
+                ))}
+            </div>
+            {abatimentos?.desconto && (
+                <div className="mt-2 flex items-center justify-between gap-2 rounded-[14px] bg-[var(--surface-2)] px-4 py-2.5 text-[13px] animate-fade-in">
+                    <span className="text-[var(--text)]">
+                        <span className="font-semibold">Desconto</span> ({rotuloDoDesconto(abatimentos.desconto)}) · liberado por {abatimentos.desconto.autorizado_por}
+                    </span>
+                    <span className="flex items-center gap-3 shrink-0">
+                        <span className="num font-semibold">- R$ {formatBRL(abatimentos.desconto.total_desconto)}</span>
+                        <button type="button" onClick={abatimentos.onRemoverDesconto} className="text-[var(--err)] font-semibold">Tirar</button>
+                    </span>
+                </div>
+            )}
+            {abatimentos?.liberacaoCortesia && (currentMethod === 'COURTESY' || currentMethod === 'COURTESY_SOCIOS') && (
+                <p className="mt-2 text-[13px] text-[var(--text-muted)]">Cortesia liberada por {abatimentos.liberacaoCortesia.autorizado_por}.</p>
+            )}
         </div>
 
         {/* Bandeira do cartão — só faz sentido pra CREDIT/DEBIT. Catálogo
@@ -2990,6 +3055,24 @@ const PaymentCaptureFields: React.FC<{
         {/* Summary & Action */}
         <div className="border-t border-[var(--border)] pt-4 max-sm:sticky max-sm:bottom-[calc(-1*max(1.25rem,env(safe-area-inset-bottom)))] max-sm:-mx-5 max-sm:-mb-[max(1.25rem,env(safe-area-inset-bottom))] max-sm:px-5 max-sm:pb-[max(1.25rem,env(safe-area-inset-bottom))] max-sm:bg-[var(--surface)] max-sm:z-10">
             <div className="space-y-1 mb-4 px-2">
+                {abatimentos?.desconto && (
+                    <>
+                        <div className="flex justify-between text-sm">
+                            <span className="text-[var(--text-muted)]">Conta</span>
+                            <span className="num">R$ {formatBRL(abatimentos.bruto)}</span>
+                        </div>
+                        <div className="flex justify-between text-sm">
+                            <span className="text-[var(--text-muted)]">Desconto</span>
+                            <span className="num">- R$ {formatBRL(abatimentos.desconto.total_desconto)}</span>
+                        </div>
+                    </>
+                )}
+                {methods.length > 0 && (
+                    <div className="flex justify-between text-sm">
+                        <span className="text-[var(--text-muted)]">Já lançado</span>
+                        <span className="num">R$ {formatBRL(methods.reduce((acc, m) => acc + m.amount, 0))}</span>
+                    </div>
+                )}
                 <div className="flex justify-between text-sm">
                     <span className="text-[var(--text-muted)]">Restante a pagar</span>
                     <span className="font-semibold num text-[var(--err)]">
@@ -3606,7 +3689,7 @@ const TablesView: React.FC<{
     // preenchido quando currentPaymentMethod é CREDIT/DEBIT (ver seletor de
     // bandeira abaixo). Aditivo: cada entrada continua valendo como estava
     // (método + valor) pra quem não usa cartão.
-    const [paymentMethods, setPaymentMethods] = useState<{ method: string, amount: number, brand?: string, acquirer?: string, courtesy_reason?: string, partner_name?: string }[]>([]);
+    const [paymentMethods, setPaymentMethods] = useState<{ method: string, amount: number, brand?: string, acquirer?: string, courtesy_reason?: string, partner_name?: string, authorized_by?: string | null, authorization_id?: string | null }[]>([]);
     const [currentPaymentAmount, setCurrentPaymentAmount] = useState('');
     const [removedServiceFees, setRemovedServiceFees] = useState<Set<string>>(new Set());
     const [currentPaymentMethod, setCurrentPaymentMethod] = useState('CREDIT');
@@ -4105,7 +4188,17 @@ NOTIFY pgrst, 'reload schema';`;
 
     // Totais da aba de Pagamento: quanto falta pagar e, quando o dinheiro
     // lançado excede o total, quanto de troco dar (achado de bug #4).
-    const paymentTotalDue = selectedTable ? getTableSummary(selectedTable.id).total : 0;
+    // Desconto e liberação do gerente (ticket 02): o total a receber é o da conta MENOS o desconto.
+    const brutoDaConta = selectedTable ? getTableSummary(selectedTable.id).total : 0;
+    const abat = useAbatimentos({
+        storeId,
+        loggedUser,
+        bruto: brutoDaConta,
+        jaLancado: paymentMethods.reduce((acc, p) => acc + p.amount, 0),
+        sociosConhecidos: sugestoesDeSocios,
+        aoMudarRestante: (r) => setCurrentPaymentAmount(r.toFixed(2)),
+    });
+    const paymentTotalDue = abat.liquido;
     const totalPaidSoFar = paymentMethods.reduce((acc, p) => acc + p.amount, 0);
     const remainingToPay = Math.max(0, paymentTotalDue - totalPaidSoFar);
     // Fix round 2 (Group A2): extraído para lib/calc.ts
@@ -4247,6 +4340,7 @@ NOTIFY pgrst, 'reload schema';`;
         if (!canFinalize) return;
         const summary = getTableSummary(table.id);
         setSelectedTable(table);
+        abat.reiniciar();
         setPaymentMethods([]);
         setCurrentPaymentAmount(summary.total.toFixed(2));
         setCurrentPaymentMethod('CREDIT');
@@ -4272,8 +4366,8 @@ NOTIFY pgrst, 'reload schema';`;
     useEffect(() => {
         if (!showPaymentModal || !currentTableSummary) return;
         if (paymentMethods.length > 0) return;
-        setCurrentPaymentAmount(currentTableSummary.total.toFixed(2));
-    }, [currentTableSummary?.total, showPaymentModal, paymentMethods.length]);
+        setCurrentPaymentAmount(paymentTotalDue.toFixed(2));
+    }, [currentTableSummary?.total, paymentTotalDue, showPaymentModal, paymentMethods.length]);
 
     // Taxas como produto (migration 138, pedido do Ramon 2026-10-01): taxa de
     // serviço, rolha, troca etc. são produtos ligados ao código do Omie, e SÓ o
@@ -4420,6 +4514,12 @@ NOTIFY pgrst, 'reload schema';`;
             toast.error('Digite o nome do sócio antes de lançar o consumo.');
             return;
         }
+        // Cortesia e Consumo sócios só entram com a liberação do gerente (a janela abre ao tocar na forma; aqui é a segunda trava).
+        const ehCortesia = formaPedeLiberacao(currentPaymentMethod);
+        if (ehCortesia && !abat.liberacaoCortesia) {
+            toast.error('Cortesia precisa da liberação do gerente. Toque em Cortesia de novo.');
+            return;
+        }
         const nomeDoSocio = isSocios ? nomeCanonico(sugestoesDeSocios, currentPaymentPartner) : '';
         if (isSocios) lembrarSocio(storeId, nomeDoSocio);
         setPaymentMethods(prev => [...prev, {
@@ -4428,15 +4528,15 @@ NOTIFY pgrst, 'reload schema';`;
             ...(isCard ? { brand: currentPaymentBrand } : {}),
             ...(acquirerEscolhida ? { acquirer: acquirerEscolhida } : {}),
             ...(isSocios ? { partner_name: nomeDoSocio } : {}),
+            ...(ehCortesia && abat.liberacaoCortesia ? { authorized_by: abat.liberacaoCortesia.autorizado_por, authorization_id: abat.liberacaoCortesia.autorizacao_id } : {}),
         }]);
         setCurrentPaymentBrand('');
         setCurrentPaymentAcquirer('');
         setCurrentPaymentPartner('');
 
-        // Calculate remaining
-        const summary = selectedTable ? getTableSummary(selectedTable.id) : { total: 0 };
+        // Calculate remaining (sobre o total já com o desconto)
         const currentTotalPaid = paymentMethods.reduce((acc, p) => acc + p.amount, 0) + amount;
-        const remaining = Math.max(0, summary.total - currentTotalPaid);
+        const remaining = faltaPagar(paymentTotalDue, currentTotalPaid);
         
         setCurrentPaymentAmount(remaining.toFixed(2));
     };
@@ -4450,7 +4550,7 @@ NOTIFY pgrst, 'reload schema';`;
     // setPaymentMethods() e handleFinishPayment() em sequência no mesmo
     // clique leria o state ANTIGO (setState é assíncrono), por isso o
     // atalho nunca passa pela lista — monta o método/valor direto aqui.
-    const handleFinishPayment = async (methodsOverride?: { method: string; amount: number; brand?: string; acquirer?: string }[]) => {
+    const handleFinishPayment = async (methodsOverride?: { method: string; amount: number; brand?: string; acquirer?: string; authorized_by?: string | null }[]) => {
         if (isAberto) { avisarSoComLogin(); return; }
         if (!selectedTable) return;
         if (isFinishingRef.current) return;
@@ -4505,9 +4605,22 @@ NOTIFY pgrst, 'reload schema';`;
                 }
             }
 
+            // Desconto (ticket 02): o que se cobra é a conta agora MENOS o desconto liberado. Se a conta mudou depois da liberação
+            // (item novo de outro computador), o desconto não vale mais para este valor.
+            const descontoDaConta = abat.desconto;
+            if (descontoDaConta && Math.abs(descontoDaConta.total_bruto - summary.total) > 0.005) {
+                toast.error('A conta mudou depois do desconto. Aplique o desconto de novo.');
+                return;
+            }
+            const totalCobrado = descontoDaConta ? Math.max(0, Math.round((summary.total - descontoDaConta.total_desconto) * 100) / 100) : summary.total;
+            if (methods.some((m) => m.method === 'COURTESY' && !m.authorized_by)) {
+                toast.error('Cortesia precisa da liberação do gerente. Remova e lance de novo.');
+                return;
+            }
+
             const totalPaid = methods.reduce((acc, p) => acc + p.amount, 0);
 
-            if (totalPaid < summary.total - 0.01) { // Tolerance for float
+            if (!podeFinalizarConta({ liquido: totalCobrado, lancado: totalPaid, formas: methods.length, comDesconto: !!descontoDaConta })) { // tolerância de 1 centavo só sem desconto
                 toast.error('O valor pago é menor que o total da conta.');
                 return;
             }
@@ -4553,14 +4666,15 @@ NOTIFY pgrst, 'reload schema';`;
             // pagamento). Aditivo dentro de payment_details (jsonb, sem
             // migration), mesmo padrão de cash_shift_id acima.
             const paymentData = {
-                total: summary.total,
-                methods: getPaymentMethodsForRecord(methods, summary.total),
+                total: totalCobrado,
+                methods: getPaymentMethodsForRecord(methods, totalCobrado),
+                ...(descontoDaConta ? { discount: descontoDaConta } : {}),
                 operador_nome: loggedUser.name,
                 // Id único do pagamento: o fechamento de caixa junta os pedidos de UMA conta por ele e não confunde
                 // duas contas diferentes com valor, forma e operador iguais.
                 payment_id: crypto.randomUUID(),
                 operador_id: loggedUser.id,
-                ...(emissaoFiscalConfigurada ? { emitir_nota: emitirNotaFiscal && vendaTemCobranca({ total: summary.total }) } : {}),
+                ...(emissaoFiscalConfigurada ? { emitir_nota: emitirNotaFiscal && vendaTemCobranca({ total: totalCobrado }) } : {}),
                 ...(cashShiftId ? { cash_shift_id: cashShiftId } : {}),
                 // Consumo de funcionário (migration 174): separado no fechamento do turno e no histórico.
                 ...(selectedTable.funcionario ? { funcionario: selectedTable.funcionario } : {}),
@@ -4622,7 +4736,8 @@ NOTIFY pgrst, 'reload schema';`;
                             amount: summary.serviceFee,
                             removedForTable: summary.isServiceFeeRemovedForTable,
                         },
-                        total: summary.total,
+                        ...(descontoDaConta ? { discount: { amount: descontoDaConta.total_desconto, label: rotuloDoDesconto(descontoDaConta) } } : {}),
+                        total: totalCobrado,
                         // Reaproveita `changeDue` já calculado acima (com a
                         // correção do achado real de troco em pagamento
                         // dividido) — nunca recalcular a fórmula de novo aqui.
@@ -4660,7 +4775,7 @@ NOTIFY pgrst, 'reload schema';`;
                 // ponto, e `aguardarNotaFiscalDaVenda` tem teto de 12s. Se a
                 // SEFAZ demorar mais que isso ou rejeitar, o caixa recebe um
                 // aviso claro em vez de ficar esperando uma janela que não vem.
-                if (emissaoFiscalConfigurada && emitirNotaFiscal && vendaTemCobranca({ total: summary.total })) {
+                if (emissaoFiscalConfigurada && emitirNotaFiscal && vendaTemCobranca({ total: totalCobrado })) {
                     const tableIdParaNota = selectedTable.id;
                     if (result.queued) {
                         // Sem internet: NFC-e em contingência feita aqui no computador (app do Windows), 2 vias impressas;
@@ -4690,6 +4805,7 @@ NOTIFY pgrst, 'reload schema';`;
                     next.delete(selectedTable.id);
                     return next;
                 });
+                abat.reiniciar();
                 setSelectedTable(null);
                 setShowFullBill(false);
                 setShowPaymentModal(false);
@@ -6465,10 +6581,11 @@ NOTIFY pgrst, 'reload schema';`;
                     <div className="sm:max-h-[60vh] sm:overflow-y-auto sm:-mx-1 sm:px-1 sm:pb-1">
                         {paymentTab === 'payment' && (
                             <PaymentCaptureFields
-                                total={selectedTable ? getTableSummary(selectedTable.id).total : 0}
+                                total={abat.liquido}
+                                abatimentos={{ bruto: brutoDaConta, desconto: abat.desconto, onDesconto: abat.abrirDesconto, onRemoverDesconto: abat.removerDesconto, liberacaoCortesia: abat.liberacaoCortesia }}
                                 methods={paymentMethods}
                                 currentMethod={currentPaymentMethod}
-                                onMethodChange={setCurrentPaymentMethod}
+                                onMethodChange={(m) => { void abat.escolherForma(m, setCurrentPaymentMethod); }}
                                 currentBrand={currentPaymentBrand}
                                 onBrandChange={setCurrentPaymentBrand}
                                 maquininhas={store.maquininhas ?? []}
@@ -6484,7 +6601,7 @@ NOTIFY pgrst, 'reload schema';`;
                                 remainingToPay={remainingToPay}
                                 changeDue={changeDue}
                                 onFinish={handleFinishPayment}
-                                finishDisabled={remainingToPay > 0.01}
+                                finishDisabled={!podeFinalizarConta({ liquido: paymentTotalDue, lancado: totalPaidSoFar, formas: paymentMethods.length, comDesconto: !!abat.desconto })}
                                 finishLabel="Finalizar mesa"
                                 showEmitirNotaToggle={emissaoFiscalConfigurada}
                                 emitirNota={emitirNotaFiscal}
@@ -6902,6 +7019,8 @@ NOTIFY pgrst, 'reload schema';`;
             </Modal>
 
             {/* FIX DATABASE MODAL */}
+            {abat.janelas}
+
             <Modal isOpen={showFixDbModal} onClose={() => setShowFixDbModal(false)} title="Configuração Necessária">
                 <div className="space-y-4">
                     <div className="bg-[var(--warn)]/10 border border-[var(--warn)]/30 p-4 rounded-xl flex gap-3 items-start">
@@ -7202,7 +7321,7 @@ const CounterView: React.FC<{
     // (paymentMethods/currentPaymentAmount/currentPaymentMethod/
     // currentPaymentBrand), reaproveitado via PaymentCaptureFields.
     const [paymentOrder, setPaymentOrder] = useState<Order | null>(null);
-    const [paymentMethods, setPaymentMethods] = useState<{ method: string; amount: number; brand?: string; acquirer?: string; courtesy_reason?: string; partner_name?: string }[]>([]);
+    const [paymentMethods, setPaymentMethods] = useState<{ method: string; amount: number; brand?: string; acquirer?: string; courtesy_reason?: string; partner_name?: string; authorized_by?: string | null; authorization_id?: string | null }[]>([]);
     const [currentPaymentAmount, setCurrentPaymentAmount] = useState('');
     const [currentPaymentMethod, setCurrentPaymentMethod] = useState('CREDIT');
     // Consumo sócios: nome do sócio digitado na hora (obrigatório) e sugestões (nomes já usados na loja).
@@ -7472,6 +7591,7 @@ const CounterView: React.FC<{
     // último). Extraído porque agora tem dois pontos de entrada.
     const abrirCapturaDePagamento = (order: Order) => {
         setPaymentOrder(order);
+        abat.reiniciar();
         setPaymentMethods([]);
         setCurrentPaymentAmount(getOrderTotal(order).toFixed(2));
         setCurrentPaymentMethod('CREDIT');
@@ -7604,7 +7724,17 @@ const CounterView: React.FC<{
     // (Task 5, só existe quando caixaModuleOn) — mesmos cálculos que
     // TablesView já faz pra mesa, nunca reescritos: lib/calc.ts
     // (calculateChangeForMethods) é a única fonte do troco.
-    const paymentTotalDue = paymentOrder ? getOrderTotal(paymentOrder) : 0;
+    // Desconto e liberação do gerente (ticket 02): o total a receber é o do pedido MENOS o desconto.
+    const brutoDoPedido = paymentOrder ? getOrderTotal(paymentOrder) : 0;
+    const abat = useAbatimentos({
+        storeId,
+        loggedUser,
+        bruto: brutoDoPedido,
+        jaLancado: paymentMethods.reduce((acc, p) => acc + p.amount, 0),
+        sociosConhecidos: sugestoesDeSocios,
+        aoMudarRestante: (r) => setCurrentPaymentAmount(r.toFixed(2)),
+    });
+    const paymentTotalDue = abat.liquido;
     const totalPaidSoFar = paymentMethods.reduce((acc, p) => acc + p.amount, 0);
     const remainingToPay = Math.max(0, paymentTotalDue - totalPaidSoFar);
     const changeDue = calculateChangeForMethods(paymentMethods, paymentTotalDue);
@@ -7634,6 +7764,12 @@ const CounterView: React.FC<{
             toast.error('Digite o nome do sócio antes de lançar o consumo.');
             return;
         }
+        // Cortesia e Consumo sócios só entram com a liberação do gerente (a janela abre ao tocar na forma; aqui é a segunda trava).
+        const ehCortesia = formaPedeLiberacao(currentPaymentMethod);
+        if (ehCortesia && !abat.liberacaoCortesia) {
+            toast.error('Cortesia precisa da liberação do gerente. Toque em Cortesia de novo.');
+            return;
+        }
         const nomeDoSocio = isSocios ? nomeCanonico(sugestoesDeSocios, currentPaymentPartner) : '';
         if (isSocios) lembrarSocio(storeId, nomeDoSocio);
         setPaymentMethods(prev => [...prev, {
@@ -7642,13 +7778,14 @@ const CounterView: React.FC<{
             ...(isCard ? { brand: currentPaymentBrand } : {}),
             ...(acquirerEscolhida ? { acquirer: acquirerEscolhida } : {}),
             ...(isSocios ? { partner_name: nomeDoSocio } : {}),
+            ...(ehCortesia && abat.liberacaoCortesia ? { authorized_by: abat.liberacaoCortesia.autorizado_por, authorization_id: abat.liberacaoCortesia.autorizacao_id } : {}),
         }]);
         setCurrentPaymentBrand('');
         setCurrentPaymentAcquirer('');
         setCurrentPaymentPartner('');
 
         const currentTotalPaid = paymentMethods.reduce((acc, p) => acc + p.amount, 0) + amount;
-        const remaining = Math.max(0, paymentTotalDue - currentTotalPaid);
+        const remaining = faltaPagar(paymentTotalDue, currentTotalPaid);
         setCurrentPaymentAmount(remaining.toFixed(2));
     };
 
@@ -7659,20 +7796,31 @@ const CounterView: React.FC<{
     // Fase 2, Task 5 (plano "Fora do Cardápio"): `methodsOverride` só existe
     // pro atalho de 1 toque — ver comentário equivalente em
     // TablesView.handleFinishPayment pro porquê (setState é assíncrono).
-    const handleFinishCounterPayment = async (methodsOverride?: { method: string; amount: number; brand?: string; acquirer?: string }[]) => {
+    const handleFinishCounterPayment = async (methodsOverride?: { method: string; amount: number; brand?: string; acquirer?: string; authorized_by?: string | null }[]) => {
         if (!paymentOrder) return;
         if (isFinishingRef.current) return;
         isFinishingRef.current = true;
 
         try {
-            const total = getOrderTotal(paymentOrder);
+            const totalBruto = getOrderTotal(paymentOrder);
+            // Desconto (ticket 02): cobra a conta MENOS o desconto liberado; se o pedido mudou depois da liberação, o desconto não vale.
+            const descontoDaConta = abat.desconto;
+            if (descontoDaConta && Math.abs(descontoDaConta.total_bruto - totalBruto) > 0.005) {
+                toast.error('O pedido mudou depois do desconto. Aplique o desconto de novo.');
+                return;
+            }
+            const total = descontoDaConta ? Math.max(0, Math.round((totalBruto - descontoDaConta.total_desconto) * 100) / 100) : totalBruto;
             const methods = methodsOverride ?? paymentMethods;
+            if (methods.some((m) => m.method === 'COURTESY' && !m.authorized_by)) {
+                toast.error('Cortesia precisa da liberação do gerente. Remova e lance de novo.');
+                return;
+            }
             const totalPaid = methods.reduce((acc, p) => acc + p.amount, 0);
 
             // Mesma checagem em duas camadas que TablesView.handleFinishPayment
             // já faz (botão desabilitado + reconferência no clique contra um
             // total recém-calculado) — nunca fecha uma venda paga a menos.
-            if (totalPaid < total - 0.01) {
+            if (!podeFinalizarConta({ liquido: total, lancado: totalPaid, formas: methods.length, comDesconto: !!descontoDaConta })) {
                 toast.error('O valor pago é menor que o total do pedido.');
                 return;
             }
@@ -7700,6 +7848,7 @@ const CounterView: React.FC<{
             const paymentData = {
                 total,
                 methods: getPaymentMethodsForRecord(methods, total),
+                ...(descontoDaConta ? { discount: descontoDaConta } : {}),
                 operador_nome: loggedUser.name,
                 // Id único do pagamento: o fechamento de caixa junta os pedidos de UMA conta por ele e não confunde
                 // duas contas diferentes com valor, forma e operador iguais.
@@ -7753,7 +7902,8 @@ const CounterView: React.FC<{
                         client: parseItemNote(item.notes || '').client, porEquipe: item.added_by_role === 'garcom',
                         total: item.price_at_time * item.quantity,
                     })),
-                    subtotal: total,
+                    subtotal: totalBruto,
+                    ...(descontoDaConta ? { discount: { amount: descontoDaConta.total_desconto, label: rotuloDoDesconto(descontoDaConta) } } : {}),
                     total,
                     payment: { methods, changeDue: methodsOverride ? 0 : changeDue },
                 };
@@ -7778,6 +7928,7 @@ const CounterView: React.FC<{
                 abrirCupomFiscalQuandoSair(store.id, store.name, { orderId: orderIdParaNota });
             }
 
+            abat.reiniciar();
             setPaymentOrder(null);
             setPagamentoDaNovaVenda(null);
             // No "paga primeiro" o pedido CONTINUA na tela (só mudou pra
@@ -8249,9 +8400,10 @@ const CounterView: React.FC<{
             <Modal isOpen={!!paymentOrder} onClose={() => { setPaymentOrder(null); setPagamentoDaNovaVenda(null); }} title="Receber pagamento" size="lg">
                 <PaymentCaptureFields
                     total={paymentTotalDue}
+                    abatimentos={{ bruto: brutoDoPedido, desconto: abat.desconto, onDesconto: abat.abrirDesconto, onRemoverDesconto: abat.removerDesconto, liberacaoCortesia: abat.liberacaoCortesia }}
                     methods={paymentMethods}
                     currentMethod={currentPaymentMethod}
-                    onMethodChange={setCurrentPaymentMethod}
+                    onMethodChange={(m) => { void abat.escolherForma(m, setCurrentPaymentMethod); }}
                     currentBrand={currentPaymentBrand}
                     onBrandChange={setCurrentPaymentBrand}
                                 maquininhas={store.maquininhas ?? []}
@@ -8267,7 +8419,7 @@ const CounterView: React.FC<{
                     remainingToPay={remainingToPay}
                     changeDue={changeDue}
                     onFinish={handleFinishCounterPayment}
-                    finishDisabled={remainingToPay > 0.01}
+                    finishDisabled={!podeFinalizarConta({ liquido: paymentTotalDue, lancado: totalPaidSoFar, formas: paymentMethods.length, comDesconto: !!abat.desconto })}
                     // No "paga primeiro" este botão NÃO finaliza a venda —
                     // o pedido ainda vai ser preparado e entregue depois.
                     finishLabel={paymentFirst || (!!paymentOrder && pagamentoDaNovaVenda === paymentOrder.id) ? "Receber pagamento" : "Finalizar venda"}
@@ -8309,6 +8461,7 @@ const CounterView: React.FC<{
                     )}
                 </PaymentCaptureFields>
             </Modal>
+            {abat.janelas}
         </div>
 
             {/* Nova venda no balcão: mesma superfície do garçom (folha no

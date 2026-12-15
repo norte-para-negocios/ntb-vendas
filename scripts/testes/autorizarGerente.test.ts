@@ -22,9 +22,12 @@ test('215 é só aditiva: cria tabela e função nova, não mexe em função, gr
   assert.match(sql, /grant execute on function public\.autorizar_gerente_secure\(uuid, text, text, text, numeric, text, text\) to anon, authenticated/);
   assert.doesNotMatch(sql, /alter table public\.(?!autorizacoes_gerente)/i);
   assert.doesNotMatch(sql, /drop (function|table|column)/i);
-  // o único update é o contador de tentativas de store_users, igual ao login
+  // updates: contador de tentativas (igual ao login) e o fechamento da conta com desconto (só dentro da função nova)
   const updates = [...sql.matchAll(/^\s*update (\w+)/gim)].map((m) => m[1]);
-  assert.deepEqual([...new Set(updates)], ['store_users']);
+  assert.deepEqual([...new Set(updates)].sort(), ['autorizacoes_gerente', 'order_items', 'orders', 'store_users']);
+  assert.match(sql, /create or replace function public\.close_table_orders_desconto_v1\(/);
+  assert.match(sql, /grant execute on function public\.close_table_orders_desconto_v1\(uuid, text, jsonb, uuid, text\) to anon, authenticated/);
+  assert.doesNotMatch(sql, /create or replace function public\.close_table_orders_v2/i);
 });
 
 test('215_voltar apaga só o que a 215 criou', () => {
@@ -33,6 +36,7 @@ test('215_voltar apaga só o que a 215 criou', () => {
   assert.match(sql, /commit;/);
   assert.match(sql, /drop function if exists public\.autorizar_gerente_secure\(uuid, text, text, text, numeric, text, text\)/);
   assert.match(sql, /drop table if exists public\.autorizacoes_gerente/);
+  assert.match(sql, /drop function if exists public\.close_table_orders_desconto_v1\(uuid, text, jsonb, uuid, text\)/);
 });
 
 const CONTEINER = 'ntb-vendas-local-db';
@@ -57,7 +61,7 @@ test('RPC no banco local descartável', { skip: !temBanco() && 'cópia local do 
     const j = (sql: string) => JSON.parse(q(sql)) as Record<string, unknown>;
 
     // antes da 215: assinaturas e grants que o app antigo usa (retrato para comparar depois)
-    const retrato = () => q(`select string_agg(p.oid::regprocedure::text || ':' || coalesce(p.proacl::text,'') || ':' || md5(pg_get_functiondef(p.oid)), E'\\n' order by p.oid::regprocedure::text) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname <> 'autorizar_gerente_secure'`);
+    const retrato = () => q(`select md5(string_agg(p.oid::regprocedure::text || ':' || coalesce(p.proacl::text,'') || ':' || md5(pg_get_functiondef(p.oid)), E'\\n' order by p.oid::regprocedure::text)) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname not in ('autorizar_gerente_secure', 'close_table_orders_desconto_v1')`);
     const antes = retrato();
     q(mig);
     assert.equal(retrato(), antes, 'nenhuma função existente mudou (corpo nem grant)');
@@ -138,6 +142,67 @@ test('RPC no banco local descartável', { skip: !temBanco() && 'cópia local do 
     chamar(lojaA, 'ger@t215.test', 'senha-ger@t215.test');
     assert.equal(q(`select login_attempts from store_users where id='${gerente}'`), '0');
 
+    // ---- fechar mesa com desconto (close_table_orders_desconto_v1) ----
+    const novaMesa = (n: number, itens: number[]) => {
+      const mesa = q(`insert into tables (store_id, number) values ('${lojaA}', ${n}) returning id`).split('\n')[0];
+      const pedido = q(`insert into orders (store_id, table_id, status, order_type) values ('${lojaA}', '${mesa}', 'pending', 'table') returning id`).split('\n')[0];
+      for (const preco of itens) q(`insert into order_items (order_id, store_id, quantity, price_at_time, status) values ('${pedido}', '${lojaA}', 1, ${preco}, 'pending')`);
+      return { mesa, pedido };
+    };
+    const fechar = (mesa: string, det: Record<string, unknown>) =>
+      j(`select public.close_table_orders_desconto_v1('${mesa}', 'MULTIPLE', '${JSON.stringify(det).replace(/'/g, "''")}'::jsonb)::text`);
+    const desc = (total_desconto: number, autorizacao_id: string | null) => ({ tipo: 'VALUE', valor: total_desconto, total_desconto, total_bruto: 0, motivo: 'CLIENTE', autorizacao_id, autorizado_por: 'Gerente Teste' });
+
+    // 99% de R$ 10,00: sobram R$ 0,10, pagos com qualquer forma; a venda fecha como as outras (entregue, itens entregues)
+    const m1 = novaMesa(9001, [10]);
+    const a1 = chamar(lojaA, 'ger@t215.test', 'senha-ger@t215.test', 'DESCONTO', '9.9');
+    const f1 = fechar(m1.mesa, { total: 0.1, methods: [{ method: 'PIX', amount: 0.1 }], discount: desc(9.9, a1.autorizacao_id as string) });
+    assert.equal(f1.success, true);
+    assert.equal(q(`select status||'|'||(payment_details->'discount'->>'total_desconto')||'|'||(payment_details ? 'pago_em') from orders where id='${m1.pedido}'`), 'delivered|9.9|true');
+    assert.equal(q(`select status from order_items where order_id='${m1.pedido}'`), 'delivered');
+    assert.equal(q(`select (usado_em is not null)||'|'||order_id from autorizacoes_gerente where id='${a1.autorizacao_id}'`), `true|${m1.pedido}`);
+
+    // a mesma liberação não vale duas vezes
+    const m2 = novaMesa(9002, [10]);
+    const f2 = fechar(m2.mesa, { total: 0.1, methods: [{ method: 'PIX', amount: 0.1 }], discount: desc(9.9, a1.autorizacao_id as string) });
+    assert.equal(f2.success, false);
+    assert.equal(f2.code, 'desconto');
+    assert.equal(q(`select status from orders where id='${m2.pedido}'`), 'pending', 'recusa não grava nada');
+
+    // desconto maior que o liberado, liberação de outra loja, id inventado: recusados
+    const a3 = chamar(lojaA, 'ger@t215.test', 'senha-ger@t215.test', 'DESCONTO', '2');
+    assert.equal(fechar(m2.mesa, { total: 5, methods: [{ method: 'CASH', amount: 5 }], discount: desc(5, a3.autorizacao_id as string) }).code, 'desconto');
+    const aB = chamar(lojaB, 'gerb@t215.test', 'senha-gerb@t215.test', 'DESCONTO', '5');
+    assert.equal(fechar(m2.mesa, { total: 5, methods: [{ method: 'CASH', amount: 5 }], discount: desc(5, aB.autorizacao_id as string) }).code, 'desconto');
+    assert.equal(fechar(m2.mesa, { total: 5, methods: [{ method: 'CASH', amount: 5 }], discount: desc(5, '00000000-0000-0000-0000-000000000000') }).code, 'desconto');
+    assert.equal(fechar(m2.mesa, { total: 5, methods: [{ method: 'CASH', amount: 5 }], discount: desc(5, 'nao-e-uuid') }).code, 'desconto');
+    const aCort = chamar(lojaA, 'ger@t215.test', 'senha-ger@t215.test', 'CORTESIA', '5');
+    assert.equal(fechar(m2.mesa, { total: 5, methods: [{ method: 'CASH', amount: 5 }], discount: desc(5, aCort.autorizacao_id as string) }).code, 'desconto', 'liberação de cortesia não vale para desconto');
+
+    // valor pago menor que itens menos desconto: recusa (R$ 10 - R$ 2 = R$ 8; pagou 7)
+    assert.equal(fechar(m2.mesa, { total: 7, methods: [{ method: 'CASH', amount: 7 }], discount: desc(2, a3.autorizacao_id as string) }).code, 'valor');
+    // e o valor certo passa (R$ 8)
+    assert.equal(fechar(m2.mesa, { total: 8, methods: [{ method: 'CASH', amount: 5 }, { method: 'VOUCHER', amount: 3 }], discount: desc(2, a3.autorizacao_id as string) }).success, true);
+
+    // gerente logado / sem internet: sem autorizacao_id também fecha (a trava do servidor é de outro passo)
+    const m4 = novaMesa(9004, [20, 5]);
+    assert.equal(fechar(m4.mesa, { total: 20, methods: [{ method: 'DEBIT', amount: 20 }], discount: desc(5, null) }).success, true);
+
+    // sem forma de pagamento (sobrou R$ 0,01 e ninguém lançou nada): recusa, nada fecha
+    const m6 = novaMesa(9006, [10]);
+    assert.equal(fechar(m6.mesa, { total: 0.1, methods: [], discount: desc(9.9, null) }).code, 'pagamento');
+    assert.equal(q(`select status from orders where id='${m6.pedido}'`), 'pending');
+
+    // sem objeto discount: esta função não é o caminho de venda comum
+    const m5 = novaMesa(9005, [10]);
+    assert.equal(fechar(m5.mesa, { total: 10, methods: [{ method: 'CASH', amount: 10 }] } as never).code, 'pagamento');
+    // e o caminho comum continua exatamente como era: sem desconto, valor menor ainda é recusado pela função antiga
+    const antigo = j(`select public.close_table_orders_v2('${m5.mesa}', 'MULTIPLE', '{"total": 5, "methods": [{"method":"CASH","amount":5}]}'::jsonb)::text`);
+    assert.equal(antigo.success, false);
+    assert.equal(antigo.code, 'valor');
+    // privilégio
+    assert.equal(q(`select has_function_privilege('anon', 'public.close_table_orders_desconto_v1(uuid,text,jsonb,uuid,text)', 'execute')`), 't');
+
     // privilégios: anon chama a função, não lê nem escreve a tabela; função de login segue com os mesmos argumentos
     assert.equal(q(`select has_function_privilege('anon', 'public.autorizar_gerente_secure(uuid,text,text,text,numeric,text,text)', 'execute')`), 't');
     assert.equal(q(`select has_function_privilege('authenticated', 'public.autorizar_gerente_secure(uuid,text,text,text,numeric,text,text)', 'execute')`), 't');
@@ -151,7 +216,7 @@ test('RPC no banco local descartável', { skip: !temBanco() && 'cópia local do 
     // reaplicar a 215 é inofensivo; a volta devolve o esquema ao que era
     q(mig);
     q(volta);
-    assert.equal(q(`select count(*) from pg_proc where proname='autorizar_gerente_secure'`), '0');
+    assert.equal(q(`select count(*) from pg_proc where proname in ('autorizar_gerente_secure','close_table_orders_desconto_v1')`), '0');
     assert.equal(q(`select to_regclass('public.autorizacoes_gerente') is null`), 't');
     assert.equal(retrato(), antes, 'depois da volta, todas as funções iguais às de antes');
   } finally {

@@ -12,6 +12,15 @@ import { supabase, supabaseUrlForConnectivityCheck, supabaseKeyForConnectivityCh
 import { guardarProvaDoLancador, provaDoLancador } from '@/lib/provaLancador';
 import { cabecalhosApi, cabecalhoSessao, obterAtor, CHAVE_TOKEN_LOJA, CHAVE_TOKEN_ADMIN } from '@/lib/atorAtual';
 import { vendaTemCobranca } from '@/lib/calc';
+import { ehGerente } from '@/lib/liberacaoGerente';
+import { descontoDoPedido, type LiberacaoGerente, type DescontoGravado } from '@/lib/descontoConta';
+
+/** Uma forma de pagamento como fica em orders.payment_details.methods[]. Campos além de method/amount são opcionais. */
+export type FormaGravada = {
+  method: string; amount: number; brand?: string | null; acquirer?: string | null; courtesy_reason?: string | null; partner_name?: string | null;
+  /** Cortesia liberada pelo gerente (ticket 02): quem liberou e a linha de autorizacoes_gerente (null sem internet/gerente logado). */
+  authorized_by?: string | null; authorization_id?: string | null;
+};
 import { dividirEmLotes } from '@/lib/planta';
 import type { VendasCanceladas } from '@/lib/vendasCanceladas';
 import { impressoraRecebe, type DocPrint } from '@/lib/printDocs';
@@ -1591,7 +1600,7 @@ export const closeCounterOrder = async (
   // StoreModule.tsx, handleFinishCounterPayment). Usado por
   // _cash_shift_expected_cash/fetch_cash_shift_summary_secure (migration
   // 051) pra somar o dinheiro entrado num turno.
-  paymentData?: { total: number; methods: { method: string; amount: number; brand?: string | null; acquirer?: string | null; courtesy_reason?: string | null; partner_name?: string | null }[]; emitir_nota?: boolean; cash_shift_id?: string },
+  paymentData?: { total: number; methods: FormaGravada[]; emitir_nota?: boolean; cash_shift_id?: string; discount?: DescontoGravado },
   destinatario?: { cpfCnpj: string; nome: string },
 ) => {
   try {
@@ -1635,7 +1644,7 @@ export const closeCounterOrder = async (
 // SEM fechar o pedido — ele segue vivo até ser entregue.
 export const registrarPagamentoBalcao = async (
   orderId: string,
-  paymentData: { total: number; methods: { method: string; amount: number; brand?: string | null; acquirer?: string | null; courtesy_reason?: string | null; partner_name?: string | null }[]; emitir_nota?: boolean; cash_shift_id?: string },
+  paymentData: { total: number; methods: FormaGravada[]; emitir_nota?: boolean; cash_shift_id?: string; discount?: DescontoGravado },
   destinatario?: { cpfCnpj: string; nome: string },
   // Só usado no caminho OFFLINE, pra achar o cache certo (ver abaixo).
   storeId?: string,
@@ -1675,7 +1684,7 @@ export const registrarPagamentoBalcao = async (
 const marcarPedidoBalcaoPagoNoCache = async (
   storeId: string,
   orderId: string,
-  paymentData: { total: number; methods: { method: string; amount: number; brand?: string | null; acquirer?: string | null; courtesy_reason?: string | null; partner_name?: string | null }[] },
+  paymentData: { total: number; methods: FormaGravada[] },
 ) => {
   const cached = await getCachedCounterOrders(storeId);
   if (!cached?.orders) return;
@@ -2110,6 +2119,30 @@ export const reabrirContaAguardando = async (standbyTableId: string): Promise<{ 
 // Exportada para a fila offline (lib/offline/sync.ts) usar o mesmo caminho.
 export const fecharPedidosDaMesa = async (tableId: string, paymentMethod: string | null, paymentData: unknown) => {
   const ator = obterAtor();
+  // Venda COM desconto (migration 215): o valor cobrado é menor que os itens, e close_table_orders_v2 recusaria. Só ela usa a
+  // função própria (mesmo contrato, confere o valor menos o desconto e marca a liberação como usada); toda outra venda segue
+  // pelo caminho de sempre, sem nenhuma diferença. Servidor ainda sem a 215: recusa clara, nada é gravado.
+  if (descontoDoPedido(paymentData)) {
+    const { data: dd, error: ee } = await supabase.rpc('close_table_orders_desconto_v1', {
+      p_table_id: tableId,
+      p_payment_method: paymentMethod,
+      p_payment_details: paymentData ?? null,
+      p_operator_user_id: ator && ator.role !== 'universal' ? ator.id : null,
+      p_token: tokenDaLoja(),
+    });
+    if (ee && funcaoNaoExiste(ee)) {
+      throw Object.assign(new Error('O servidor ainda não aceita desconto nesta conta. Receba sem desconto ou peça a atualização do sistema.'), { definitiva: true });
+    }
+    if (ee) throw ee;
+    const rd = dd as RespostaRpc;
+    if (rd && rd.success === false) {
+      const err = new Error(rd.code === 'valor'
+        ? `${rd.message || 'O valor pago é menor que o total da mesa.'} A conta mudou no servidor (pode ter entrado pedido de outro computador): abra a mesa e receba de novo.`
+        : (rd.message || 'Não foi possível fechar a mesa.'));
+      throw Object.assign(err, { definitiva: ['valor', 'pagamento', 'desconto'].includes(String(rd.code)) });
+    }
+    return;
+  }
   const { data, error } = await supabase.rpc('close_table_orders_v2', {
     p_table_id: tableId,
     p_payment_method: paymentMethod,
@@ -2148,7 +2181,7 @@ export const closeTableSession = async (
   // a bandeira do cartão silenciosamente, sem nenhum erro de tipo.
   // Task 4: idem closeCounterOrder acima — `emitir_nota` é novo e opcional.
   // Task 2 (frente-de-caixa): idem `cash_shift_id`, ver closeCounterOrder.
-  paymentData?: { total: number; methods: { method: string; amount: number; brand?: string | null; acquirer?: string | null; courtesy_reason?: string | null; partner_name?: string | null }[]; emitir_nota?: boolean; cash_shift_id?: string },
+  paymentData?: { total: number; methods: FormaGravada[]; emitir_nota?: boolean; cash_shift_id?: string; discount?: DescontoGravado },
   destinatario?: { cpfCnpj: string; nome: string },
 ): Promise<{ success: boolean; message?: string; queued?: boolean }> => {
   const paymentMethod = paymentData
@@ -2558,6 +2591,63 @@ export const verifyCashSupervisor = async (
   const r = data as { success: boolean; aprovacao?: string; user_id?: string; name?: string; message?: string };
   // Servidor sem a 205: a verificação antiga devolve o uuid, e o fechamento antigo o aceita.
   return { ...r, aprovacao: r.aprovacao ?? r.user_id };
+};
+
+// Liberação do gerente para Desconto e Cortesia (migration 215, ticket 01/02 do desconto-gerente). Quem está no caixa não
+// desloga: o gerente digita e-mail e senha numa janela. A senha é conferida no servidor (autorizar_gerente_secure, mesma regra
+// de tentativas e bloqueio do login) e a liberação fica gravada. Sem internet, ou com o servidor ainda sem a 215, confere pela
+// cópia de login deste aparelho (PBKDF2, só quem já entrou aqui com internet nos últimos 30 dias e é gerente/dono); nesse caso
+// não há linha no servidor (`autorizacao_id` null, `sem_internet` true) e o pedido guarda o nome de quem liberou.
+export type ResultadoLiberacao =
+  | { success: true; liberacao: LiberacaoGerente }
+  | { success: false; reason: 'wrong' | 'locked' | 'sem_internet'; message: string };
+
+async function liberarPeloCache(storeId: string, email: string, senha: string): Promise<LiberacaoGerente | null> {
+  const e = email.trim().toLowerCase();
+  const candidatos = lerLoginsGuardados().filter((x) => x.email === e && x.user?.store_id === storeId && ehGerente(x.user));
+  for (const g of candidatos) {
+    if ((await derivarSenha(senha, g.salt)) === g.hash) return { autorizado_por: g.user.name, autorizado_por_id: g.user.id, autorizacao_id: null, sem_internet: true };
+  }
+  return null;
+}
+
+export const autorizarGerente = async (p: {
+  storeId: string; email: string; password: string; acao: 'DESCONTO' | 'CORTESIA'; valor?: number | null; motivo?: string | null;
+}): Promise<ResultadoLiberacao> => {
+  const semInternet = (): ResultadoLiberacao => ({ success: false, reason: 'sem_internet', message: 'Sem internet para conferir a senha do gerente. Peça ao gerente para entrar neste aparelho com internet uma vez, ou tente de novo quando a conexão voltar.' });
+  try {
+    const chamada = Promise.resolve(supabase.rpc('autorizar_gerente_secure', {
+      p_store_id: p.storeId,
+      p_email: p.email,
+      p_password: p.password,
+      p_acao: p.acao,
+      p_valor: p.valor ?? null,
+      p_motivo: p.motivo ?? null,
+      p_token: tokenLoja(),
+    }));
+    // Servidor sem responder em 3 s: tenta o cache do aparelho (mesma ideia do login); se não confere, segue esperando o servidor.
+    const corrida = await Promise.race([chamada, new Promise<'lento'>((ok) => setTimeout(() => ok('lento'), 3000))]);
+    if (corrida === 'lento') {
+      const local = await liberarPeloCache(p.storeId, p.email, p.password);
+      if (local) return { success: true, liberacao: local };
+    }
+    const { data, error } = corrida === 'lento' ? await chamada : corrida;
+    // Servidor sem a 215 (ainda não publicada) ou sem rede: confere no aparelho, para a loja não ficar sem cortesia/desconto.
+    if (error || data == null) {
+      if (error && !funcaoNaoExiste(error) && !isNetworkError(error)) return { success: false, reason: 'wrong', message: 'Não foi possível conferir a senha agora. Tente de novo.' };
+      const local = await liberarPeloCache(p.storeId, p.email, p.password);
+      return local ? { success: true, liberacao: local } : semInternet();
+    }
+    const r = data as { success?: boolean; locked?: boolean; message?: string; autorizacao_id?: string; gerente_id?: string; gerente_nome?: string };
+    if (!r.success) {
+      return { success: false, reason: r.locked ? 'locked' : 'wrong', message: r.locked ? 'Muitas tentativas incorretas. Aguarde alguns minutos.' : 'E-mail ou senha incorretos, ou a pessoa não é gerente.' };
+    }
+    return { success: true, liberacao: { autorizado_por: r.gerente_nome || 'Gerente', autorizado_por_id: r.gerente_id ?? null, autorizacao_id: r.autorizacao_id ?? null } };
+  } catch (e) {
+    const local = await liberarPeloCache(p.storeId, p.email, p.password);
+    if (local) return { success: true, liberacao: local };
+    return isNetworkError(e) ? semInternet() : { success: false, reason: 'wrong', message: 'Não foi possível conferir a senha agora. Tente de novo.' };
+  }
 };
 
 export interface CashShiftAuditEvent {
