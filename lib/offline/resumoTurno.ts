@@ -6,9 +6,10 @@
 // Mesmas regras de soma do servidor para o que entra na fila: valor de cada forma já é o líquido (o troco já saiu em
 // getPaymentMethodsForRecord), cortesia não é faturamento e não entra no dinheiro esperado.
 import type { CashShiftSummary } from '@/lib/api';
+import { chaveDoSocio } from '../sociosSugestoes';
 
 type Acao = { type: string; payload: unknown; createdAt?: number };
-type Forma = { method: string; amount: number; brand?: string | null; courtesy_reason?: string | null };
+type Forma = { method: string; amount: number; brand?: string | null; courtesy_reason?: string | null; partner_name?: string | null };
 
 /** Pagamento da fila, se for deste turno. */
 function pagamentoDoTurno(a: Acao, shiftId: string): { methods: Forma[]; id?: string } | null {
@@ -52,6 +53,14 @@ export function resumoSemServidor(shift: CashShiftSummary['shift'], base: CashSh
           const motivo = f.courtesy_reason || 'CORTESIA';
           const atual = (r.courtesy_by_reason ??= {})[motivo] ?? { total: 0, contas: 0 };
           r.courtesy_by_reason[motivo] = { total: r2(atual.total + v), contas: atual.contas + 1 };
+          // Consumo socios: separado por socio (nome digitado na hora). Agrupa sem diferenciar maiúscula/acento.
+          const socio = (f.partner_name || '').trim();
+          if (motivo === 'SOCIOS' && socio) {
+            const porSocio = (r.courtesy_by_partner ??= {});
+            const chave = Object.keys(porSocio).find((k) => chaveDoSocio(k) === chaveDoSocio(socio)) ?? socio;
+            const a2 = porSocio[chave] ?? { total: 0, contas: 0 };
+            porSocio[chave] = { total: r2(a2.total + v), contas: a2.contas + 1 };
+          }
           continue;
         }
         cobrado += v;

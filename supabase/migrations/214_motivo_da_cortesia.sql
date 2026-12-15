@@ -1,10 +1,13 @@
--- 214: motivo da cortesia (pedido da Taise, grupo Donana, via Ramon, 11/12/2026).
+-- 214: motivo da cortesia, Voucher e consumo por sócio (pedido da Taise, grupo Donana, via Ramon, 11/12/2026; revisada em 15/12).
 -- "No fechamento do caixa só tem cortesia. Queria Voucher e Consumo sócios, mantendo Cortesia, pra discriminar os valores."
--- A forma de pagamento continua COURTESY (nota, faturamento, estoque e relatórios seguem iguais); o app novo grava
--- methods[].courtesy_reason = 'CORTESIA' | 'VOUCHER' | 'SOCIOS'. Pagamento sem motivo (app antigo) conta como CORTESIA.
--- Só ADITIVO: mesma assinatura e mesmo grant; o retorno ganha 'courtesy_by_reason' e 'courtesy_reason' em cada forma.
+-- Cortesia continua COURTESY (sem nota, fora do faturamento); o app novo grava methods[].courtesy_reason = 'CORTESIA' | 'SOCIOS'
+-- e, no Consumo sócios, methods[].partner_name (nome digitado na hora). Pagamento sem motivo (app antigo) conta como CORTESIA.
+-- VOUCHER é forma de pagamento PRÓPRIA (methods[].method = 'VOUCHER'), não cortesia: entra no faturamento e sai em
+-- totals_by_method como linha própria sem mudar nada aqui (a função já soma cada method; só COURTESY fica fora de 'recebido').
+-- Só ADITIVO: mesma assinatura e mesmo grant; o retorno ganha 'courtesy_by_reason', 'courtesy_by_partner' e, em cada forma,
+-- 'courtesy_reason' e 'partner_name'.
 -- Base: a definição que está em PRODUÇÃO em 11/12/2026 (não a da 173 do repositório, que é anterior a 174+).
--- ATENÇÃO: se o pacote 196-212 for reaplicado e redefinir esta função, refazer estas duas adições nela.
+-- ATENÇÃO: se o pacote 196-212 for reaplicado e redefinir esta função, refazer estas adições nela.
 
 CREATE OR REPLACE FUNCTION public.fetch_cash_shift_summary_secure(p_shift_id uuid)
  RETURNS jsonb
@@ -29,6 +32,7 @@ declare
   v_movimentos jsonb;
   v_rows jsonb;
   v_cortesia_motivo jsonb;
+  v_cortesia_socio jsonb;
 begin
   select * into v_shift from cash_shifts where id = p_shift_id;
   if not found then
@@ -137,7 +141,7 @@ begin
       'quando', quando, 'mesa', mesa, 'tipo', tipo, 'operador', operador, 'itens', itens, 'desconto', desconto,
       'taxa', taxa, 'outras', outras, 'excesso', excesso, 'cortesia', cortesia, 'recebido', recebido,
       'cancelado', cancel_valor, 'estornada', estornada, 'funcionario', funcionario,
-      'formas', (select coalesce(jsonb_agg(jsonb_build_object('method', m->>'method', 'brand', m->>'brand', 'amount', (m->>'amount')::numeric, 'courtesy_reason', case when m->>'method' = 'COURTESY' then coalesce(nullif(m->>'courtesy_reason', ''), 'CORTESIA') end)), '[]'::jsonb)
+      'formas', (select coalesce(jsonb_agg(jsonb_build_object('method', m->>'method', 'brand', m->>'brand', 'amount', (m->>'amount')::numeric, 'courtesy_reason', case when m->>'method' = 'COURTESY' then coalesce(nullif(m->>'courtesy_reason', ''), 'CORTESIA') end, 'partner_name', case when m->>'method' = 'COURTESY' then nullif(btrim(m->>'partner_name'), '') end)), '[]'::jsonb)
                    from jsonb_array_elements(pd->'methods') m)
     ) order by quando), '[]'::jsonb)
     into v_contas from jsonb_to_recordset(v_rows) as c(tipo text, mesa text, funcionario text, estornada boolean, quando timestamptz, operador text, pd jsonb, itens numeric, qtd_itens numeric, desconto numeric, outras numeric, cancel_valor numeric, cancel_qtd numeric, bruto numeric, recebido numeric, cortesia numeric, taxa numeric, excesso numeric) where bruto > 0 or estornada;
@@ -178,7 +182,7 @@ begin
     group by p.name
   ) t;
 
-  -- 214: cortesia separada por motivo (Cortesia / Voucher / Consumo sócios). Sem motivo = CORTESIA (app antigo).
+  -- 214: cortesia separada por motivo (Cortesia / Consumo sócios). Sem motivo = CORTESIA (app antigo).
   select coalesce(jsonb_object_agg(motivo, jsonb_build_object('total', round(total, 2), 'contas', contas)), '{}'::jsonb)
     into v_cortesia_motivo
   from (
@@ -187,6 +191,18 @@ begin
       from jsonb_to_recordset(v_rows) as c(tipo text, mesa text, funcionario text, estornada boolean, quando timestamptz, operador text, pd jsonb, itens numeric, qtd_itens numeric, desconto numeric, outras numeric, cancel_valor numeric, cancel_qtd numeric, bruto numeric, recebido numeric, cortesia numeric, taxa numeric, excesso numeric), jsonb_array_elements(c.pd->'methods') m
      where not c.estornada and m->>'method' = 'COURTESY'
      group by 1
+  ) t;
+
+  -- 214: consumo de sócios por sócio (nome digitado na hora). Mesma pessoa com maiúscula/espaço diferente soma junto.
+  select coalesce(jsonb_object_agg(nome, jsonb_build_object('total', round(total, 2), 'contas', contas)), '{}'::jsonb)
+    into v_cortesia_socio
+  from (
+    select min(btrim(regexp_replace(m->>'partner_name', '\s+', ' ', 'g'))) as nome,
+           sum((m->>'amount')::numeric) as total, count(distinct c.pd) as contas
+      from jsonb_to_recordset(v_rows) as c(tipo text, mesa text, funcionario text, estornada boolean, quando timestamptz, operador text, pd jsonb, itens numeric, qtd_itens numeric, desconto numeric, outras numeric, cancel_valor numeric, cancel_qtd numeric, bruto numeric, recebido numeric, cortesia numeric, taxa numeric, excesso numeric), jsonb_array_elements(c.pd->'methods') m
+     where not c.estornada and m->>'method' = 'COURTESY' and m->>'courtesy_reason' = 'SOCIOS'
+       and nullif(btrim(m->>'partner_name'), '') is not null
+     group by lower(btrim(regexp_replace(m->>'partner_name', '\s+', ' ', 'g')))
   ) t;
 
   return jsonb_build_object(
@@ -214,6 +230,7 @@ begin
     'courtesy_partial_total', round(v_res.cortesia_parcial, 2),
     'courtesy_count', v_res.cortesia_qtd,
     'courtesy_by_reason', v_cortesia_motivo,
+    'courtesy_by_partner', v_cortesia_socio,
     'zeroed_count', v_res.zeradas,
     'canceled_items_total', round(v_res.cancel_valor, 2),
     'canceled_items_count', v_res.cancel_qtd,

@@ -7,7 +7,7 @@ const MAX_METHODS = 20;
 
 export function isValidPaymentDetails(
   details: unknown
-): details is { total: number; methods: { method: string; amount: number; brand?: string | null; acquirer?: string | null }[]; emitir_nota?: boolean; cash_shift_id?: string } {
+): details is { total: number; methods: { method: string; amount: number; brand?: string | null; acquirer?: string | null; courtesy_reason?: string | null; partner_name?: string | null }[]; emitir_nota?: boolean; cash_shift_id?: string } {
   if (!details || typeof details !== 'object') return false;
   const d = details as Record<string, unknown>;
   if (!Number.isFinite(d.total)) return false;
@@ -39,6 +39,10 @@ export function isValidPaymentDetails(
     if (method.acquirer !== undefined && method.acquirer !== null) {
       if (typeof method.acquirer !== 'string' || !Object.prototype.hasOwnProperty.call(MAQUININHA_LABELS, method.acquirer)) return false;
       if (method.method !== 'CREDIT' && method.method !== 'DEBIT') return false;
+    }
+    // Consumo sócios (214): nome do sócio, opcional, texto curto. Só valida o tipo; a tela exige o nome no app novo.
+    if (method.partner_name !== undefined && method.partner_name !== null) {
+      if (typeof method.partner_name !== 'string' || method.partner_name.length > 80) return false;
     }
     return true;
   });

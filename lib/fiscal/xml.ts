@@ -41,7 +41,7 @@ export interface DadosEmitenteNota {
 // método (pode incluir taxa de serviço embutida) — ver `pagamentos` abaixo
 // pra como isso é conciliado com `vNF`.
 export interface PagamentoNota {
-  method: string; // 'CASH' | 'CREDIT' | 'DEBIT' | 'PIX' | 'COURTESY' — ver lib/labels.ts
+  method: string; // 'CASH' | 'CREDIT' | 'DEBIT' | 'PIX' | 'COURTESY' | 'VOUCHER' — ver lib/labels.ts
   amount: number;
   brand?: string; // 'visa'|'mastercard'|'elo'|'amex'|'hipercard'|'outro' — ver CARD_BRAND_LABELS em lib/labels.ts
   /** Maquininha do cartão ('getnet'|'rede'|…, ver MAQUININHA_LABELS em lib/labels.ts). Não vai no XML; só no envio ao Omie. */
@@ -132,8 +132,14 @@ export interface MontarXmlParams {
 // <detPag>/<tPag>) — 01 Dinheiro, 03 Cartão de Crédito, 04 Cartão de
 // Débito, 17 Pagamento Instantâneo (PIX), 90 Sem pagamento (usado só pra
 // COURTESY — item de cortesia, sem cobrança real).
+// Voucher (forma própria, 15/12/2026): na nota sai como 99 "Outros" com <xPag>Voucher</xPag> (a SEFAZ exige a descrição
+// em tPag=99). PENDENTE DE CONFIRMAÇÃO DO CONTADOR: pode ser 12 (Vale Presente) ou 05 (Crédito Loja). É só trocar aqui.
+export const TPAG_VOUCHER = '99';
+export const XPAG_VOUCHER = 'Voucher';
+
 function mapMetodoParaTPag(method: string): string {
   switch (method) {
+    case 'VOUCHER': return TPAG_VOUCHER;
     case 'CREDIT': return '03';
     case 'DEBIT': return '04';
     case 'PIX': return '17';
@@ -398,7 +404,9 @@ export function montarXmlNota(params: MontarXmlParams): {
             : tPag === '17'
               ? `<card><tpIntegra>2</tpIntegra></card>`
               : '';
-          return `<detPag><indPag>0</indPag><tPag>${tPag}</tPag><vPag>${vPagItem.toFixed(2)}</vPag>${cardXml}</detPag>`;
+          // tPag=99 exige <xPag> (descrição do meio de pagamento) logo depois do tPag.
+          const xPagXml = tPag === '99' ? `<xPag>${XPAG_VOUCHER}</xPag>` : '';
+          return `<detPag><indPag>0</indPag><tPag>${tPag}</tPag>${xPagXml}<vPag>${vPagItem.toFixed(2)}</vPag>${cardXml}</detPag>`;
         })
         .join('');
       pagXml = `<pag>${detPags}</pag>`;

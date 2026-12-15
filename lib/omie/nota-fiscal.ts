@@ -1,6 +1,6 @@
 // lib/omie/nota-fiscal.ts
 import { omieRequest } from './client';
-import { pagamentosDoXml, type ItemNota, type PagamentoNota } from '@/lib/fiscal/xml';
+import { pagamentosDoXml, TPAG_VOUCHER, type ItemNota, type PagamentoNota } from '@/lib/fiscal/xml';
 
 export interface IncluirNfcePayload {
   chNFe: string;
@@ -23,6 +23,7 @@ export interface IncluirNfcePayload {
 // aqui só pra não duplicar o switch, sem importar a função privada.
 function tPagDoMetodo(method: string): string {
   switch (method) {
+    case 'VOUCHER': return TPAG_VOUCHER;
     case 'CREDIT': return '03';
     case 'DEBIT': return '04';
     case 'PIX': return '17';

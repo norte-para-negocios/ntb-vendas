@@ -105,7 +105,7 @@ export function montarCupomNfceTexto(nfeProc: string, colunas = 48): string {
   L.push(esqDir('FORMA DE PAGAMENTO', 'VALOR PAGO R$', w));
   for (const m of nfeProc.matchAll(/<detPag>([\s\S]*?)<\/detPag>/g)) {
     const t = tag(m[1], 'tPag') || '99';
-    L.push(esqDir(FORMAS[t] || tag(m[1], 'xPag') || 'Outros', brl(num(tag(m[1], 'vPag'))), w));
+    L.push(esqDir((t === '99' && tag(m[1], 'xPag')) || FORMAS[t] || tag(m[1], 'xPag') || 'Outros', brl(num(tag(m[1], 'vPag'))), w));
   }
   const troco = num(tag(nfeProc, 'vTroco'));
   if (troco > 0) L.push(esqDir('TROCO R$', brl(troco), w));

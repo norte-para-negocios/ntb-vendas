@@ -967,9 +967,11 @@ export function buildCashClosingText(opts: {
   if (dt && dt.cortesia.total > 0.005) {
     const motivos = dt.cortesia.porMotivo ?? [];
     if (motivos.length > 1 || (motivos.length === 1 && motivos[0].motivo !== 'CORTESIA')) {
-      // 214: separa Cortesia / Voucher / Consumo socios (pedido da Taise). Impressora termica: sem acento.
+      // 214: separa Cortesia / Consumo socios (pedido da Taise). Impressora termica: sem acento.
       motivos.forEach((m) => lines.push(esqDir(`${semAcentoMotivo(getCourtesyReasonLabel(m.motivo))} (${m.contas} conta${m.contas === 1 ? '' : 's'})`, formatBRL(m.total), W)));
-      lines.push('Cortesia/Voucher/Socios NAO entram no faturamento.', simples);
+      // Consumo por socio (nome digitado na hora).
+      (dt.cortesia.porSocio ?? []).forEach((s) => lines.push(esqDir(`  ${semAcentoMotivo(s.socio)} (${s.contas})`, formatBRL(s.total), W)));
+      lines.push('Cortesia/Socios NAO entram no faturamento.', simples);
     } else {
       lines.push(esqDir(`Cortesia (${dt.cortesia.contas} conta${dt.cortesia.contas === 1 ? '' : 's'})`, formatBRL(dt.cortesia.total), W), 'Cortesia NAO entra no faturamento.', simples);
     }
@@ -1055,7 +1057,7 @@ export function buildCashClosingText(opts: {
 export interface DetalheFechamento {
   itens: number; qtdItens: number; desconto: number; taxa: number; taxaQtd: number; outras: number; excesso: number;
   cortesiaParcial: number; faturado: number;
-  cortesia: { total: number; contas: number; porMotivo?: { motivo: string; total: number; contas: number }[] };
+  cortesia: { total: number; contas: number; porMotivo?: { motivo: string; total: number; contas: number }[]; porSocio?: { socio: string; total: number; contas: number }[] };
   cancelados: { qtd: number; total: number }; zeradas: number; estornadas: { qtd: number; total: number };
   funcionarios: { qtd: number; total: number };
   movimentos: { tipo: 'sangria' | 'suprimento'; valor: number; motivo: string | null; quando: string }[];
@@ -1064,4 +1066,4 @@ export interface DetalheFechamento {
 }
 
 const rotuloFormaCurta = (m: string): string =>
-  ({ CASH: 'Din', PIX: 'Pix', CREDIT: 'Cred', DEBIT: 'Deb', COURTESY: 'Cort' } as Record<string, string>)[m] ?? m.slice(0, 4);
+  ({ CASH: 'Din', PIX: 'Pix', CREDIT: 'Cred', DEBIT: 'Deb', COURTESY: 'Cort', VOUCHER: 'Vouc' } as Record<string, string>)[m] ?? m.slice(0, 4);

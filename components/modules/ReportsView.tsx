@@ -10,7 +10,7 @@ import { toast } from '@/components/Toast';
 import { fetchCashShiftsHistory, fetchCashShiftSummary, fetchVendasPorConta, fetchMenu, type CashShiftSummary, type CashShiftHistoryRow } from '@/lib/api';
 import { groupSales, type GroupBy, type GroupRow } from '@/lib/reports/groupSales';
 import { salesOfShift } from '@/lib/reports/shiftSales';
-import { completarFormas, completarCartoes, ticketMedio, formasSemCortesia, cortesiaPorMotivo } from '@/lib/caixaResumo';
+import { completarFormas, completarCartoes, ticketMedio, formasSemCortesia, cortesiaPorMotivo, consumoPorSocio } from '@/lib/caixaResumo';
 import { getCourtesyReasonLabel } from '@/lib/labels';
 import { formatBRL } from '@/lib/calc';
 import type { Order } from '@/types';
@@ -131,6 +131,7 @@ export const ReportsView: React.FC<{ storeId: string; storeName: string; storeSl
             ...(Number(r.courtesy_total) > 0.005 ? (cortesiaPorMotivo(r).some((m) => m.motivo !== 'CORTESIA')
               ? cortesiaPorMotivo(r).map((m) => [`${getCourtesyReasonLabel(m.motivo)} (${m.contas} contas, fora do faturamento)`, brl(m.total)])
               : [[`Cortesia (${r.courtesy_count ?? 0} contas, fora do faturamento)`, brl(Number(r.courtesy_total))]]) : []),
+            ...consumoPorSocio(r).map((s) => [`  Consumo sócios: ${s.socio} (${s.contas} contas)`, brl(s.total)]),
             ...(Number(r.canceled_items_count) > 0 ? [[`Itens cancelados (${r.canceled_items_count})`, brl(Number(r.canceled_items_total) || 0)]] : []),
           ] : [['Taxa de serviço', brl(Number(r.service_fee_total) || 0)]]),
           ...formasSemCortesia(r.totals_by_method).map((f) => [f.label, brl(f.total)]),

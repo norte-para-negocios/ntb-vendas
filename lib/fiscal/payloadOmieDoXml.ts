@@ -4,6 +4,7 @@
 // como item; vNF continua com ela), pagamentos e data/hora do próprio <dhEmi>.
 import { createHash } from 'node:crypto';
 import type { IncluirNfcePayload } from '@/lib/omie/nota-fiscal';
+import { TPAG_VOUCHER } from '@/lib/fiscal/xml';
 
 const tag = (xml: string, nome: string) => xml.match(new RegExp(`<${nome}>([^<]*)</${nome}>`))?.[1] ?? null;
 
@@ -42,7 +43,7 @@ export function payloadOmieDoNfeProc(nfeProc: string, opts: { codigoTaxa?: strin
   };
 }
 
-const TPAG_DO_METODO: Record<string, string> = { CREDIT: '03', DEBIT: '04', PIX: '17', COURTESY: '90', CASH: '01' };
+const TPAG_DO_METODO: Record<string, string> = { CREDIT: '03', DEBIT: '04', PIX: '17', COURTESY: '90', CASH: '01', VOUCHER: TPAG_VOUCHER };
 
 /**
  * Completa method/brand/acquirer dos pagamentos de cartão do payload (montado do nfeProc, que só tem tPag/vPag) com o que a venda

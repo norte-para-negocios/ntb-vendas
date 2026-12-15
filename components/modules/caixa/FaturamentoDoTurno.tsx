@@ -46,6 +46,7 @@ export function FaturamentoDoTurno({ resumo }: { resumo: CashShiftSummary }) {
             {(d.cortesia.porMotivo ?? []).some((m) => m.motivo !== 'CORTESIA')
               ? <>{(d.cortesia.porMotivo ?? []).map((m) => `${getCourtesyReasonLabel(m.motivo)}: R$ ${formatBRL(m.total)} em ${m.contas} ${m.contas === 1 ? 'conta' : 'contas'}`).join(' · ')}. Não entram no faturamento.</>
               : <>Cortesia: R$ {formatBRL(d.cortesia.total)} em {d.cortesia.contas} {d.cortesia.contas === 1 ? 'conta' : 'contas'}. Não entra no faturamento.</>}
+            {(d.cortesia.porSocio ?? []).length > 0 && <span className="block mt-0.5">Por sócio: {(d.cortesia.porSocio ?? []).map((s) => `${s.socio} R$ ${formatBRL(s.total)}`).join(' · ')}.</span>}
           </p>
         )}
       </div>

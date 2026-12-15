@@ -88,6 +88,7 @@ import { ThemeToggle } from '@/components/ThemeToggle';
 import { getRoleLabel, getTableStatusLabel, getPaymentMethodLabel, getPaymentEntryLabel, metodoDoBotaoDePagamento, getOrderItemDisplayName, PRODUCT_TAGS, getTagDisplay, CARD_BRAND_LABELS, getCardBrandLabel, MAQUININHA_LABELS, getMaquininhaLabel, getCardTotalLabel, TABLE_OUT_OF_JURISDICTION_LABEL, parseItemNote, clienteNoTicket } from '@/lib/labels';
 import logoNorteVendas from '@/components/assets/norte-vendas-logo-branco.png';
 import { setorDoItem } from '@/lib/setores';
+import { limparNomeDoSocio, nomesDeSocios, juntarNomes, lerSociosLembrados, lembrarSocio, sugerirSocios, nomeCanonico } from '@/lib/sociosSugestoes';
 import { chavePreConta, preContaAutomaticaLigada } from '@/lib/preConta';
 import { itensAtivos, qtdItensAtivos, subtotalItensAtivos, rotuloQtdItens, itemCancelado } from '@/lib/itensVenda';
 import { descreverHoraDoPedido } from '@/lib/tempo';
@@ -2760,7 +2761,7 @@ const StoreTableMenu: React.FC<{ storeId: string, onAddItem: (product: Product, 
 // pro próprio bloco de destinatário.
 const PaymentCaptureFields: React.FC<{
     total: number;
-    methods: { method: string; amount: number; brand?: string; acquirer?: string }[];
+    methods: { method: string; amount: number; brand?: string; acquirer?: string; courtesy_reason?: string; partner_name?: string }[];
     currentMethod: string;
     onMethodChange: (m: string) => void;
     currentBrand: string;
@@ -2770,6 +2771,10 @@ const PaymentCaptureFields: React.FC<{
     maquininhas?: string[];
     currentAcquirer?: string;
     onAcquirerChange?: (a: string) => void;
+    // Consumo sócios: nome do sócio digitado na hora (obrigatório), com sugestão dos nomes já usados na loja.
+    currentPartner?: string;
+    onPartnerChange?: (n: string) => void;
+    partnerSuggestions?: string[];
     currentAmount: string;
     onAmountChange: (a: string) => void;
     onAddPayment: () => void;
@@ -2799,6 +2804,7 @@ const PaymentCaptureFields: React.FC<{
 }> = ({
     total, methods, currentMethod, onMethodChange, currentBrand, onBrandChange,
     maquininhas = [], currentAcquirer = '', onAcquirerChange,
+    currentPartner = '', onPartnerChange, partnerSuggestions = [],
     currentAmount, onAmountChange, onAddPayment, onRemovePayment, remainingToPay,
     changeDue, onFinish, finishDisabled, finishLabel,
     showEmitirNotaToggle, emitirNota, onEmitirNotaChange, serviceFeeToggle, children,
@@ -2818,8 +2824,8 @@ const PaymentCaptureFields: React.FC<{
                 { id: 'PIX', label: 'PIX', icon: QrCode },
                 { id: 'CASH', label: 'Dinheiro', icon: Banknote },
                 { id: 'COURTESY', label: 'Cortesia', icon: Gift },
-                // 214: Voucher e Consumo sócios são cortesia com motivo (pedido da Taise/grupo Donana).
-                { id: 'COURTESY_VOUCHER', label: 'Voucher', icon: Receipt },
+                // Voucher é forma de pagamento própria (entra no faturamento); Consumo sócios é cortesia com motivo (214).
+                { id: 'VOUCHER', label: 'Voucher', icon: Receipt },
                 { id: 'COURTESY_SOCIOS', label: 'Consumo sócios', icon: Users },
             ].map(m => (
                 <button
@@ -2885,6 +2891,27 @@ const PaymentCaptureFields: React.FC<{
                         );
                     })}
                 </div>
+            </div>
+        )}
+
+        {/* Consumo sócios: nome do sócio digitado na hora, obrigatório. Sugere os nomes já usados na loja (datalist). */}
+        {currentMethod === 'COURTESY_SOCIOS' && (
+            <div className="animate-fade-in">
+                <p className="text-[13px] font-semibold text-[var(--text-muted)] mb-2">Nome do sócio</p>
+                <input
+                    type="text"
+                    list="socios-sugeridos"
+                    autoComplete="off"
+                    maxLength={60}
+                    className="w-full h-12 px-4 rounded-[14px] bg-[var(--surface-2)] text-[var(--text)] focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/40 font-semibold"
+                    placeholder="Quem consumiu?"
+                    aria-label="Nome do sócio"
+                    value={currentPartner}
+                    onChange={e => onPartnerChange?.(e.target.value)}
+                />
+                <datalist id="socios-sugeridos">
+                    {partnerSuggestions.map((n) => <option key={n} value={n} />)}
+                </datalist>
             </div>
         )}
 
@@ -3579,10 +3606,18 @@ const TablesView: React.FC<{
     // preenchido quando currentPaymentMethod é CREDIT/DEBIT (ver seletor de
     // bandeira abaixo). Aditivo: cada entrada continua valendo como estava
     // (método + valor) pra quem não usa cartão.
-    const [paymentMethods, setPaymentMethods] = useState<{ method: string, amount: number, brand?: string, acquirer?: string, courtesy_reason?: string }[]>([]);
+    const [paymentMethods, setPaymentMethods] = useState<{ method: string, amount: number, brand?: string, acquirer?: string, courtesy_reason?: string, partner_name?: string }[]>([]);
     const [currentPaymentAmount, setCurrentPaymentAmount] = useState('');
     const [removedServiceFees, setRemovedServiceFees] = useState<Set<string>>(new Set());
     const [currentPaymentMethod, setCurrentPaymentMethod] = useState('CREDIT');
+    // Consumo sócios: nome do sócio digitado na hora (obrigatório) e sugestões (nomes já usados na loja).
+    const [currentPaymentPartner, setCurrentPaymentPartner] = useState('');
+    const sugestoesDeSocios = useMemo(
+        () => juntarNomes(nomesDeSocios([...closedTodayOrders, ...activeOrders]), lerSociosLembrados(storeId)),
+        // paymentMethods: refaz a lista depois de lançar um consumo (o nome novo passa a ser sugerido).
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [closedTodayOrders, activeOrders, storeId, paymentMethods],
+    );
     const [currentPaymentBrand, setCurrentPaymentBrand] = useState('');
     // Maquininha do cartão em lançamento ('' = ainda não escolhida; com 1 maquininha na loja ela vale sozinha).
     const [currentPaymentAcquirer, setCurrentPaymentAcquirer] = useState('');
@@ -4379,14 +4414,24 @@ NOTIFY pgrst, 'reload schema';`;
             toast.error('Escolha a maquininha antes de lançar o pagamento.');
             return;
         }
+        // Consumo sócios: o nome do sócio é obrigatório e é gravado igual ao já usado na loja (mesma grafia).
+        const isSocios = currentPaymentMethod === 'COURTESY_SOCIOS';
+        if (isSocios && !limparNomeDoSocio(currentPaymentPartner)) {
+            toast.error('Digite o nome do sócio antes de lançar o consumo.');
+            return;
+        }
+        const nomeDoSocio = isSocios ? nomeCanonico(sugestoesDeSocios, currentPaymentPartner) : '';
+        if (isSocios) lembrarSocio(storeId, nomeDoSocio);
         setPaymentMethods(prev => [...prev, {
             ...metodoDoBotaoDePagamento(currentPaymentMethod),
             amount,
             ...(isCard ? { brand: currentPaymentBrand } : {}),
             ...(acquirerEscolhida ? { acquirer: acquirerEscolhida } : {}),
+            ...(isSocios ? { partner_name: nomeDoSocio } : {}),
         }]);
         setCurrentPaymentBrand('');
         setCurrentPaymentAcquirer('');
+        setCurrentPaymentPartner('');
 
         // Calculate remaining
         const summary = selectedTable ? getTableSummary(selectedTable.id) : { total: 0 };
@@ -6429,6 +6474,9 @@ NOTIFY pgrst, 'reload schema';`;
                                 maquininhas={store.maquininhas ?? []}
                                 currentAcquirer={currentPaymentAcquirer}
                                 onAcquirerChange={setCurrentPaymentAcquirer}
+                                currentPartner={currentPaymentPartner}
+                                onPartnerChange={setCurrentPaymentPartner}
+                                partnerSuggestions={sugerirSocios(sugestoesDeSocios, currentPaymentPartner)}
                                 currentAmount={currentPaymentAmount}
                                 onAmountChange={setCurrentPaymentAmount}
                                 onAddPayment={handleAddPayment}
@@ -7154,9 +7202,17 @@ const CounterView: React.FC<{
     // (paymentMethods/currentPaymentAmount/currentPaymentMethod/
     // currentPaymentBrand), reaproveitado via PaymentCaptureFields.
     const [paymentOrder, setPaymentOrder] = useState<Order | null>(null);
-    const [paymentMethods, setPaymentMethods] = useState<{ method: string; amount: number; brand?: string; acquirer?: string; courtesy_reason?: string }[]>([]);
+    const [paymentMethods, setPaymentMethods] = useState<{ method: string; amount: number; brand?: string; acquirer?: string; courtesy_reason?: string; partner_name?: string }[]>([]);
     const [currentPaymentAmount, setCurrentPaymentAmount] = useState('');
     const [currentPaymentMethod, setCurrentPaymentMethod] = useState('CREDIT');
+    // Consumo sócios: nome do sócio digitado na hora (obrigatório) e sugestões (nomes já usados na loja).
+    const [currentPaymentPartner, setCurrentPaymentPartner] = useState('');
+    const sugestoesDeSocios = useMemo(
+        () => juntarNomes(nomesDeSocios(orders), lerSociosLembrados(storeId)),
+        // paymentMethods: refaz a lista depois de lançar um consumo (o nome novo passa a ser sugerido).
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [orders, storeId, paymentMethods],
+    );
     const [currentPaymentBrand, setCurrentPaymentBrand] = useState('');
     // Maquininha do cartão em lançamento ('' = ainda não escolhida; com 1 maquininha na loja ela vale sozinha).
     const [currentPaymentAcquirer, setCurrentPaymentAcquirer] = useState('');
@@ -7572,14 +7628,24 @@ const CounterView: React.FC<{
             toast.error('Escolha a maquininha antes de lançar o pagamento.');
             return;
         }
+        // Consumo sócios: o nome do sócio é obrigatório e é gravado igual ao já usado na loja (mesma grafia).
+        const isSocios = currentPaymentMethod === 'COURTESY_SOCIOS';
+        if (isSocios && !limparNomeDoSocio(currentPaymentPartner)) {
+            toast.error('Digite o nome do sócio antes de lançar o consumo.');
+            return;
+        }
+        const nomeDoSocio = isSocios ? nomeCanonico(sugestoesDeSocios, currentPaymentPartner) : '';
+        if (isSocios) lembrarSocio(storeId, nomeDoSocio);
         setPaymentMethods(prev => [...prev, {
             ...metodoDoBotaoDePagamento(currentPaymentMethod),
             amount,
             ...(isCard ? { brand: currentPaymentBrand } : {}),
             ...(acquirerEscolhida ? { acquirer: acquirerEscolhida } : {}),
+            ...(isSocios ? { partner_name: nomeDoSocio } : {}),
         }]);
         setCurrentPaymentBrand('');
         setCurrentPaymentAcquirer('');
+        setCurrentPaymentPartner('');
 
         const currentTotalPaid = paymentMethods.reduce((acc, p) => acc + p.amount, 0) + amount;
         const remaining = Math.max(0, paymentTotalDue - currentTotalPaid);
@@ -8191,6 +8257,9 @@ const CounterView: React.FC<{
                                 maquininhas={store.maquininhas ?? []}
                                 currentAcquirer={currentPaymentAcquirer}
                                 onAcquirerChange={setCurrentPaymentAcquirer}
+                    currentPartner={currentPaymentPartner}
+                    onPartnerChange={setCurrentPaymentPartner}
+                    partnerSuggestions={sugerirSocios(sugestoesDeSocios, currentPaymentPartner)}
                     currentAmount={currentPaymentAmount}
                     onAmountChange={setCurrentPaymentAmount}
                     onAddPayment={handleAddPayment}
@@ -13354,7 +13423,7 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
                                     </div>
                                     {([
                                         ['operator', 'Operador', [['', 'Todos'], ...salesOperators.map((n) => [n, n] as [string, string])]],
-                                        ['method', 'Forma de pagamento', [['', 'Todas'], ['CASH', 'Dinheiro'], ['PIX', 'PIX'], ['DEBIT', 'Débito'], ['CREDIT', 'Crédito']]],
+                                        ['method', 'Forma de pagamento', [['', 'Todas'], ['CASH', 'Dinheiro'], ['PIX', 'PIX'], ['DEBIT', 'Débito'], ['CREDIT', 'Crédito'], ['VOUCHER', 'Voucher']]],
                                         ['brand', 'Bandeira', [['', 'Todas'], ...Object.entries(CARD_BRAND_LABELS).map(([id, label]) => [id, label] as [string, string])]],
                                         ['status', 'Situação', [['all', 'Todas'], ['delivered', 'Entregues'], ['canceled', 'Canceladas']]],
                                         ['invoice', 'Nota fiscal', [['all', 'Todas'], ['with', 'Com nota'], ['without', 'Sem nota']]],
