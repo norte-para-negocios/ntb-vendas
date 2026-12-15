@@ -6,6 +6,13 @@
 -- totals_by_method como linha própria sem mudar nada aqui (a função já soma cada method; só COURTESY fica fora de 'recebido').
 -- Só ADITIVO: mesma assinatura e mesmo grant; o retorno ganha 'courtesy_by_reason', 'courtesy_by_partner' e, em cada forma,
 -- 'courtesy_reason' e 'partner_name'.
+-- Ticket 04 do desconto-gerente (15/12/2026): fechamento com o desconto liberado pelo gerente (payment_details.discount, gravado pelo
+-- app novo) e a cortesia com quem liberou (methods[].authorized_by). payment_details.total e as formas já são o valor COBRADO (líquido),
+-- então 'payments_total' e 'totals_by_method' continuam certos sem mudar nada. O que muda é a taxa de serviço: ela é calculada como
+-- "pago - (itens - desconto)", e com o desconto do gerente isso a faria sumir; agora o desconto do gerente entra na conta.
+-- Ganha só chaves NOVAS: 'manager_discount_total', 'manager_discount_count', 'discount_by_reason', 'discount_breakdown' (motivo x quem
+-- liberou), 'discount_by_partner', 'courtesy_by_authorizer', e em cada conta 'desconto_gerente' e, em cada forma, 'authorized_by'.
+-- 'discount_total' continua sendo só o cupom do cardápio digital (orders.coupon_discount). Sem desconto do gerente tudo sai igual a antes.
 -- Base: a definição que está em PRODUÇÃO em 11/12/2026 (não a da 173 do repositório, que é anterior a 174+).
 -- ATENÇÃO: se o pacote 196-212 for reaplicado e redefinir esta função, refazer estas adições nela.
 
@@ -33,6 +40,10 @@ declare
   v_rows jsonb;
   v_cortesia_motivo jsonb;
   v_cortesia_socio jsonb;
+  v_desconto_motivo jsonb;
+  v_desconto_quem jsonb;
+  v_desconto_socio jsonb;
+  v_cortesia_quem jsonb;
 begin
   select * into v_shift from cash_shifts where id = p_shift_id;
   if not found then
@@ -77,12 +88,14 @@ begin
     group by ped.conta
   ), pagos as (
     select c.*,
+      -- desconto liberado pelo gerente (payment_details.discount.total_desconto); conta antiga ou app antigo = 0
+      case when jsonb_typeof(c.pd->'discount'->'total_desconto') = 'number' then greatest((c.pd->'discount'->>'total_desconto')::numeric, 0) else 0 end as desc_ger,
       coalesce((select sum((m->>'amount')::numeric) from jsonb_array_elements(c.pd->'methods') m), 0) as bruto,
       coalesce((select sum((m->>'amount')::numeric) from jsonb_array_elements(c.pd->'methods') m where m->>'method' <> 'COURTESY'), 0) as recebido,
       coalesce((select sum((m->>'amount')::numeric) from jsonb_array_elements(c.pd->'methods') m where m->>'method' = 'COURTESY'), 0) as cortesia
     from contas c
   ), t1 as (
-    select p.*, greatest(round(p.bruto - (p.itens - p.desconto) - p.taxa_item - p.outras, 2), 0) as taxa_auto from pagos p
+    select p.*, greatest(round(p.bruto - (p.itens - p.desconto - p.desc_ger) - p.taxa_item - p.outras, 2), 0) as taxa_auto from pagos p
   ), t2 as (
     select t1.*,
       case when t1.recebido > 0 and v_auto then least(t1.taxa_auto, round(greatest(t1.itens - t1.desconto, 0) * v_rate, 2) + 0.01) else 0 end as taxa_auto_ok
@@ -134,14 +147,17 @@ begin
     count(*) filter (where estornada) as estornadas,
     count(*) filter (where not estornada and funcionario is not null and bruto > 0) as func_qtd,
     coalesce(sum(recebido) filter (where not estornada and funcionario is not null), 0) as func_valor,
-    coalesce(sum(bruto) filter (where estornada), 0) as estornadas_valor
-  into v_res from jsonb_to_recordset(v_rows) as c(tipo text, mesa text, funcionario text, estornada boolean, quando timestamptz, operador text, pd jsonb, itens numeric, qtd_itens numeric, desconto numeric, outras numeric, cancel_valor numeric, cancel_qtd numeric, bruto numeric, recebido numeric, cortesia numeric, taxa numeric, excesso numeric);
+    coalesce(sum(bruto) filter (where estornada), 0) as estornadas_valor,
+    coalesce(sum(g.dg) filter (where not estornada and recebido > 0), 0) as desc_ger,
+    count(*) filter (where not estornada and recebido > 0 and g.dg > 0) as desc_ger_qtd
+  into v_res from jsonb_to_recordset(v_rows) as c(tipo text, mesa text, funcionario text, estornada boolean, quando timestamptz, operador text, pd jsonb, itens numeric, qtd_itens numeric, desconto numeric, outras numeric, cancel_valor numeric, cancel_qtd numeric, bruto numeric, recebido numeric, cortesia numeric, taxa numeric, excesso numeric) cross join lateral (select case when jsonb_typeof(c.pd->'discount'->'total_desconto') = 'number' then greatest((c.pd->'discount'->>'total_desconto')::numeric, 0) else 0 end as dg) g;
 
   select coalesce(jsonb_agg(jsonb_build_object(
       'quando', quando, 'mesa', mesa, 'tipo', tipo, 'operador', operador, 'itens', itens, 'desconto', desconto,
       'taxa', taxa, 'outras', outras, 'excesso', excesso, 'cortesia', cortesia, 'recebido', recebido,
       'cancelado', cancel_valor, 'estornada', estornada, 'funcionario', funcionario,
-      'formas', (select coalesce(jsonb_agg(jsonb_build_object('method', m->>'method', 'brand', m->>'brand', 'amount', (m->>'amount')::numeric, 'courtesy_reason', case when m->>'method' = 'COURTESY' then coalesce(nullif(m->>'courtesy_reason', ''), 'CORTESIA') end, 'partner_name', case when m->>'method' = 'COURTESY' then nullif(btrim(m->>'partner_name'), '') end)), '[]'::jsonb)
+      'desconto_gerente', case when jsonb_typeof(pd->'discount'->'total_desconto') = 'number' then greatest((pd->'discount'->>'total_desconto')::numeric, 0) else 0 end,
+      'formas', (select coalesce(jsonb_agg(jsonb_build_object('method', m->>'method', 'brand', m->>'brand', 'amount', (m->>'amount')::numeric, 'courtesy_reason', case when m->>'method' = 'COURTESY' then coalesce(nullif(m->>'courtesy_reason', ''), 'CORTESIA') end, 'partner_name', case when m->>'method' = 'COURTESY' then nullif(btrim(m->>'partner_name'), '') end, 'authorized_by', case when m->>'method' = 'COURTESY' then nullif(btrim(m->>'authorized_by'), '') end)), '[]'::jsonb)
                    from jsonb_array_elements(pd->'methods') m)
     ) order by quando), '[]'::jsonb)
     into v_contas from jsonb_to_recordset(v_rows) as c(tipo text, mesa text, funcionario text, estornada boolean, quando timestamptz, operador text, pd jsonb, itens numeric, qtd_itens numeric, desconto numeric, outras numeric, cancel_valor numeric, cancel_qtd numeric, bruto numeric, recebido numeric, cortesia numeric, taxa numeric, excesso numeric) where bruto > 0 or estornada;
@@ -205,6 +221,50 @@ begin
      group by lower(btrim(regexp_replace(m->>'partner_name', '\s+', ' ', 'g')))
   ) t;
 
+  -- 04: desconto do gerente por motivo (Sócio / Cliente / Outro). Uma linha por conta (v_rows já agrupa os pedidos da mesma conta).
+  select coalesce(jsonb_object_agg(motivo, jsonb_build_object('total', round(total, 2), 'contas', contas)), '{}'::jsonb)
+    into v_desconto_motivo
+  from (
+    select coalesce(nullif(c.pd->'discount'->>'motivo', ''), 'OUTRO') as motivo, sum(g.dg) as total, count(*) as contas
+      from jsonb_to_recordset(v_rows) as c(tipo text, mesa text, funcionario text, estornada boolean, quando timestamptz, operador text, pd jsonb, itens numeric, qtd_itens numeric, desconto numeric, outras numeric, cancel_valor numeric, cancel_qtd numeric, bruto numeric, recebido numeric, cortesia numeric, taxa numeric, excesso numeric) cross join lateral (select case when jsonb_typeof(c.pd->'discount'->'total_desconto') = 'number' then greatest((c.pd->'discount'->>'total_desconto')::numeric, 0) else 0 end as dg) g
+     where not c.estornada and c.recebido > 0 and g.dg > 0
+     group by 1
+  ) t;
+
+  -- 04: desconto do gerente por motivo e por quem liberou (mesmo nome com maiúscula/espaço diferente soma junto).
+  select coalesce(jsonb_agg(jsonb_build_object('motivo', motivo, 'autorizado_por', quem, 'total', round(total, 2), 'contas', contas) order by total desc, motivo, quem), '[]'::jsonb)
+    into v_desconto_quem
+  from (
+    select coalesce(nullif(c.pd->'discount'->>'motivo', ''), 'OUTRO') as motivo,
+           min(coalesce(nullif(btrim(c.pd->'discount'->>'autorizado_por'), ''), 'Sem registro')) as quem,
+           sum(g.dg) as total, count(*) as contas
+      from jsonb_to_recordset(v_rows) as c(tipo text, mesa text, funcionario text, estornada boolean, quando timestamptz, operador text, pd jsonb, itens numeric, qtd_itens numeric, desconto numeric, outras numeric, cancel_valor numeric, cancel_qtd numeric, bruto numeric, recebido numeric, cortesia numeric, taxa numeric, excesso numeric) cross join lateral (select case when jsonb_typeof(c.pd->'discount'->'total_desconto') = 'number' then greatest((c.pd->'discount'->>'total_desconto')::numeric, 0) else 0 end as dg) g
+     where not c.estornada and c.recebido > 0 and g.dg > 0
+     group by 1, lower(coalesce(nullif(btrim(c.pd->'discount'->>'autorizado_por'), ''), 'Sem registro'))
+  ) t;
+
+  -- 04: desconto com motivo Sócio por sócio (nome digitado na hora).
+  select coalesce(jsonb_object_agg(nome, jsonb_build_object('total', round(total, 2), 'contas', contas)), '{}'::jsonb)
+    into v_desconto_socio
+  from (
+    select min(btrim(regexp_replace(c.pd->'discount'->>'partner_name', '\s+', ' ', 'g'))) as nome, sum(g.dg) as total, count(*) as contas
+      from jsonb_to_recordset(v_rows) as c(tipo text, mesa text, funcionario text, estornada boolean, quando timestamptz, operador text, pd jsonb, itens numeric, qtd_itens numeric, desconto numeric, outras numeric, cancel_valor numeric, cancel_qtd numeric, bruto numeric, recebido numeric, cortesia numeric, taxa numeric, excesso numeric) cross join lateral (select case when jsonb_typeof(c.pd->'discount'->'total_desconto') = 'number' then greatest((c.pd->'discount'->>'total_desconto')::numeric, 0) else 0 end as dg) g
+     where not c.estornada and c.recebido > 0 and g.dg > 0 and c.pd->'discount'->>'motivo' = 'SOCIO'
+       and nullif(btrim(c.pd->'discount'->>'partner_name'), '') is not null
+     group by lower(btrim(regexp_replace(c.pd->'discount'->>'partner_name', '\s+', ' ', 'g')))
+  ) t;
+
+  -- 04: cortesia por quem liberou (methods[].authorized_by; app antigo não grava: 'Sem registro').
+  select coalesce(jsonb_object_agg(nome, jsonb_build_object('total', round(total, 2), 'contas', contas)), '{}'::jsonb)
+    into v_cortesia_quem
+  from (
+    select min(coalesce(nullif(btrim(m->>'authorized_by'), ''), 'Sem registro')) as nome,
+           sum((m->>'amount')::numeric) as total, count(distinct c.pd) as contas
+      from jsonb_to_recordset(v_rows) as c(tipo text, mesa text, funcionario text, estornada boolean, quando timestamptz, operador text, pd jsonb, itens numeric, qtd_itens numeric, desconto numeric, outras numeric, cancel_valor numeric, cancel_qtd numeric, bruto numeric, recebido numeric, cortesia numeric, taxa numeric, excesso numeric), jsonb_array_elements(c.pd->'methods') m
+     where not c.estornada and m->>'method' = 'COURTESY'
+     group by lower(coalesce(nullif(btrim(m->>'authorized_by'), ''), 'Sem registro'))
+  ) t;
+
   return jsonb_build_object(
     'shift', to_jsonb(v_shift),
     'totals_by_method', v_totals_by_method,
@@ -231,6 +291,12 @@ begin
     'courtesy_count', v_res.cortesia_qtd,
     'courtesy_by_reason', v_cortesia_motivo,
     'courtesy_by_partner', v_cortesia_socio,
+    'courtesy_by_authorizer', v_cortesia_quem,
+    'manager_discount_total', round(v_res.desc_ger, 2),
+    'manager_discount_count', v_res.desc_ger_qtd,
+    'discount_by_reason', v_desconto_motivo,
+    'discount_breakdown', v_desconto_quem,
+    'discount_by_partner', v_desconto_socio,
     'zeroed_count', v_res.zeradas,
     'canceled_items_total', round(v_res.cancel_valor, 2),
     'canceled_items_count', v_res.cancel_qtd,

@@ -103,7 +103,7 @@ import { downloadSalesReportCsv } from '@/lib/csv';
 import { playPreparingAlert, playNewOrderAlert, playItemLateAlert, vibrateAlert } from '@/lib/audioAlert';
 import { resumirPedidosDaMesa } from '@/lib/mesaPedidos';
 import { calculateServiceFee, calculateOrderTotal, vendaTemCobranca, calculateChangeForMethods, getPaymentMethodsForRecord, SplitItem, getEffectivePrice, resolveServiceFeeRate, formatServiceFeeRate, formatBRL, getOrderDisplayTotal, calculateCartItemUnitPrice, resolveSelectedOptions, displayOptionDelta, sortKitchenItems } from '@/lib/calc';
-import { decomporVenda, configTaxaDaLoja, cortesiaDaVenda, instanteNoHistorico } from '@/lib/faturamento';
+import { decomporVenda, configTaxaDaLoja, cortesiaDaVenda, instanteNoHistorico, descontoDoGerente } from '@/lib/faturamento';
 import { mesasComFila } from '@/lib/offline/pendingOrders';
 import { iniciarRedeLocal, imprimirPeloComputador } from '@/lib/offline/rede';
 import { tamanhoGuardado } from '@/lib/tamanhoLetra';
@@ -12978,6 +12978,8 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
                     amount: Math.max(0, feeAmount),
                     removedForTable: false,
                 } : undefined,
+                // Desconto liberado pelo gerente (ticket 04): a reimpressão mostra a mesma linha do comprovante original.
+                ...(() => { const dg = descontoDoGerente(order as never); return dg ? { discount: { amount: dg.total_desconto, label: rotuloDoDesconto({ motivo: (dg.motivo || 'OUTRO') as never, motivo_texto: dg.motivo_texto, partner_name: dg.partner_name }) } } : {}; })(),
                 total,
                 payment: {
                     methods: methods && methods.length > 0 ? methods : [{ method: order.payment_method || 'CASH', amount: total }],
@@ -13767,6 +13769,7 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
                                                         {getOrderDisplayTotal(order) <= 0 && cortesiaDaVenda(order as never) > 0 && (
                                                             <Badge color="bg-[var(--warn)]/12 text-[var(--warn)] ml-1">Cortesia</Badge>
                                                         )}
+                                                        {(() => { const dg = descontoDoGerente(order as never); return dg ? <Badge color="bg-[var(--warn)]/12 text-[var(--warn)] ml-1">{`Desconto R$ ${formatBRL(dg.total_desconto)}`}</Badge> : null; })()}
                                                     </td>
                                                     <td className="px-4 py-3 font-medium text-[var(--text)]">
                                                         {order.order_type === 'table' ? `Mesa ${order.tables?.number || '?'}` : (order.customer_name || 'Cliente Balcão')}
@@ -13892,6 +13895,7 @@ const StoreAdminView: React.FC<{ store: Store; loggedUser: StoreUser; onStoreUpd
                                     <div className="space-y-1 -mt-2">
                                         {linhaValor('Itens', dc.itens)}
                                         {dc.desconto > 0.005 && linhaValor('Desconto (cupom)', dc.desconto, '− ')}
+                                        {dc.descontoGerente > 0.005 && linhaValor(`Desconto (${(() => { const dg = descontoDoGerente(selectedOrderDetails as never); return dg ? rotuloDoDesconto({ motivo: (dg.motivo || 'OUTRO') as never, motivo_texto: dg.motivo_texto, partner_name: dg.partner_name }) + (dg.autorizado_por ? ` · liberado por ${dg.autorizado_por}` : '') : 'gerente'; })()})`, dc.descontoGerente, '− ')}
                                         {dc.taxa > 0.005 && linhaValor(`Taxa de serviço (${formatServiceFeeRate(resolveServiceFeeRate(store.config))})`, dc.taxa, '+ ')}
                                         {dc.outras > 0.005 && linhaValor('Outras taxas (rolha, troca...)', dc.outras, '+ ')}
                                         {dc.excesso > 0.005 && linhaValor('Pago a mais (gorjeta / troco não dado)', dc.excesso, '+ ')}

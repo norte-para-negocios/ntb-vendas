@@ -70,6 +70,7 @@ export const AbaVisaoGeral: React.FC<PropsAba> = ({ analise, analiseAnt, periodo
         <KpiHero rotulo="Mesas atendidas" valor={k.mesasAtendidas} formato="int" anterior={ka?.mesasAtendidas} cor="var(--info)" icone={<Store size={15} />} delay={160} />
         {!analise.modoItens && <KpiHero rotulo="Taxa de serviço" valor={k.taxaServico} anterior={ka?.taxaServico} cor="var(--ok)" delay={200} />}
         {!analise.modoItens && <KpiHero rotulo="Cortesias" valor={k.cortesia} anterior={ka?.cortesia} cor="var(--warn)" delay={240} />}
+        {!analise.modoItens && (k.descontos.valor > 0 || (ka?.descontos.valor ?? 0) > 0) && <KpiHero rotulo="Descontos" valor={k.descontos.valor} anterior={ka?.descontos.valor} cor="var(--warn)" sub={`${k.descontos.contas} ${k.descontos.contas === 1 ? 'conta' : 'contas'} · já fora do faturamento`} delay={260} />}
         <KpiHero rotulo="Maior conta" valor={k.maiorConta} cor="var(--brand)" icone={<Crown size={15} />} sub={k.contas ? 'conta mais alta' : undefined} delay={280} />
         <KpiHero rotulo="Itens cancelados" valor={k.cancelados.qtd} formato="int" anterior={ka?.cancelados.qtd} cor="var(--err)" delay={320} />
         <KpiHero rotulo="Valor cancelado" valor={k.cancelados.valor} anterior={ka?.cancelados.valor} cor="var(--err)" delay={360} />
@@ -142,6 +143,16 @@ export const AbaVisaoGeral: React.FC<PropsAba> = ({ analise, analiseAnt, periodo
           <CabecalhoSecao icone={<Users size={17} className="text-[var(--text-muted)]" />} titulo="Quem mais lançou" sub="Toque para ver tudo o que a pessoa fez" onPdf={() => pdf(['equipe'])} />
           <Ranking dados={pessoas.map((e) => ({ chave: e.nome, rotulo: e.nome, valor: brl(e.total), extra: `${e.itens} itens · ${e.contas} contas`, frac: e.total / maxPes }))} onClick={irParaPessoa} max={8} />
         </Card>
+        {!analise.modoItens && analise.descontos.length > 0 && (
+          <Card className={cardCls}>
+            <CabecalhoSecao icone={<Receipt size={17} className="text-[var(--text-muted)]" />} titulo="Descontos liberados" sub="Por motivo e quem liberou · toque para ver as contas" onPdf={() => pdf(['descontos'], 'Descontos liberados')} />
+            <Ranking dados={analise.descontos.map((d) => ({ chave: `${d.motivo}|${d.autorizadoPor}`, rotulo: `${d.rotulo} · ${d.autorizadoPor}`, valor: brl(d.valor), extra: `${d.contas} ${d.contas === 1 ? 'conta' : 'contas'}`, frac: d.valor / Math.max(1, analise.descontos[0]?.valor ?? 1) }))}
+              onClick={(c) => { const m = c.split('|')[0]; abrirLista(`Contas com desconto (${analise.descontos.find((d) => d.motivo === m)?.rotulo ?? m})`, { descontoMotivo: m }); }} />
+            {analise.descontosPorSocio.length > 0 && (
+              <p className="mt-2 text-[13px] text-[var(--text-muted)]">Por sócio: {analise.descontosPorSocio.map((s) => `${s.socio} ${brl(s.valor)}`).join(' · ')}.</p>
+            )}
+          </Card>
+        )}
         <Card className={cardCls}>
           <CabecalhoSecao icone={<Store size={17} className="text-[var(--text-muted)]" />} titulo="Mesas e balcão" sub={`${analise.mesas.length} locais · toque para ver as contas`} onPdf={() => pdf(['mesas'])} />
           <div className="max-h-[440px] overflow-y-auto pr-1">

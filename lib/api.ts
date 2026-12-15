@@ -2456,6 +2456,16 @@ export interface CashShiftSummary {
   courtesy_by_reason?: Record<string, { total: number; contas: number }>;
   /** Consumo sócios por sócio (nome digitado na hora). Ausente antes da 214 revisada. */
   courtesy_by_partner?: Record<string, { total: number; contas: number }>;
+  /** 214 (ticket 04): cortesia por quem liberou (methods[].authorized_by; 'Sem registro' = app antigo). Ausente antes dela. */
+  courtesy_by_authorizer?: Record<string, { total: number; contas: number }>;
+  /** 214 (ticket 04): desconto liberado pelo gerente no turno (já fora do faturado: as formas somam o líquido). Ausente antes dela. */
+  manager_discount_total?: number;
+  manager_discount_count?: number;
+  discount_by_reason?: Record<string, { total: number; contas: number }>;
+  /** Desconto por motivo E quem liberou (maior primeiro). */
+  discount_breakdown?: { motivo: string; autorizado_por: string; total: number; contas: number }[];
+  /** Desconto com motivo Sócio, por sócio. */
+  discount_by_partner?: Record<string, { total: number; contas: number }>;
   /** Contas fechadas em zero (tudo cancelado). */
   zeroed_count?: number;
   canceled_items_total?: number;
@@ -2473,7 +2483,9 @@ export interface CashShiftSummary {
 export interface CashShiftConta {
   quando: string; mesa: string | null; tipo: 'mesa' | 'balcao'; operador: string | null;
   itens: number; desconto: number; taxa: number; outras: number; excesso: number; cortesia: number; recebido: number;
-  cancelado: number; estornada: boolean; funcionario?: string | null; formas: { method: string; brand: string | null; amount: number; courtesy_reason?: string | null; partner_name?: string | null }[];
+  /** Desconto liberado pelo gerente nesta conta (ticket 04). Ausente antes da 214 revisada. */
+  desconto_gerente?: number;
+  cancelado: number; estornada: boolean; funcionario?: string | null; formas: { method: string; brand: string | null; amount: number; courtesy_reason?: string | null; partner_name?: string | null; authorized_by?: string | null }[];
 }
 
 // Task 13 (fix offline): mesmo padrão de `fetchOpenCashShift` acima — só

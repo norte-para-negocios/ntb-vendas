@@ -3,11 +3,11 @@
 import type { Analise, ContaResumo } from './analiseVendas';
 import { brl, cabecalho, esc, rodape, tabela, relativas, type RelatorioMeta } from './relatorioHtml';
 
-export type SecaoRelatorio = 'resumo' | 'dias' | 'horas' | 'produtos' | 'categorias' | 'formas' | 'equipe' | 'mesas' | 'contas';
-export const TODAS_AS_SECOES: SecaoRelatorio[] = ['resumo', 'dias', 'horas', 'categorias', 'produtos', 'formas', 'equipe', 'mesas', 'contas'];
+export type SecaoRelatorio = 'resumo' | 'dias' | 'horas' | 'produtos' | 'categorias' | 'formas' | 'descontos' | 'equipe' | 'mesas' | 'contas';
+export const TODAS_AS_SECOES: SecaoRelatorio[] = ['resumo', 'dias', 'horas', 'categorias', 'produtos', 'formas', 'descontos', 'equipe', 'mesas', 'contas'];
 export const TITULO_DA_SECAO: Record<SecaoRelatorio, string> = {
   resumo: 'Resumo', dias: 'Faturamento por dia', horas: 'Faturamento por hora', produtos: 'Produtos vendidos', categorias: 'Categorias',
-  formas: 'Formas de pagamento', equipe: 'Equipe (quem lançou)', mesas: 'Mesas e balcão', contas: 'Contas',
+  formas: 'Formas de pagamento', descontos: 'Descontos liberados', equipe: 'Equipe (quem lançou)', mesas: 'Mesas e balcão', contas: 'Contas',
 };
 // Tabelas longas (todos os produtos, todas as contas) podem quebrar de página.
 export const ESTILO_COMPLETO = `table.longa { break-inside: auto; } table.longa tr { break-inside: avoid; } td.itens { color: #4A4E63; font-size: 9.5px; }`;
@@ -21,9 +21,11 @@ const pct = (n: number) => `${n.toFixed(1).replace('.', ',')}%`;
 export function tabelaContas(titulo: string, contas: ContaResumo[]): string {
   if (contas.length === 0) return `<h2>${esc(titulo)}</h2>${VAZIO}`;
   const total = contas.reduce((s, c) => s + c.total, 0);
-  const html = `<h2>${esc(titulo)}</h2><table class="longa"><thead><tr><th>Quando</th><th>Local</th><th>Recebeu</th><th>Pagamento</th><th>Itens</th><th class="d">Total</th></tr></thead><tbody>
-    ${contas.map((c) => `<tr><td>${esc(quandoBr(c.quando))}</td><td>${esc(c.local)}</td><td>${esc(c.operador)}</td><td>${esc(c.formas)}</td><td class="itens">${esc(c.itens.map((i) => `${i.qtd}x ${i.nome}`).join(', '))}</td><td class="d">${esc(brl(c.total))}</td></tr>`).join('')}
-    <tr class="tot"><td colspan="5">TOTAL (${contas.length} contas)</td><td class="d">${esc(brl(total))}</td></tr></tbody></table>`;
+  // Coluna Desconto só quando alguma conta teve desconto do gerente (ticket 04): sem desconto o relatório sai igual ao de antes. O total é o cobrado, já líquido.
+  const comDesconto = contas.some((c) => (c.desconto ?? 0) > 0);
+  const html = `<h2>${esc(titulo)}</h2><table class="longa"><thead><tr><th>Quando</th><th>Local</th><th>Recebeu</th><th>Pagamento</th><th>Itens</th>${comDesconto ? '<th>Desconto</th>' : ''}<th class="d">Total</th></tr></thead><tbody>
+    ${contas.map((c) => `<tr><td>${esc(quandoBr(c.quando))}</td><td>${esc(c.local)}</td><td>${esc(c.operador)}</td><td>${esc(c.formas)}</td><td class="itens">${esc(c.itens.map((i) => `${i.qtd}x ${i.nome}`).join(', '))}</td>${comDesconto ? `<td class="itens">${c.desconto ? esc(`${brl(c.desconto)}${c.descontoRotulo ? ` (${c.descontoRotulo})` : ''}`) : ''}</td>` : ''}<td class="d">${esc(brl(c.total))}</td></tr>`).join('')}
+    <tr class="tot"><td colspan="${comDesconto ? 6 : 5}">TOTAL (${contas.length} contas)</td><td class="d">${esc(brl(total))}</td></tr></tbody></table>`;
   return html;
 }
 
@@ -35,7 +37,8 @@ function secao(a: Analise, s: SecaoRelatorio): string {
       const k = a.kpis;
       const cards: [string, string][] = [
         [a.modoItens ? 'Vendido (itens filtrados)' : 'Faturamento', brl(k.faturamento)], ['Contas', String(k.contas)], ['Ticket médio', brl(k.ticket)], ['Itens vendidos', String(k.itens)],
-        ['Taxa de serviço', a.modoItens ? '—' : brl(k.taxaServico)], ['Cortesias', a.modoItens ? '—' : brl(k.cortesia)], ['Itens cancelados', String(k.cancelados.qtd)], ['Valor cancelado', brl(k.cancelados.valor)],
+        ['Taxa de serviço', a.modoItens ? '—' : brl(k.taxaServico)], ['Cortesias', a.modoItens ? '—' : brl(k.cortesia)],
+        ...(!a.modoItens && k.descontos.valor > 0 ? [['Descontos liberados', brl(k.descontos.valor)] as [string, string]] : []), ['Itens cancelados', String(k.cancelados.qtd)], ['Valor cancelado', brl(k.cancelados.valor)],
       ];
       return `<div class="kpis">${cards.map(([l, v]) => `<div class="kpi"><small>${esc(l)}</small><b>${esc(v)}</b></div>`).join('')}</div>`;
     }
@@ -49,6 +52,8 @@ function secao(a: Analise, s: SecaoRelatorio): string {
       a.categorias.map((c, i) => ({ cels: [c.nome, String(c.qtd), brl(c.total), pct(c.pct)], barra: rel(a.categorias)[i] })));
     case 'formas': return a.formas.length === 0 ? `<h2>${t}</h2>${VAZIO}` : tabela(t, [{ rotulo: 'Forma' }, { rotulo: 'Total', direita: true }, { rotulo: 'Contas', direita: true }],
       a.formas.map((f, i) => ({ cels: [f.rotulo, brl(f.total), String(f.contas)], barra: rel(a.formas)[i] })));
+    case 'descontos': return a.descontos.length === 0 ? `<h2>${t}</h2>${VAZIO}` : tabela(t, [{ rotulo: 'Motivo' }, { rotulo: 'Liberado por' }, { rotulo: 'Contas', direita: true }, { rotulo: 'Total', direita: true }],
+      a.descontos.map((d, i) => ({ cels: [d.rotulo, d.autorizadoPor, String(d.contas), brl(d.valor)], barra: rel(a.descontos.map((x) => ({ total: x.valor })))[i] })), ['TOTAL', '', String(a.kpis.descontos.contas), brl(a.kpis.descontos.valor)]);
     case 'equipe': return a.equipe.length === 0 ? `<h2>${t}</h2>${VAZIO}` : tabela(t, [{ rotulo: 'Quem lançou' }, { rotulo: 'Itens', direita: true }, { rotulo: 'Contas', direita: true }, { rotulo: 'Total', direita: true }],
       a.equipe.map((e, i) => ({ cels: [e.nome, String(e.itens), String(e.contas), brl(e.total)], barra: rel(a.equipe)[i] })));
     case 'mesas': return a.mesas.length === 0 ? `<h2>${t}</h2>${VAZIO}` : longa(tabela(t, [{ rotulo: 'Local' }, { rotulo: 'Contas', direita: true }, { rotulo: 'Total', direita: true }, { rotulo: 'Ticket', direita: true }],

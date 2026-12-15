@@ -4,19 +4,26 @@
 // - Filtro de categoria ou de quem lançou age nos ITENS: aí os totais são a soma dos itens filtrados (sem taxa).
 // - Item cancelado e taxa (fee_type) não são produto vendido; cancelados aparecem só em kpis.cancelados.
 import type { Order } from '@/types';
-import { CORTESIA, chaveContaPaga, instanteDoPagamento, cortesiaDaVenda, decomporVenda, metodosDoPagamento, valorFaturado, type ConfigTaxa } from '../faturamento';
+import { CORTESIA, chaveContaPaga, instanteDoPagamento, cortesiaDaVenda, decomporVenda, descontoDoGerente, metodosDoPagamento, valorFaturado, type ConfigTaxa, type DescontoDaConta } from '../faturamento';
+import { MOTIVOS_DESCONTO } from '../descontoConta';
 import { getOrderItemDisplayName, getPaymentMethodLabel } from '../labels';
 import type { FiltroCategoria } from '../rankingProdutos';
 
-export type FiltrosRelatorio = { categoria: FiltroCategoria; operador: string | null; forma: string | null; tipo: 'todos' | 'mesa' | 'balcao' };
+/** `desconto: true` = só contas com desconto liberado pelo gerente (ticket 04). Ausente = todas. */
+export type FiltrosRelatorio = { categoria: FiltroCategoria; operador: string | null; forma: string | null; tipo: 'todos' | 'mesa' | 'balcao'; desconto?: boolean };
 export const FILTROS_VAZIOS: FiltrosRelatorio = { categoria: { tipo: 'todas' }, operador: null, forma: null, tipo: 'todos' };
 export type CategoriaRel = { id: string; name: string; group_id?: string | null };
 
 export type LinhaProduto = { chave: string; nome: string; categoriaId: string; categoria: string; qtd: number; total: number; contas: number };
-export type ContaResumo = { id: string; quando: string; local: string; operador: string; formas: string; total: number; itens: { nome: string; qtd: number; total: number }[] };
+export type ContaResumo = {
+  id: string; quando: string; local: string; operador: string; formas: string; total: number; itens: { nome: string; qtd: number; total: number }[];
+  /** Desconto liberado pelo gerente nesta conta e o texto "Sócio · Maria · liberado por Ana" (só quando houve). `total` já é o cobrado, líquido. */
+  desconto?: number; descontoRotulo?: string;
+};
+export type LinhaDesconto = { motivo: string; rotulo: string; autorizadoPor: string; valor: number; contas: number };
 export type Analise = {
   modoItens: boolean;
-  kpis: { faturamento: number; contas: number; ticket: number; itens: number; taxaServico: number; cortesia: number; cancelados: { qtd: number; valor: number }; mesasAtendidas: number; maiorConta: number; horaPico: number | null; diaPico: string | null };
+  kpis: { faturamento: number; contas: number; ticket: number; itens: number; taxaServico: number; cortesia: number; /** Descontos liberados pelo gerente (já fora do faturamento). */ descontos: { valor: number; contas: number }; cancelados: { qtd: number; valor: number }; mesasAtendidas: number; maiorConta: number; horaPico: number | null; diaPico: string | null };
   porDia: { dia: string; total: number; contas: number; ticket: number }[];
   /** 7 × 24: total vendido por dia da semana (0 = domingo) e hora, fuso da Bahia. */
   mapaCalor: number[][];
@@ -29,6 +36,9 @@ export type Analise = {
   equipe: { nome: string; itens: number; total: number; contas: number }[];
   mesas: { rotulo: string; contas: number; total: number; ticket: number }[];
   contas: ContaResumo[];
+  /** Descontos do gerente por motivo e quem liberou (maior primeiro); vazio com filtro de item. */
+  descontos: LinhaDesconto[];
+  descontosPorSocio: { socio: string; valor: number; contas: number }[];
 };
 
 type Item = NonNullable<Order['order_items']>[number] & { added_by_role?: string | null; added_by_name?: string | null };
@@ -49,6 +59,13 @@ const operadorDa = (o: Order) => ((o.payment_details as Pd)?.operador_nome || 'E
 export const quemLancou = (i: Item, o: Order) => (i.added_by_role === 'cliente' ? 'Cliente pelo QR' : (i.added_by_name || operadorDa(o)).trim());
 const formasDa = (o: Order) => (metodosDoPagamento(o) ?? []).filter((m) => m.method && m.method !== CORTESIA).map((m) => m.method as string);
 
+const nomeDoMotivo = (m?: string) => (MOTIVOS_DESCONTO as Record<string, string>)[m ?? ''] ?? m ?? 'Outro';
+/** "Sócio · Maria · liberado por Ana" (Outro leva o texto digitado). */
+export function rotuloDoDescontoDaConta(d: DescontoDaConta): string {
+  const extra = d.motivo === 'SOCIO' ? d.partner_name : d.motivo === 'OUTRO' ? d.motivo_texto : '';
+  return [nomeDoMotivo(d.motivo), extra, d.autorizado_por ? `liberado por ${d.autorizado_por}` : ''].filter(Boolean).join(' · ');
+}
+
 function filtraCategoria(categorias: CategoriaRel[], f: FiltroCategoria) {
   if (f.tipo === 'todas') return () => true;
   const doGrupo = f.tipo === 'grupo' ? new Set(categorias.filter((c) => c.group_id === f.id).map((c) => c.id)) : null;
@@ -65,6 +82,7 @@ function aplicar(vendas: Order[], categorias: CategoriaRel[], f: FiltrosRelatori
     if (f.tipo === 'mesa' && o.order_type === 'counter') continue;
     if (f.tipo === 'balcao' && o.order_type !== 'counter') continue;
     if (f.forma && !formasDa(o).includes(f.forma)) continue;
+    if (f.desconto && !descontoDoGerente(o as never)) continue;
     const todos = (o.order_items ?? []) as Item[];
     const passa = (i: Item) => catOk(i.product?.category_id) && (!f.operador || quemLancou(i, o) === f.operador);
     const itens = todos.filter((i) => ehProduto(i) && passa(i));
@@ -80,6 +98,7 @@ function aplicar(vendas: Order[], categorias: CategoriaRel[], f: FiltrosRelatori
 
 export function resumoDaConta(o: Order, itens?: Item[], valor?: number): ContaResumo {
   const lista = (itens ?? ((o.order_items ?? []) as Item[]).filter(ehProduto));
+  const dg = descontoDoGerente(o as never);
   return {
     id: o.id,
     quando: o.created_at,
@@ -87,6 +106,7 @@ export function resumoDaConta(o: Order, itens?: Item[], valor?: number): ContaRe
     operador: operadorDa(o),
     formas: [...new Set(formasDa(o))].map((m) => getPaymentMethodLabel(m)).join(', ') || (cortesiaDaVenda(o) > 0 ? 'Cortesia' : '—'),
     total: valor ?? valorFaturado(o),
+    ...(dg ? { desconto: dg.total_desconto, descontoRotulo: rotuloDoDescontoDaConta(dg) } : {}),
     // Mesmo item lançado várias vezes vira uma linha só (4x Itaipava, não 4 linhas de 1x).
     itens: [...lista.reduce((m, i) => {
       const nome = getOrderItemDisplayName(i); const preco = Number(i.price_at_time);
@@ -100,7 +120,7 @@ export function analisarVendas(vendas: Order[], categorias: CategoriaRel[], f: F
   const { linhas, modoItens } = aplicar(vendas, categorias, f);
   const nomeCat = new Map(categorias.map((c) => [c.id, c.name]));
   const contasVendidas = linhas.filter((l) => l.valor > 0);
-  const k: Analise['kpis'] = { faturamento: 0, contas: 0, ticket: 0, itens: 0, taxaServico: 0, cortesia: 0, cancelados: { qtd: 0, valor: 0 }, mesasAtendidas: 0, maiorConta: 0, horaPico: null, diaPico: null };
+  const k: Analise['kpis'] = { faturamento: 0, contas: 0, ticket: 0, itens: 0, taxaServico: 0, cortesia: 0, descontos: { valor: 0, contas: 0 }, cancelados: { qtd: 0, valor: 0 }, mesasAtendidas: 0, maiorConta: 0, horaPico: null, diaPico: null };
   const mapaCalor = Array.from({ length: 7 }, () => new Array(24).fill(0) as number[]);
   const porTipo = { mesa: { total: 0, contas: 0 }, balcao: { total: 0, contas: 0 } };
   const dias = new Map<string, { total: number; contas: number }>();
@@ -110,6 +130,8 @@ export function analisarVendas(vendas: Order[], categorias: CategoriaRel[], f: F
   const formas = new Map<string, { total: number; contas: number }>();
   const equipe = new Map<string, { itens: number; total: number; _contas: Set<string> }>();
   const mesas = new Map<string, { contas: number; total: number }>();
+  const descontos = new Map<string, LinhaDesconto>();
+  const socios = new Map<string, { socio: string; valor: number; contas: number }>();
   const soma = <K,>(m: Map<K, { total: number; contas: number }>, key: K, v: number) => { const c = m.get(key) ?? { total: 0, contas: 0 }; c.total += v; c.contas += 1; m.set(key, c); };
 
   for (const l of linhas) {
@@ -118,7 +140,20 @@ export function analisarVendas(vendas: Order[], categorias: CategoriaRel[], f: F
     const { o } = l;
     k.faturamento += l.valor;
     k.contas += 1;
-    if (!modoItens) { k.taxaServico += decomporVenda(o, cfgTaxa).taxa; k.cortesia += cortesiaDaVenda(o); }
+    if (!modoItens) {
+      k.taxaServico += decomporVenda(o, cfgTaxa).taxa; k.cortesia += cortesiaDaVenda(o);
+      const dg = descontoDoGerente(o as never);
+      if (dg) {
+        k.descontos.valor += dg.total_desconto; k.descontos.contas += 1;
+        const quem = (dg.autorizado_por ?? '').replace(/\s+/g, ' ').trim() || 'Sem registro';
+        const mot = dg.motivo || 'OUTRO';
+        const ch = `${mot}|${quem.toLowerCase()}`;
+        const ld = descontos.get(ch) ?? { motivo: mot, rotulo: nomeDoMotivo(mot), autorizadoPor: quem, valor: 0, contas: 0 };
+        ld.valor += dg.total_desconto; ld.contas += 1; descontos.set(ch, ld);
+        const socio = (dg.partner_name ?? '').replace(/\s+/g, ' ').trim();
+        if (mot === 'SOCIO' && socio) { const cs = socio.toLowerCase(); const ls = socios.get(cs) ?? { socio, valor: 0, contas: 0 }; ls.valor += dg.total_desconto; ls.contas += 1; socios.set(cs, ls); }
+      }
+    }
     const t = partesBahia(instanteDoPagamento(o));
     soma(dias, t.dia, l.valor); soma(horas, t.hora, l.valor); soma(semana, t.dow, l.valor);
     soma(mesas, localDa(o), l.valor);
@@ -143,7 +178,7 @@ export function analisarVendas(vendas: Order[], categorias: CategoriaRel[], f: F
       e.itens += i.quantity; e.total += v; e._contas.add(conta); equipe.set(quem, e);
     }
   }
-  k.faturamento = arred(k.faturamento); k.taxaServico = arred(k.taxaServico); k.cortesia = arred(k.cortesia);
+  k.faturamento = arred(k.faturamento); k.taxaServico = arred(k.taxaServico); k.cortesia = arred(k.cortesia); k.descontos.valor = arred(k.descontos.valor);
   k.cancelados.valor = arred(k.cancelados.valor);
   k.ticket = k.contas ? arred(k.faturamento / k.contas) : 0;
   k.maiorConta = arred(k.maiorConta);
@@ -172,11 +207,13 @@ export function analisarVendas(vendas: Order[], categorias: CategoriaRel[], f: F
     equipe: [...equipe.entries()].map(([nome, v]) => ({ nome, itens: v.itens, total: arred(v.total), contas: v._contas.size })).sort((a, b) => b.total - a.total),
     mesas: [...mesas.entries()].map(([rotulo, v]) => ({ rotulo, contas: v.contas, total: arred(v.total), ticket: arred(v.total / v.contas) })).sort((a, b) => b.total - a.total),
     contas: contasVendidas.map((l) => resumoDaConta(l.o, l.itens, l.valor)).sort((a, b) => b.quando.localeCompare(a.quando)),
+    descontos: [...descontos.values()].map((d) => ({ ...d, valor: arred(d.valor) })).sort((a, b) => b.valor - a.valor || a.rotulo.localeCompare(b.rotulo)),
+    descontosPorSocio: [...socios.values()].map((d) => ({ ...d, valor: arred(d.valor) })).sort((a, b) => b.valor - a.valor || a.socio.localeCompare(b.socio)),
   };
 }
 
 /** Contas para o clique numa linha do painel (mesmos filtros + o recorte clicado). */
-export type Recorte = { produto?: string; categoria?: string; forma?: string; pessoa?: string; local?: string; dia?: string; hora?: number; diaSemana?: number; /** Mesma pessoa com nomes diferentes (aba Equipe): decide pelo nome cru de quem lançou. */ pessoaOk?: (nomeCru: string) => boolean };
+export type Recorte = { /** Só contas com desconto do gerente, e opcionalmente de um motivo (SOCIO | CLIENTE | OUTRO). */ desconto?: boolean; descontoMotivo?: string; produto?: string; categoria?: string; forma?: string; pessoa?: string; local?: string; dia?: string; hora?: number; diaSemana?: number; /** Mesma pessoa com nomes diferentes (aba Equipe): decide pelo nome cru de quem lançou. */ pessoaOk?: (nomeCru: string) => boolean };
 export function contasDoRecorte(vendas: Order[], categorias: CategoriaRel[], f: FiltrosRelatorio, r: Recorte): ContaResumo[] {
   const { linhas, modoItens } = aplicar(vendas, categorias, f);
   const out: ContaResumo[] = [];
@@ -189,6 +226,7 @@ export function contasDoRecorte(vendas: Order[], categorias: CategoriaRel[], f: 
     if (r.diaSemana != null && t.dow !== r.diaSemana) continue;
     if (r.local && localDa(o) !== r.local) continue;
     if (r.forma && !formasDa(o).includes(r.forma)) continue;
+    if (r.desconto || r.descontoMotivo) { const dg = descontoDoGerente(o as never); if (!dg || (r.descontoMotivo && (dg.motivo || 'OUTRO') !== r.descontoMotivo)) continue; }
     let itens = l.itens;
     if (r.produto) itens = itens.filter((i) => chaveDoProduto(i) === r.produto);
     if (r.categoria) itens = itens.filter((i) => (i.product?.category_id || SEM_CATEGORIA) === r.categoria);

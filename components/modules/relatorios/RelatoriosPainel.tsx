@@ -138,6 +138,7 @@ export const RelatoriosPainel: React.FC<{ storeId: string; storeName: string; st
     if (filtros.operador) p.push(filtros.operador);
     if (filtros.forma) p.push(opcoes.formas.find((f) => f.chave === filtros.forma)?.rotulo ?? filtros.forma);
     if (filtros.tipo !== 'todos') p.push(filtros.tipo === 'mesa' ? 'Só mesas' : 'Só balcão');
+    if (filtros.desconto) p.push('Só com desconto');
     return p.filter(Boolean).join(' · ');
   }
 
@@ -200,7 +201,7 @@ export const RelatoriosPainel: React.FC<{ storeId: string; storeName: string; st
             <label className="text-[13px] text-[var(--text-muted)]">Até<Input type="date" value={ate} min={de} onChange={(e) => setAte(e.target.value)} /></label>
           </div>
         )}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <label className="text-[13px] text-[var(--text-muted)]">Categoria
             <select className={selectCls} value={valorCategoria} onChange={(e) => { setValorCategoria(e.target.value); setFiltros((f) => ({ ...f, categoria: filtroDoValor(e.target.value) })); }}>
               {opcoesCategoria.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
@@ -221,6 +222,11 @@ export const RelatoriosPainel: React.FC<{ storeId: string; storeName: string; st
           <label className="text-[13px] text-[var(--text-muted)]">Onde
             <select className={selectCls} value={filtros.tipo} onChange={(e) => setFiltros((f) => ({ ...f, tipo: e.target.value as FiltrosRelatorio['tipo'] }))}>
               <option value="todos">Mesas e balcão</option><option value="mesa">Só mesas</option><option value="balcao">Só balcão</option>
+            </select>
+          </label>
+          <label className="text-[13px] text-[var(--text-muted)]">Desconto
+            <select className={selectCls} value={filtros.desconto ? 'com' : ''} onChange={(e) => setFiltros((f) => ({ ...f, desconto: e.target.value === 'com' ? true : undefined }))}>
+              <option value="">Todas as contas</option><option value="com">Só com desconto</option>
             </select>
           </label>
         </div>

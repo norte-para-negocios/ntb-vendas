@@ -6,13 +6,18 @@
 // - conta fechada em zero (tudo cancelado) vale 0 e não conta como conta paga;
 // - pedidos da mesma conta (ex.: pedido da taxa lançada pelo caixa) somam UMA vez.
 // Cada conta fecha exatamente: itens - desconto + taxa de serviço + outras taxas + pago a mais - cortesia = recebido.
+// Desconto liberado pelo gerente (desconto-gerente, 15/12/2026): payment_details.discount. As formas gravadas já somam o valor COBRADO
+// (líquido), então o faturamento já é líquido sem mudar nada; o desconto entra na conta abaixo para a taxa de serviço não sumir.
 
 import { resolveServiceFeeRate } from './calc';
 
 export const CORTESIA = 'COURTESY';
 
 type Metodo = { method?: string; amount?: number | string; brand?: string | null };
-type Pd = { payment_id?: string; pago_em?: string; total?: number; methods?: Metodo[]; operador_id?: string; cash_shift_id?: string } | null | undefined;
+export type DescontoDaConta = {
+  total_desconto?: number; motivo?: string; motivo_texto?: string; partner_name?: string; autorizado_por?: string; tipo?: string; valor?: number; total_bruto?: number;
+};
+type Pd = { payment_id?: string; pago_em?: string; total?: number; methods?: Metodo[]; operador_id?: string; cash_shift_id?: string; discount?: DescontoDaConta } | null | undefined;
 type ItemLike = { quantity: number; price_at_time: number | string; status?: string; product?: { fee_type?: string | null } | null };
 export type VendaLike = {
   id: string;
@@ -41,6 +46,14 @@ const somaMetodos = (ms: Metodo[], filtro: (m: Metodo) => boolean) => ms.filter(
 
 const ativos = (o: VendaLike) => (o.order_items ?? []).filter((i) => i.status !== 'canceled');
 const somaItens = (itens: ItemLike[]) => itens.reduce((s, i) => s + Number(i.price_at_time) * i.quantity, 0);
+
+/** Desconto liberado pelo gerente nesta venda (payment_details.discount), ou null. Pedido antigo e app antigo não têm. */
+export function descontoDoGerente(o: VendaLike): (DescontoDaConta & { total_desconto: number }) | null {
+  const d = pdDe(o)?.discount;
+  if (!d || typeof d !== 'object') return null;
+  const v = Number(d.total_desconto);
+  return Number.isFinite(v) && v > 0 ? { ...d, total_desconto: arred(v) } : null;
+}
 
 /** Cortesia registrada no pagamento da venda. */
 export function cortesiaDaVenda(o: VendaLike): number {
@@ -132,6 +145,8 @@ export function agruparPorConta<T extends VendaLike>(vendas: T[]): T[] {
 export type ConfigTaxa = { cobraTaxa: boolean; percentual: number };
 
 export type Decomposicao = {
+  /** Desconto liberado pelo gerente (separado do cupom em `desconto`). itens - desconto - descontoGerente + taxa + ... = bruto. */
+  descontoGerente: number;
   itens: number; desconto: number; taxa: number; outras: number; excesso: number; cortesia: number; recebido: number; bruto: number;
 };
 
@@ -145,15 +160,16 @@ export function decomporVenda(o: VendaLike, cfg: ConfigTaxa = { cobraTaxa: true,
   const taxaItem = arred(somaItens(its.filter((i) => i.product?.fee_type === 'percent')));
   const outras = arred(somaItens(its.filter((i) => i.product?.fee_type === 'fixed')));
   const desconto = arred(Number(o.coupon_discount) || 0);
+  const descontoGerente = descontoDoGerente(o)?.total_desconto ?? 0;
   const ms = metodosDoPagamento(o);
   const bruto = ms ? arred(somaMetodos(ms, () => true)) : valorFaturado(o);
   const recebido = ms ? arred(somaMetodos(ms, (m) => m.method !== CORTESIA)) : bruto;
   const cortesia = arred(bruto - recebido);
-  if (recebido <= 0) return { itens, desconto, taxa: 0, outras, excesso: 0, cortesia, recebido, bruto };
-  const taxaAuto = Math.max(arred(bruto - (itens - desconto) - taxaItem - outras), 0);
+  if (recebido <= 0) return { descontoGerente, itens, desconto, taxa: 0, outras, excesso: 0, cortesia, recebido, bruto };
+  const taxaAuto = Math.max(arred(bruto - (itens - desconto - descontoGerente) - taxaItem - outras), 0);
   const teto = arred(Math.max(itens - desconto, 0) * cfg.percentual) + 0.01;
   const taxaAutoOk = cfg.cobraTaxa ? Math.min(taxaAuto, teto) : 0;
-  return { itens, desconto, taxa: arred(taxaAutoOk + taxaItem), outras, excesso: Math.max(arred(taxaAuto - taxaAutoOk), 0), cortesia, recebido, bruto };
+  return { descontoGerente, itens, desconto, taxa: arred(taxaAutoOk + taxaItem), outras, excesso: Math.max(arred(taxaAuto - taxaAutoOk), 0), cortesia, recebido, bruto };
 }
 
 /** Configuração de taxa a partir de stores.config (liga/desliga + percentual via resolveServiceFeeRate). */

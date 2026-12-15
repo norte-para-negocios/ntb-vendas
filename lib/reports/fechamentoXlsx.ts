@@ -5,7 +5,8 @@ import type { CashShiftSummary } from '../api';
 import { EXCEPTION_LABELS, type ExceptionEvent } from '../excecoes';
 import { montarPainel, type PainelDia } from './painelDia';
 import { getPaymentMethodLabel, getCardBrandLabel } from '../labels';
-import { agruparPorConta, decomporVenda, type ConfigTaxa } from '../faturamento';
+import { agruparPorConta, decomporVenda, descontoDoGerente, type ConfigTaxa } from '../faturamento';
+import { rotuloDoDescontoDaConta } from './analiseVendas';
 
 export interface FechamentoTurno { id?: string; /** O turno sai do período: totais só das vendas do período. */ parcial?: boolean; operador: string; abertoEm: string; fechadoEm: string | null; fundo: number; contado: number | null; resumo: CashShiftSummary }
 export interface FechamentoData { /** Título da faixa (padrão: Relatório do dia). */ titulo?: string; painel?: PainelDia; nomeCategoria?: (id: string) => string | undefined; loja: string; periodoLabel: string; geradoEm: Date; geradoPor: string; turnos: FechamentoTurno[]; vendas: Order[]; excecoes: ExceptionEvent[]; /** Taxa da loja (configTaxaDaLoja); sem ela, 10%. */ configTaxa?: ConfigTaxa }
@@ -26,6 +27,9 @@ export const fechamentoFileName = (lojaSlug: string, dia: string): string => `fe
 
 // Texto que começa com = + - @ viraria fórmula no Excel (injeção de planilha).
 export const safeCell = (v: string): string => (/^[=+\-@]/.test(v) ? `'${v}` : v);
+
+/** "Sócio · Maria" / "Outro · aniversário" do desconto liberado pelo gerente na conta, ou ''. */
+const motivoDoDesconto = (o: Order): string => { const d = descontoDoGerente(o as never); return d ? rotuloDoDescontoDaConta({ ...d, autorizado_por: undefined }) : ''; };
 
 function headerRow(ws: Worksheet, cols: { header: string; width: number; fmt?: string }[]) {
   ws.columns = cols.map((c) => ({ header: c.header, width: c.width, style: c.fmt ? { numFmt: c.fmt } : {} }));
@@ -88,8 +92,10 @@ export async function buildFechamentoWorkbook(d: FechamentoData): Promise<Workbo
     { header: 'Forma', width: 20 }, { header: 'Bandeira', width: 14 }, { header: 'Total dos itens', width: 16, fmt: BRL }, { header: 'Desconto', width: 12, fmt: BRL },
     { header: 'Taxa de serviço', width: 16, fmt: BRL }, { header: 'Outras taxas', width: 14, fmt: BRL }, { header: 'Pago a mais', width: 13, fmt: BRL },
     { header: 'Cortesia', width: 12, fmt: BRL }, { header: 'Recebido', width: 14, fmt: BRL }, { header: 'Status', width: 12 },
+    // Ticket 04 (desconto-gerente): acrescentadas no fim para não mexer nas colunas de antes. 'Recebido' já é o cobrado, líquido do desconto.
+    { header: 'Desconto (gerente)', width: 16, fmt: BRL }, { header: 'Motivo do desconto', width: 26 }, { header: 'Desconto liberado por', width: 22 }, { header: 'Cortesia liberada por', width: 22 },
   ]);
-  type Pd = { operador_nome?: string; methods?: { method: string; brand?: string; amount: number }[] };
+  type Pd = { operador_nome?: string; methods?: { method: string; brand?: string; amount: number; authorized_by?: string }[] };
   const contasVd = agruparPorConta(d.vendas as never[]) as Order[];
   contasVd.forEach((o) => {
     const pd = (o.payment_details ?? {}) as Pd;
@@ -100,9 +106,11 @@ export async function buildFechamentoWorkbook(d: FechamentoData): Promise<Workbo
       horaBahia(o.created_at), o.order_type === 'counter' ? 'Balcão' : `Mesa ${(o as any).tables?.number ?? ''}`, safeCell(o.customer_name ?? ''), safeCell(pd.operador_nome ?? ''),
       methods.map((m) => getPaymentMethodLabel(m.method)).join(' + '), methods.map((m) => (m.brand ? getCardBrandLabel(m.brand) : '')).filter(Boolean).join(' + '),
       dc.itens, dc.desconto, dc.taxa, dc.outras, dc.excesso, dc.cortesia, dc.recebido, status,
+      dc.descontoGerente || null, safeCell(motivoDoDesconto(o)), safeCell(descontoDoGerente(o as never)?.autorizado_por ?? ''),
+      safeCell([...new Set(methods.filter((m) => m.method === 'COURTESY').map((m) => m.authorized_by).filter(Boolean) as string[])].join(' + ')),
     ]);
   });
-  if (contasVd.length > 0) vd.autoFilter = { from: 'A1', to: `N${contasVd.length + 1}` };
+  if (contasVd.length > 0) vd.autoFilter = { from: 'A1', to: `R${contasVd.length + 1}` };
 
   // 6. Itens
   const it = wb.addWorksheet('Itens');

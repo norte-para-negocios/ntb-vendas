@@ -9,6 +9,7 @@
 // lib/calc.ts uma vez.
 import { colunasDoTamanho, prefixoDoTamanho, type TamanhoLetra } from '@/lib/tamanhoLetra';
 import { formatServiceFeeRate, formatBRL } from './calc';
+import { rotuloMotivoDesconto } from './caixaResumo';
 // Task 4 (2026-08-22, módulo Caixa): rótulo de forma de pagamento/bandeira
 // no comprovante impresso vem sempre daqui — nunca escrito inline aqui
 // (regra do projeto, já foi bug real 3x). Sem dependência de volta pra
@@ -979,10 +980,33 @@ export function buildCashClosingText(opts: {
       motivos.forEach((m) => lines.push(esqDir(`${semAcentoMotivo(getCourtesyReasonLabel(m.motivo))} (${m.contas} conta${m.contas === 1 ? '' : 's'})`, formatBRL(m.total), W)));
       // Consumo por socio (nome digitado na hora).
       (dt.cortesia.porSocio ?? []).forEach((s) => lines.push(esqDir(`  ${semAcentoMotivo(s.socio)} (${s.contas})`, formatBRL(s.total), W)));
-      lines.push('Cortesia/Socios NAO entram no faturamento.', simples);
+      wrapLine('Cortesia/Socios NAO entram no faturamento.', W).forEach((t) => lines.push(t));
+      lines.push(simples);
     } else {
       lines.push(esqDir(`Cortesia (${dt.cortesia.contas} conta${dt.cortesia.contas === 1 ? '' : 's'})`, formatBRL(dt.cortesia.total), W), 'Cortesia NAO entra no faturamento.', simples);
     }
+    // Quem liberou a cortesia (gerente/dono, ticket 04): so aparece quando o app novo gravou.
+    const liberadores = dt.cortesia.porLiberador ?? [];
+    if (liberadores.length > 0) {
+      lines.pop(); // tira a linha simples para a lista de quem liberou ficar junto da cortesia
+      lines.push('Liberada por:');
+      liberadores.forEach((l) => lines.push(esqDir(`  ${semAcentoMotivo(l.autorizadoPor)} (${l.contas})`, formatBRL(l.total), W)));
+      lines.push(simples);
+    }
+  }
+
+  // Descontos liberados pelo gerente (ticket 04): por motivo e por quem liberou. Ja estao fora do faturamento (as formas somam o liquido).
+  const dg = dt?.descontoGerente;
+  if (dg && dg.total > 0.005) {
+    lines.push('*** Descontos ***');
+    dg.porMotivo.forEach((m) => {
+      lines.push(esqDir(`${semAcentoMotivo(rotuloMotivoDesconto(m.motivo))} (${m.contas} conta${m.contas === 1 ? '' : 's'})`, formatBRL(m.total), W));
+      if (m.motivo === 'SOCIO') dg.porSocio.forEach((s) => lines.push(esqDir(`  ${semAcentoMotivo(s.socio)} (${s.contas})`, formatBRL(s.total), W)));
+      dg.liberacoes.filter((l) => l.motivo === m.motivo).forEach((l) => lines.push(esqDir(`  Liberou: ${semAcentoMotivo(l.autorizadoPor)}`, formatBRL(l.total), W)));
+    });
+    lines.push(esqDir(`TOTAL (${dg.contas} conta${dg.contas === 1 ? '' : 's'})`, formatBRL(dg.total), W));
+    wrapLine('Desconto NAO entra no faturamento.', W).forEach((t) => lines.push(t));
+    lines.push(simples);
   }
 
   if (opts.vendas) {
@@ -991,9 +1015,10 @@ export function buildCashClosingText(opts: {
   }
 
   if (dt) {
-    // A conta fecha: itens - descontos + taxa + outras taxas + pago a mais - cortesia = total faturado.
+    // A conta fecha: itens - descontos (cupom e gerente) + taxa + outras taxas + pago a mais - cortesia = total faturado.
     lines.push('*** Faturamento ***', esqDir(`Itens vendidos (${dt.qtdItens})`, formatBRL(dt.itens), W));
     if (dt.desconto > 0.005) lines.push(linha('(-) Descontos/cupons', -dt.desconto));
+    if ((dt.descontoGerente?.total ?? 0) > 0.005) lines.push(linha('(-) Descontos liberados', -(dt.descontoGerente?.total ?? 0)));
     lines.push(esqDir(`(+) Taxa de servico (${dt.taxaQtd})`, formatBRL(dt.taxa), W));
     if (dt.outras > 0.005) lines.push(linha('(+) Outras taxas', dt.outras));
     if (dt.excesso > 0.005) lines.push(linha('(+) Pago a mais (gorjeta)', dt.excesso));
@@ -1063,13 +1088,16 @@ export function buildCashClosingText(opts: {
 }
 
 export interface DetalheFechamento {
-  itens: number; qtdItens: number; desconto: number; taxa: number; taxaQtd: number; outras: number; excesso: number;
+  itens: number; qtdItens: number; desconto: number;
+  /** Desconto liberado pelo gerente (ticket 04 do desconto-gerente): por motivo, por quem liberou e por sócio. Ausente em app/RPC antigos. */
+  descontoGerente?: import('./caixaResumo').DescontosDoTurno;
+  taxa: number; taxaQtd: number; outras: number; excesso: number;
   cortesiaParcial: number; faturado: number;
-  cortesia: { total: number; contas: number; porMotivo?: { motivo: string; total: number; contas: number }[]; porSocio?: { socio: string; total: number; contas: number }[] };
+  cortesia: { total: number; contas: number; porMotivo?: { motivo: string; total: number; contas: number }[]; porSocio?: { socio: string; total: number; contas: number }[]; porLiberador?: { autorizadoPor: string; total: number; contas: number }[] };
   cancelados: { qtd: number; total: number }; zeradas: number; estornadas: { qtd: number; total: number };
   funcionarios: { qtd: number; total: number };
   movimentos: { tipo: 'sangria' | 'suprimento'; valor: number; motivo: string | null; quando: string }[];
-  contas: { quando: string; mesa: string | null; tipo: 'mesa' | 'balcao'; funcionario?: string | null; itens: number; desconto: number; taxa: number; outras: number; excesso: number; cortesia: number; recebido: number; cancelado: number; estornada: boolean; formas: { method: string }[] }[];
+  contas: { quando: string; mesa: string | null; tipo: 'mesa' | 'balcao'; funcionario?: string | null; itens: number; desconto: number; descontoGerente?: number; taxa: number; outras: number; excesso: number; cortesia: number; recebido: number; cancelado: number; estornada: boolean; formas: { method: string }[] }[];
   produtos: { nome: string; categoria: string; quantidade: number; total: number }[];
 }
 
