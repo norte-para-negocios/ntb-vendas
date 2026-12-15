@@ -33,6 +33,8 @@ export interface VendaOffline {
   itens: ItemVenda[];
   pagamentos?: PagamentoNota[];
   destinatario?: DestinatarioNota;
+  /** Desconto da conta em R$ (payment_details.discount.total_desconto). Ausente/0: nota igual à de antes. */
+  desconto?: number;
 }
 
 export interface NotaOffline {
@@ -63,6 +65,7 @@ export function emitirNfceOffline(kit: KitContingencia, venda: VendaOffline, num
     produtoTaxa: kit.produtoTaxa,
     destinatario: venda.destinatario,
     pagamentos: venda.pagamentos,
+    desconto: venda.desconto,
   });
   const montado = montarXmlNota({ ...params, tpEmis: 9 });
   let xml = assinarXmlNota(montado.xml, montado.infNFeId, kit.certPem, kit.keyPem);

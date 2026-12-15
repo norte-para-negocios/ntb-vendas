@@ -4786,7 +4786,7 @@ NOTIFY pgrst, 'reload schema';`;
                                 toast.warning('Sem internet: a nota fiscal sai quando a conexão voltar (nota sem internet não ativada neste computador).');
                                 return;
                             }
-                            const r = await emitirNotaSemInternet({ storeId: store.id, itens: itensDaNota, pagamentos: paymentData.methods, destinatario });
+                            const r = await emitirNotaSemInternet({ storeId: store.id, itens: itensDaNota, pagamentos: paymentData.methods, destinatario, desconto: descontoDaConta?.total_desconto });
                             if (!r.ok || !r.nota) {
                                 toast.error(`Nota sem internet não saiu: ${r.reason || 'erro'}. Ela será emitida quando a conexão voltar.`);
                                 return;

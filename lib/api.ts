@@ -4496,6 +4496,8 @@ export const emitirNotaSemInternet = async (params: {
   itens: ItemParaNota[];
   pagamentos?: { method: string; amount: number; brand?: string; acquirer?: string }[];
   destinatario?: { cpfCnpj: string; nome: string };
+  /** Desconto da conta em R$ (desconto-gerente): sai como vDesc na nota. Ausente: nota como sempre. */
+  desconto?: number;
 }): Promise<{ ok: boolean; reason?: string; nota?: NotaSemInternet; deviceId?: string; impresso?: boolean }> => {
   if (typeof window === 'undefined' || !window.electronApp?.fiscal) return { ok: false, reason: 'Só no app do Windows.' };
   // NCM/código vêm do produto do pedido; se faltar (pedido montado pela fila), usa o cardápio guardado no aparelho.
@@ -4509,7 +4511,7 @@ export const emitirNotaSemInternet = async (params: {
       if (!product.ncm && doMenu?.ncm) product.ncm = doMenu.ncm;
       return { quantity: i.quantity, price_at_time: Number(i.price_at_time), selected_options: i.selected_options, product };
     });
-  const r = await window.electronApp.fiscal.emitir({ storeId: params.storeId, venda: { itens, pagamentos: params.pagamentos, destinatario: params.destinatario } });
+  const r = await window.electronApp.fiscal.emitir({ storeId: params.storeId, venda: { itens, pagamentos: params.pagamentos, destinatario: params.destinatario, ...(params.desconto && params.desconto > 0 ? { desconto: params.desconto } : {}) } });
   if (!r.ok || !r.nota) return { ok: false, reason: r.reason || 'Falha ao emitir a nota sem internet.' };
   const impressoras = impressorasDoAparelho(params.storeId);
   // Escolha deste computador para o cupom fiscal vence; "não imprimir aqui" não imprime.

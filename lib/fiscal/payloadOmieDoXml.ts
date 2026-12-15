@@ -21,12 +21,15 @@ export function payloadOmieDoNfeProc(nfeProc: string, opts: { codigoTaxa?: strin
       cfop: tag(m[1], 'CFOP') ?? '5102',
       qCom: Number(tag(m[1], 'qCom')),
       vUnCom: Number(tag(m[1], 'vUnCom')),
+      // Desconto rateado neste item (só aparece quando a nota tem desconto); sem a tag, o item sai como sempre.
+      ...(Number(tag(m[1], 'vDesc')) > 0 ? { vDesc: Number(tag(m[1], 'vDesc')) } : {}),
     }))
     .filter((i) => !opts.codigoTaxa || i.cProd !== opts.codigoTaxa);
   const pagamentos = [...nfeProc.matchAll(/<detPag>([\s\S]*?)<\/detPag>/g)].map((m) => ({
     tPag: tag(m[1], 'tPag') ?? '01',
     vPag: Number(tag(m[1], 'vPag')),
   }));
+  const vDescTotal = Number(nfeProc.match(/<ICMSTot>[\s\S]*?<vDesc>([^<]+)<\/vDesc>/)?.[1] ?? 0);
   return {
     chNFe: chave,
     nNF: Number(chave.slice(25, 34)),
@@ -40,6 +43,7 @@ export function payloadOmieDoNfeProc(nfeProc: string, opts: { codigoTaxa?: strin
     nfceMd5: createHash('md5').update(nfeProc).digest('hex'),
     nfceProt: prot,
     vNF: Number(nfeProc.match(/<ICMSTot>[\s\S]*?<vNF>([^<]+)<\/vNF>/)?.[1]),
+    ...(vDescTotal > 0 ? { vDesc: vDescTotal } : {}),
   };
 }
 
