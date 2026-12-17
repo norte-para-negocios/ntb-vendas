@@ -1,6 +1,7 @@
 // Fechamento de caixa: lista COMPLETA de meios e bandeiras (inclusive zeradas), na ordem da folha de papel
 // do Sertão, e ticket médio. Pedido do Ramon (03/10): "separar tudo, aparecer todos os meios e cartões possíveis".
 import { getCardBrandLabel, getCardTotalLabel, getPaymentMethodLabel } from './labels';
+import { MOTIVOS_DESCONTO } from './descontoConta';
 import type { CashShiftSummary } from './api';
 import type { DetalheFechamento } from './print';
 
@@ -61,18 +62,82 @@ export function formasSemCortesia(totals: Record<string, number> | null | undefi
   return completarFormas(Object.fromEntries(Object.entries(totals ?? {}).filter(([k]) => k !== 'COURTESY')));
 }
 
+/** 214: cortesia separada por motivo (Cortesia / Consumo sócios), na ordem fixa. Banco sem a 214 = vazio. */
+export function cortesiaPorMotivo(r: CashShiftSummary): { motivo: string; total: number; contas: number }[] {
+  const m = r.courtesy_by_reason ?? {};
+  const ordem = ['CORTESIA', 'SOCIOS'];
+  return Object.keys(m)
+    .sort((a, b) => (ordem.indexOf(a) + 99 * +(ordem.indexOf(a) < 0)) - (ordem.indexOf(b) + 99 * +(ordem.indexOf(b) < 0)))
+    .map((k) => ({ motivo: k, total: Number(m[k]?.total) || 0, contas: Number(m[k]?.contas) || 0 }))
+    .filter((x) => x.total > 0.005);
+}
+
+/** Consumo sócios por sócio (maior primeiro). Banco sem a 214 revisada = vazio. */
+export function consumoPorSocio(r: CashShiftSummary): { socio: string; total: number; contas: number }[] {
+  const m = r.courtesy_by_partner ?? {};
+  return Object.keys(m)
+    .map((k) => ({ socio: k, total: Number(m[k]?.total) || 0, contas: Number(m[k]?.contas) || 0 }))
+    .filter((x) => x.total > 0.005)
+    .sort((a, b) => b.total - a.total || a.socio.localeCompare(b.socio));
+}
+
+/** Rótulo do motivo do desconto ('SOCIO' -> 'Sócio'). Motivo desconhecido volta como veio. */
+export const rotuloMotivoDesconto = (m: string): string => (MOTIVOS_DESCONTO as Record<string, string>)[m] ?? m;
+
+const ORDEM_MOTIVO_DESCONTO = ['SOCIO', 'CLIENTE', 'OUTRO'];
+const ordemMotivo = (m: string) => { const i = ORDEM_MOTIVO_DESCONTO.indexOf(m); return i < 0 ? 99 : i; };
+
+export interface DescontosDoTurno {
+  total: number;
+  contas: number;
+  porMotivo: { motivo: string; total: number; contas: number }[];
+  /** Motivo x quem liberou (maior primeiro). */
+  liberacoes: { motivo: string; autorizadoPor: string; total: number; contas: number }[];
+  porSocio: { socio: string; total: number; contas: number }[];
+}
+
+/** Descontos liberados pelo gerente no turno (ticket 04). Banco sem a 214 revisada = tudo vazio. */
+export function descontosDoTurno(r: CashShiftSummary): DescontosDoTurno {
+  const n = (v: unknown) => Number(v) || 0;
+  const porMotivo = Object.entries(r.discount_by_reason ?? {})
+    .map(([motivo, v]) => ({ motivo, total: n(v?.total), contas: n(v?.contas) }))
+    .filter((x) => x.total > 0.005)
+    .sort((a, b) => ordemMotivo(a.motivo) - ordemMotivo(b.motivo) || a.motivo.localeCompare(b.motivo));
+  const liberacoes = (r.discount_breakdown ?? [])
+    .map((x) => ({ motivo: x.motivo, autorizadoPor: x.autorizado_por, total: n(x.total), contas: n(x.contas) }))
+    .filter((x) => x.total > 0.005);
+  const porSocio = Object.entries(r.discount_by_partner ?? {})
+    .map(([socio, v]) => ({ socio, total: n(v?.total), contas: n(v?.contas) }))
+    .filter((x) => x.total > 0.005)
+    .sort((a, b) => b.total - a.total || a.socio.localeCompare(b.socio));
+  return { total: n(r.manager_discount_total), contas: n(r.manager_discount_count), porMotivo, liberacoes, porSocio };
+}
+
+/**
+ * Cortesia por quem liberou (maior primeiro). Só aparece quando alguém liberou de verdade: turno só de app antigo (tudo 'Sem registro')
+ * não ganha linha nova nenhuma.
+ */
+export function cortesiaPorLiberador(r: CashShiftSummary): { autorizadoPor: string; total: number; contas: number }[] {
+  const m = r.courtesy_by_authorizer ?? {};
+  const lista = Object.keys(m)
+    .map((k) => ({ autorizadoPor: k, total: Number(m[k]?.total) || 0, contas: Number(m[k]?.contas) || 0 }))
+    .filter((x) => x.total > 0.005)
+    .sort((a, b) => b.total - a.total || a.autorizadoPor.localeCompare(b.autorizadoPor));
+  return lista.some((x) => x.autorizadoPor !== 'Sem registro') ? lista : [];
+}
+
 export function detalheDoResumo(r: CashShiftSummary): DetalheFechamento | null {
   if (r.items_total == null) return null; // banco sem a migration 173
   const n = (v: unknown) => Number(v) || 0;
   return {
     itens: n(r.items_total), qtdItens: n(r.items_count), desconto: n(r.discount_total), taxa: n(r.service_fee_total), taxaQtd: n(r.service_fee_count),
-    outras: n(r.other_fees_total), excesso: n(r.overpaid_total), cortesiaParcial: n(r.courtesy_partial_total), faturado: n(r.payments_total),
-    cortesia: { total: n(r.courtesy_total), contas: n(r.courtesy_count) },
+    descontoGerente: descontosDoTurno(r), outras: n(r.other_fees_total), excesso: n(r.overpaid_total), cortesiaParcial: n(r.courtesy_partial_total), faturado: n(r.payments_total),
+    cortesia: { total: n(r.courtesy_total), contas: n(r.courtesy_count), porMotivo: cortesiaPorMotivo(r), porSocio: consumoPorSocio(r), porLiberador: cortesiaPorLiberador(r) },
     cancelados: { qtd: n(r.canceled_items_count), total: n(r.canceled_items_total) }, zeradas: n(r.zeroed_count),
     estornadas: { qtd: n(r.refunded_count), total: n(r.refunded_total) },
     funcionarios: { qtd: n(r.staff_count), total: n(r.staff_total) },
     movimentos: (r.movements ?? []).map((m) => ({ ...m, valor: n(m.valor) })),
-    contas: (r.accounts ?? []).map((c) => ({ ...c, itens: n(c.itens), desconto: n(c.desconto), taxa: n(c.taxa), outras: n(c.outras), excesso: n(c.excesso), cortesia: n(c.cortesia), recebido: n(c.recebido), cancelado: n(c.cancelado), formas: c.formas ?? [] })),
+    contas: (r.accounts ?? []).map((c) => ({ ...c, itens: n(c.itens), desconto: n(c.desconto), descontoGerente: n(c.desconto_gerente), taxa: n(c.taxa), outras: n(c.outras), excesso: n(c.excesso), cortesia: n(c.cortesia), recebido: n(c.recebido), cancelado: n(c.cancelado), formas: c.formas ?? [] })),
     produtos: (r.products ?? []).map((p) => ({ ...p, quantidade: n(p.quantidade), total: n(p.total) })),
   };
 }

@@ -20,6 +20,8 @@ import { transmitirNota, resolverEndpointsNfceConsulta, ehSefazIndisponivel, con
 import { montarNfeProc } from '@/lib/fiscal/pdf';
 import { gerarPdfContingencia } from '@/lib/fiscal/pdfContingencia';
 import { itensDaVenda, montarParamsDaVenda, type ItemVenda, type ProdutoTaxaVenda } from '@/lib/fiscal/paramsDaVenda';
+import { descontoDaNota } from '@/lib/fiscal/descontoDaNota';
+import { descontoDoPedido } from '@/lib/descontoConta';
 import { montarPayloadIncluirNfce } from '@/lib/omie/nota-fiscal';
 import { interpretarErroEnvioNfce } from '@/lib/omieEnvio';
 import { enviarNfceAutorizadaAoOmie, registrarEnvioOmie } from '@/lib/omieEnvioServidor';
@@ -613,6 +615,21 @@ async function emitirNotaFiscal(request: NextRequest, travaDoBanco: TravaDoBanco
   const itemSemNcm = itensValidos.find((i) => !normalizarNcm((i as any).product?.ncm));
   const valorTotal = itensValidos.reduce((soma, i) => soma + i.quantity * Number(i.price_at_time), 0);
 
+  // Desconto liberado pelo gerente (desconto-gerente, 15/12/2026): payment_details.discount da âncora. A nota leva o desconto da
+  // conta (ou a parte proporcional, se cobre só parte dos itens da venda) como vDesc, e o vNF fica igual ao valor cobrado. Venda
+  // sem desconto (todas as de hoje) não passa por aqui: `descontoNota` = 0 e nenhuma consulta a mais.
+  let descontoNota = 0;
+  if (descontoDoPedido(paymentDetailsAncora)) {
+    const { data: itensDeTodaVenda } = await admin
+      .from('order_items')
+      .select('quantity, price_at_time, status')
+      .in('order_id', orderIds);
+    const valorItensDaVenda = (itensDeTodaVenda ?? [])
+      .filter((i: { status: string | null }) => i.status !== 'canceled')
+      .reduce((soma: number, i: { quantity: number; price_at_time: number | string }) => soma + i.quantity * Number(i.price_at_time), 0);
+    descontoNota = descontoDaNota({ paymentDetails: paymentDetailsAncora, valorItensDaNota: valorTotal, valorItensDaVenda });
+  }
+
   const notaBase = {
     store_id: storeId,
     table_id: body.tableId ?? null,
@@ -843,6 +860,7 @@ async function emitirNotaFiscal(request: NextRequest, travaDoBanco: TravaDoBanco
       pagamentos: Array.isArray((paymentDetailsAncora as any)?.methods)
         ? ((paymentDetailsAncora as any).methods as PagamentoNota[])
         : undefined,
+      desconto: descontoNota,
     });
     paramsXmlUsados = paramsXml;
     const montado = montarXmlNota(paramsXml);
@@ -1098,6 +1116,7 @@ async function emitirNotaFiscal(request: NextRequest, travaDoBanco: TravaDoBanco
           // respostas de rejeição/erro, que nunca chegam até aqui.
           protocolo: resposta.protocolo ?? '',
           valorTotal: valorTotalComTaxa,
+          desconto: descontoNota,
         });
 
         await enviarNfceAutorizadaAoOmie(admin, storeId, notaIdSalva, payload);

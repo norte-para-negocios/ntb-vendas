@@ -1,13 +1,14 @@
 // Validação de shape de orders.payment_details (extraída de app/api/orders/pagamento-balcao/route.ts para ser testável; rota Next
 // não pode exportar outra coisa além dos handlers). Ver o comentário original na rota sobre o porquê da validação estrita.
 import { PAYMENT_METHOD_LABELS, CARD_BRAND_LABELS, MAQUININHA_LABELS } from '@/lib/labels';
+import { ehMotivoDesconto, MOTIVO_TEXTO_MAX } from '@/lib/descontoConta';
 
 // Cap arbitrário mas generoso — só impede payload absurdo.
 const MAX_METHODS = 20;
 
 export function isValidPaymentDetails(
   details: unknown
-): details is { total: number; methods: { method: string; amount: number; brand?: string | null; acquirer?: string | null }[]; emitir_nota?: boolean; cash_shift_id?: string } {
+): details is { total: number; methods: { method: string; amount: number; brand?: string | null; acquirer?: string | null; courtesy_reason?: string | null; partner_name?: string | null; authorized_by?: string | null; authorization_id?: string | null }[]; emitir_nota?: boolean; cash_shift_id?: string; discount?: Record<string, unknown> } {
   if (!details || typeof details !== 'object') return false;
   const d = details as Record<string, unknown>;
   if (!Number.isFinite(d.total)) return false;
@@ -26,6 +27,8 @@ export function isValidPaymentDetails(
   // `orders.payment_details`. Não valida formato UUID estrito — só o tipo,
   // suficiente pra impedir o shape errado de ser persistido.
   if (d.cash_shift_id !== undefined && typeof d.cash_shift_id !== 'string') return false;
+  // Desconto (ticket 02, 15/12/2026): opcional; se vier, o shape tem de ser o de DescontoGravado (tipos e tamanhos, sem confiar no JSON).
+  if (d.discount !== undefined && !descontoValido(d.discount)) return false;
 
   return d.methods.every((m) => {
     if (!m || typeof m !== 'object') return false;
@@ -40,6 +43,31 @@ export function isValidPaymentDetails(
       if (typeof method.acquirer !== 'string' || !Object.prototype.hasOwnProperty.call(MAQUININHA_LABELS, method.acquirer)) return false;
       if (method.method !== 'CREDIT' && method.method !== 'DEBIT') return false;
     }
+    // Consumo sócios (214): nome do sócio, opcional, texto curto. Só valida o tipo; a tela exige o nome no app novo.
+    if (method.partner_name !== undefined && method.partner_name !== null) {
+      if (typeof method.partner_name !== 'string' || method.partner_name.length > 80) return false;
+    }
+    // Cortesia liberada pelo gerente (ticket 02): quem liberou e a linha de autorizacoes_gerente. Só tipo e tamanho.
+    for (const campo of ['authorized_by', 'authorization_id'] as const) {
+      const v = method[campo];
+      if (v !== undefined && v !== null && (typeof v !== 'string' || v.length > 80)) return false;
+    }
     return true;
   });
+}
+
+const opcional = (v: unknown, max: number) => v === undefined || v === null || (typeof v === 'string' && v.length <= max);
+
+/** Shape de payment_details.discount (lib/descontoConta.ts, DescontoGravado). */
+function descontoValido(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const x = raw as Record<string, unknown>;
+  if (x.tipo !== 'PERCENT' && x.tipo !== 'VALUE') return false;
+  if (!Number.isFinite(x.valor) || (x.valor as number) < 0) return false;
+  if (!Number.isFinite(x.total_desconto) || (x.total_desconto as number) < 0) return false;
+  if (x.total_bruto !== undefined && (!Number.isFinite(x.total_bruto) || (x.total_bruto as number) < 0)) return false;
+  if (!ehMotivoDesconto(x.motivo)) return false;
+  return opcional(x.motivo_texto, MOTIVO_TEXTO_MAX) && opcional(x.partner_name, 80)
+    && opcional(x.autorizacao_id, 80) && typeof x.autorizado_por === 'string' && x.autorizado_por.length <= 80
+    && opcional(x.autorizado_por_id, 80) && (x.liberacao_sem_internet === undefined || typeof x.liberacao_sem_internet === 'boolean');
 }

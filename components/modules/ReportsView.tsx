@@ -10,7 +10,8 @@ import { toast } from '@/components/Toast';
 import { fetchCashShiftsHistory, fetchCashShiftSummary, fetchVendasPorConta, fetchMenu, type CashShiftSummary, type CashShiftHistoryRow } from '@/lib/api';
 import { groupSales, type GroupBy, type GroupRow } from '@/lib/reports/groupSales';
 import { salesOfShift } from '@/lib/reports/shiftSales';
-import { completarFormas, completarCartoes, ticketMedio, formasSemCortesia } from '@/lib/caixaResumo';
+import { completarFormas, completarCartoes, ticketMedio, formasSemCortesia, cortesiaPorMotivo, consumoPorSocio, descontosDoTurno, cortesiaPorLiberador, rotuloMotivoDesconto } from '@/lib/caixaResumo';
+import { getCourtesyReasonLabel } from '@/lib/labels';
 import { formatBRL } from '@/lib/calc';
 import type { Order } from '@/types';
 import { buildFechamentoWorkbook, fechamentoFileName } from '@/lib/reports/fechamentoXlsx';
@@ -123,11 +124,19 @@ export const ReportsView: React.FC<{ storeId: string; storeName: string; storeSl
           ...(r.items_total != null ? [
             ['Itens vendidos', brl(Number(r.items_total) || 0)],
             ...(Number(r.discount_total) > 0.005 ? [['(−) Descontos e cupons', brl(Number(r.discount_total))]] : []),
+            ...(descontosDoTurno(r).total > 0.005 ? [['(−) Descontos liberados', brl(descontosDoTurno(r).total)]] : []),
             [`(+) Taxa de serviço (${r.service_fee_count ?? 0} contas)`, brl(Number(r.service_fee_total) || 0)],
             ...(Number(r.other_fees_total) > 0.005 ? [['(+) Outras taxas', brl(Number(r.other_fees_total))]] : []),
             ...(Number(r.overpaid_total) > 0.005 ? [['(+) Pago a mais (gorjeta)', brl(Number(r.overpaid_total))]] : []),
             ...(Number(r.courtesy_partial_total) > 0.005 ? [['(−) Cortesia em conta paga', brl(Number(r.courtesy_partial_total))]] : []),
-            ...(Number(r.courtesy_total) > 0.005 ? [[`Cortesia (${r.courtesy_count ?? 0} contas, fora do faturamento)`, brl(Number(r.courtesy_total))]] : []),
+            ...(Number(r.courtesy_total) > 0.005 ? (cortesiaPorMotivo(r).some((m) => m.motivo !== 'CORTESIA')
+              ? cortesiaPorMotivo(r).map((m) => [`${getCourtesyReasonLabel(m.motivo)} (${m.contas} contas, fora do faturamento)`, brl(m.total)])
+              : [[`Cortesia (${r.courtesy_count ?? 0} contas, fora do faturamento)`, brl(Number(r.courtesy_total))]]) : []),
+            ...consumoPorSocio(r).map((s) => [`  Consumo sócios: ${s.socio} (${s.contas} contas)`, brl(s.total)]),
+            ...cortesiaPorLiberador(r).map((l) => [`  Cortesia liberada por ${l.autorizadoPor} (${l.contas} contas)`, brl(l.total)]),
+            ...descontosDoTurno(r).porMotivo.map((m) => [`Desconto ${rotuloMotivoDesconto(m.motivo)} (${m.contas} contas, fora do faturamento)`, brl(m.total)]),
+            ...descontosDoTurno(r).porSocio.map((s) => [`  Desconto sócio: ${s.socio} (${s.contas} contas)`, brl(s.total)]),
+            ...descontosDoTurno(r).liberacoes.map((l) => [`  Desconto ${rotuloMotivoDesconto(l.motivo)} liberado por ${l.autorizadoPor} (${l.contas} contas)`, brl(l.total)]),
             ...(Number(r.canceled_items_count) > 0 ? [[`Itens cancelados (${r.canceled_items_count})`, brl(Number(r.canceled_items_total) || 0)]] : []),
           ] : [['Taxa de serviço', brl(Number(r.service_fee_total) || 0)]]),
           ...formasSemCortesia(r.totals_by_method).map((f) => [f.label, brl(f.total)]),

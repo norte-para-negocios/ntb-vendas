@@ -9,11 +9,12 @@
 // lib/calc.ts uma vez.
 import { colunasDoTamanho, prefixoDoTamanho, type TamanhoLetra } from '@/lib/tamanhoLetra';
 import { formatServiceFeeRate, formatBRL } from './calc';
+import { rotuloMotivoDesconto } from './caixaResumo';
 // Task 4 (2026-08-22, módulo Caixa): rótulo de forma de pagamento/bandeira
 // no comprovante impresso vem sempre daqui — nunca escrito inline aqui
 // (regra do projeto, já foi bug real 3x). Sem dependência de volta pra
 // print.ts em lib/labels.ts, então importar aqui não cria ciclo.
-import { getPaymentMethodLabel, getCardBrandLabel, nomeComEscolha } from './labels';
+import { getPaymentEntryLabel, getCourtesyReasonLabel, getCardBrandLabel, nomeComEscolha } from './labels';
 import { buildRelatorioHtml, buildTabelaHtml, RELATORIO_STYLES, cabecalho, rodape, type RelatorioMeta } from './reports/relatorioHtml';
 import { buildRelatorioCompletoHtml, tabelaContas, ESTILO_COMPLETO, type SecaoRelatorio } from './reports/relatorioCompletoHtml';
 import { buildEquipeHtml, buildPessoaHtml } from './reports/relatorioEquipeHtml';
@@ -276,6 +277,8 @@ async function openThermalPrint(title: string, bodyHtml: string, paperWidthMm?: 
 }
 
 /** Texto pronto (ex.: fechamento de caixa) na impressora deste aparelho, quando a loja não tem impressora de rede/USB para ele. */
+const semAcentoMotivo = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
 export function printPlainTextThermal(title: string, text: string, paperWidthMm?: 48 | 58 | 80): Promise<boolean> {
   const body = `<pre style="font-family:monospace;font-size:11px;white-space:pre-wrap;margin:0">${escapeHtml(text)}</pre>`;
   return openThermalPrint(title, body, paperWidthMm, text, true);
@@ -588,6 +591,8 @@ export function printBillReceipt(opts: {
   items: BillReceiptItem[];
   subtotal: number;
   serviceFee?: BillServiceFeeInfo;
+  // Desconto dado pelo gerente (ticket 02). Opcional e aditivo: sem ele o comprovante é igual ao de antes. `total` já vem líquido.
+  discount?: { amount: number; label: string };
   total: number;
   // Opcional e aditivo: o único chamador anterior a esta task
   // (printTableBill em StoreModule.tsx, usado ANTES do pagamento pra
@@ -621,7 +626,7 @@ export function printBillReceipt(opts: {
     ? opts.payment.methods
         .map((m) => {
           const brandSuffix = m.brand ? ` (${escapeHtml(getCardBrandLabel(m.brand))})` : '';
-          return `<tr><td>${escapeHtml(getPaymentMethodLabel(m.method))}${brandSuffix}</td><td class="right">R$ ${formatBRL(m.amount)}</td></tr>`;
+          return `<tr><td>${escapeHtml(getPaymentEntryLabel(m))}${brandSuffix}</td><td class="right">R$ ${formatBRL(m.amount)}</td></tr>`;
         })
         .join('')
     : '';
@@ -669,6 +674,7 @@ export function printBillReceipt(opts: {
           </table>`
         : ''
     }
+    ${opts.discount && opts.discount.amount > 0 ? `<table class="summary-table"><tr><td>Desconto (${escapeHtml(opts.discount.label)})</td><td class="right">- R$ ${formatBRL(opts.discount.amount)}</td></tr></table>` : ''}
     <div class="total">TOTAL: R$ ${formatBRL(opts.total)}</div>
     ${paymentSection}
     <div class="footer">Obrigado pela preferência!</div>
@@ -690,6 +696,8 @@ export function buildBillReceiptText(opts: {
   items: BillReceiptItem[];
   subtotal: number;
   serviceFee?: BillServiceFeeInfo;
+  // Desconto dado pelo gerente (ticket 02). Opcional e aditivo: sem ele o comprovante é igual ao de antes. `total` já vem líquido.
+  discount?: { amount: number; label: string };
   total: number;
   payment?: BillPaymentInfo;
   paperWidthMm?: number | null;
@@ -730,6 +738,9 @@ export function buildBillReceiptText(opts: {
       lines.push(...wrapLine(opts.serviceFee.removedForTable ? 'Taxa de serviço opcional removida nesta mesa' : 'Este estabelecimento não cobra taxa de serviço', W));
     }
   }
+  if (opts.discount && opts.discount.amount > 0) {
+    lines.push(esqDir(`Desconto (${semAcentoMotivo(opts.discount.label)})`, `- R$ ${formatBRL(opts.discount.amount)}`, W));
+  }
   lines.push(dupla);
   lines.push(esqDir('TOTAL', `R$ ${formatBRL(opts.total)}`, W));
   lines.push(dupla);
@@ -737,7 +748,7 @@ export function buildBillReceiptText(opts: {
     lines.push('FORMA DE PAGAMENTO');
     opts.payment.methods.forEach((m) => {
       const brandSuffix = m.brand ? ` (${getCardBrandLabel(m.brand)})` : '';
-      lines.push(esqDir(`${getPaymentMethodLabel(m.method)}${brandSuffix}`, `R$ ${formatBRL(m.amount)}`, W));
+      lines.push(esqDir(`${semAcentoMotivo(getPaymentEntryLabel(m))}${brandSuffix}`, `R$ ${formatBRL(m.amount)}`, W));
     });
     if (opts.payment.changeDue > 0) lines.push(esqDir('Troco', `R$ ${formatBRL(opts.payment.changeDue)}`, W));
     lines.push(simples);
@@ -963,7 +974,39 @@ export function buildCashClosingText(opts: {
 
   const dt = opts.detalhe;
   if (dt && dt.cortesia.total > 0.005) {
-    lines.push(esqDir(`Cortesia (${dt.cortesia.contas} conta${dt.cortesia.contas === 1 ? '' : 's'})`, formatBRL(dt.cortesia.total), W), 'Cortesia NAO entra no faturamento.', simples);
+    const motivos = dt.cortesia.porMotivo ?? [];
+    if (motivos.length > 1 || (motivos.length === 1 && motivos[0].motivo !== 'CORTESIA')) {
+      // 214: separa Cortesia / Consumo socios (pedido da Taise). Impressora termica: sem acento.
+      motivos.forEach((m) => lines.push(esqDir(`${semAcentoMotivo(getCourtesyReasonLabel(m.motivo))} (${m.contas} conta${m.contas === 1 ? '' : 's'})`, formatBRL(m.total), W)));
+      // Consumo por socio (nome digitado na hora).
+      (dt.cortesia.porSocio ?? []).forEach((s) => lines.push(esqDir(`  ${semAcentoMotivo(s.socio)} (${s.contas})`, formatBRL(s.total), W)));
+      wrapLine('Cortesia/Socios NAO entram no faturamento.', W).forEach((t) => lines.push(t));
+      lines.push(simples);
+    } else {
+      lines.push(esqDir(`Cortesia (${dt.cortesia.contas} conta${dt.cortesia.contas === 1 ? '' : 's'})`, formatBRL(dt.cortesia.total), W), 'Cortesia NAO entra no faturamento.', simples);
+    }
+    // Quem liberou a cortesia (gerente/dono, ticket 04): so aparece quando o app novo gravou.
+    const liberadores = dt.cortesia.porLiberador ?? [];
+    if (liberadores.length > 0) {
+      lines.pop(); // tira a linha simples para a lista de quem liberou ficar junto da cortesia
+      lines.push('Liberada por:');
+      liberadores.forEach((l) => lines.push(esqDir(`  ${semAcentoMotivo(l.autorizadoPor)} (${l.contas})`, formatBRL(l.total), W)));
+      lines.push(simples);
+    }
+  }
+
+  // Descontos liberados pelo gerente (ticket 04): por motivo e por quem liberou. Ja estao fora do faturamento (as formas somam o liquido).
+  const dg = dt?.descontoGerente;
+  if (dg && dg.total > 0.005) {
+    lines.push('*** Descontos ***');
+    dg.porMotivo.forEach((m) => {
+      lines.push(esqDir(`${semAcentoMotivo(rotuloMotivoDesconto(m.motivo))} (${m.contas} conta${m.contas === 1 ? '' : 's'})`, formatBRL(m.total), W));
+      if (m.motivo === 'SOCIO') dg.porSocio.forEach((s) => lines.push(esqDir(`  ${semAcentoMotivo(s.socio)} (${s.contas})`, formatBRL(s.total), W)));
+      dg.liberacoes.filter((l) => l.motivo === m.motivo).forEach((l) => lines.push(esqDir(`  Liberou: ${semAcentoMotivo(l.autorizadoPor)}`, formatBRL(l.total), W)));
+    });
+    lines.push(esqDir(`TOTAL (${dg.contas} conta${dg.contas === 1 ? '' : 's'})`, formatBRL(dg.total), W));
+    wrapLine('Desconto NAO entra no faturamento.', W).forEach((t) => lines.push(t));
+    lines.push(simples);
   }
 
   if (opts.vendas) {
@@ -972,9 +1015,10 @@ export function buildCashClosingText(opts: {
   }
 
   if (dt) {
-    // A conta fecha: itens - descontos + taxa + outras taxas + pago a mais - cortesia = total faturado.
+    // A conta fecha: itens - descontos (cupom e gerente) + taxa + outras taxas + pago a mais - cortesia = total faturado.
     lines.push('*** Faturamento ***', esqDir(`Itens vendidos (${dt.qtdItens})`, formatBRL(dt.itens), W));
     if (dt.desconto > 0.005) lines.push(linha('(-) Descontos/cupons', -dt.desconto));
+    if ((dt.descontoGerente?.total ?? 0) > 0.005) lines.push(linha('(-) Descontos liberados', -(dt.descontoGerente?.total ?? 0)));
     lines.push(esqDir(`(+) Taxa de servico (${dt.taxaQtd})`, formatBRL(dt.taxa), W));
     if (dt.outras > 0.005) lines.push(linha('(+) Outras taxas', dt.outras));
     if (dt.excesso > 0.005) lines.push(linha('(+) Pago a mais (gorjeta)', dt.excesso));
@@ -1044,15 +1088,18 @@ export function buildCashClosingText(opts: {
 }
 
 export interface DetalheFechamento {
-  itens: number; qtdItens: number; desconto: number; taxa: number; taxaQtd: number; outras: number; excesso: number;
+  itens: number; qtdItens: number; desconto: number;
+  /** Desconto liberado pelo gerente (ticket 04 do desconto-gerente): por motivo, por quem liberou e por sócio. Ausente em app/RPC antigos. */
+  descontoGerente?: import('./caixaResumo').DescontosDoTurno;
+  taxa: number; taxaQtd: number; outras: number; excesso: number;
   cortesiaParcial: number; faturado: number;
-  cortesia: { total: number; contas: number };
+  cortesia: { total: number; contas: number; porMotivo?: { motivo: string; total: number; contas: number }[]; porSocio?: { socio: string; total: number; contas: number }[]; porLiberador?: { autorizadoPor: string; total: number; contas: number }[] };
   cancelados: { qtd: number; total: number }; zeradas: number; estornadas: { qtd: number; total: number };
   funcionarios: { qtd: number; total: number };
   movimentos: { tipo: 'sangria' | 'suprimento'; valor: number; motivo: string | null; quando: string }[];
-  contas: { quando: string; mesa: string | null; tipo: 'mesa' | 'balcao'; funcionario?: string | null; itens: number; desconto: number; taxa: number; outras: number; excesso: number; cortesia: number; recebido: number; cancelado: number; estornada: boolean; formas: { method: string }[] }[];
+  contas: { quando: string; mesa: string | null; tipo: 'mesa' | 'balcao'; funcionario?: string | null; itens: number; desconto: number; descontoGerente?: number; taxa: number; outras: number; excesso: number; cortesia: number; recebido: number; cancelado: number; estornada: boolean; formas: { method: string }[] }[];
   produtos: { nome: string; categoria: string; quantidade: number; total: number }[];
 }
 
 const rotuloFormaCurta = (m: string): string =>
-  ({ CASH: 'Din', PIX: 'Pix', CREDIT: 'Cred', DEBIT: 'Deb', COURTESY: 'Cort' } as Record<string, string>)[m] ?? m.slice(0, 4);
+  ({ CASH: 'Din', PIX: 'Pix', CREDIT: 'Cred', DEBIT: 'Deb', COURTESY: 'Cort', VOUCHER: 'Vouc' } as Record<string, string>)[m] ?? m.slice(0, 4);

@@ -36,13 +36,14 @@ export const ListaDeContas: React.FC<{ contas: ContaResumo[]; limite?: number; b
               className="w-full min-h-12 flex items-center gap-3 px-3 py-2 text-left hover:bg-[var(--surface-2)] u-motion">
               <div className="flex-1 min-w-0">
                 <p className="text-[14px] font-semibold text-[var(--text)] truncate">{c.local} <span className="font-normal text-[var(--text-muted)] num">· {quandoBr(c.quando)}</span></p>
-                <p className="text-[12px] text-[var(--text-muted)] truncate">{c.formas} · recebeu {c.operador} · {(() => { const n = c.itens.reduce((s, i) => s + i.qtd, 0); return `${n} ${n === 1 ? 'item' : 'itens'}`; })()}</p>
+                <p className="text-[12px] text-[var(--text-muted)] truncate">{c.formas} · recebeu {c.operador}{c.desconto ? ` · desconto R$ ${formatBRL(c.desconto)}` : ''} · {(() => { const n = c.itens.reduce((s, i) => s + i.qtd, 0); return `${n} ${n === 1 ? 'item' : 'itens'}`; })()}</p>
               </div>
               <span className="num font-semibold text-[var(--text)] shrink-0">R$ {formatBRL(c.total)}</span>
               <ChevronDown size={16} className={`text-[var(--text-muted)] shrink-0 transition-transform ${aberta === c.id ? 'rotate-180' : ''}`} />
             </button>
             {aberta === c.id && (
               <ul className="px-4 pb-3 pt-1 space-y-1 bg-[var(--surface-2)]/50">
+                {c.desconto ? <li className="flex justify-between gap-3 text-[13px] text-[var(--warn)]"><span>Desconto{c.descontoRotulo ? ` · ${c.descontoRotulo}` : ''}</span><span className="num">− R$ {formatBRL(c.desconto)}</span></li> : null}
                 {c.itens.map((i, n) => (
                   <li key={n} className="flex justify-between gap-3 text-[13px]"><span className="text-[var(--text)]">{i.qtd}× {i.nome}</span><span className="num text-[var(--text-muted)]">R$ {formatBRL(i.total)}</span></li>
                 ))}

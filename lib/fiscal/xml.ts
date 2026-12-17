@@ -41,7 +41,7 @@ export interface DadosEmitenteNota {
 // método (pode incluir taxa de serviço embutida) — ver `pagamentos` abaixo
 // pra como isso é conciliado com `vNF`.
 export interface PagamentoNota {
-  method: string; // 'CASH' | 'CREDIT' | 'DEBIT' | 'PIX' | 'COURTESY' — ver lib/labels.ts
+  method: string; // 'CASH' | 'CREDIT' | 'DEBIT' | 'PIX' | 'COURTESY' | 'VOUCHER' — ver lib/labels.ts
   amount: number;
   brand?: string; // 'visa'|'mastercard'|'elo'|'amex'|'hipercard'|'outro' — ver CARD_BRAND_LABELS em lib/labels.ts
   /** Maquininha do cartão ('getnet'|'rede'|…, ver MAQUININHA_LABELS em lib/labels.ts). Não vai no XML; só no envio ao Omie. */
@@ -52,21 +52,48 @@ export interface PagamentoNota {
  * Lista de pagamentos exatamente como sairão nos `<detPag>` do XML (mesma ordem, mesmos valores): sem cortesia nem valor 0, e o
  * último absorve o resto de arredondamento. Fonte única do XML e do envio ao Omie (a posição do pagamento é a chave do título
  * `nfce<nNF>-<n>` do Omie). `vOutro` é a taxa embutida (pago - produtos). Venda 100% cortesia devolve uma só linha COURTESY.
+ * `descontoNota` (15/12/2026, desconto-gerente): desconto já rateado nos itens (vDesc). A base da nota passa a ser produtos menos
+ * desconto, então o que sobra do pago em cima dela continua sendo a taxa e os detPag somam o vNF. Sem desconto (0) nada muda.
  */
-export function pagamentosDoXml(pagamentos: PagamentoNota[], vProdTotal: number): { lista: PagamentoNota[]; vOutro: number } {
+export function pagamentosDoXml(pagamentos: PagamentoNota[], vProdTotal: number, descontoNota = 0): { lista: PagamentoNota[]; vOutro: number } {
+  const base = descontoNota > 0 ? Number((vProdTotal - descontoNota).toFixed(2)) : vProdTotal;
   const pagosReais = pagamentos.filter((p) => p.method !== 'COURTESY' && p.amount > 0);
-  if (pagosReais.length === 0) return { lista: [{ method: 'COURTESY', amount: Number(vProdTotal.toFixed(2)) }], vOutro: 0 };
+  if (pagosReais.length === 0) return { lista: [{ method: 'COURTESY', amount: Number(base.toFixed(2)) }], vOutro: 0 };
   const totalReal = pagosReais.reduce((sum, p) => sum + p.amount, 0);
-  const vOutro = Math.max(0, Number((totalReal - vProdTotal).toFixed(2)));
+  const vOutro = Math.max(0, Number((totalReal - base).toFixed(2)));
   let acumulado = 0;
   const lista = pagosReais.map((p, idx) => {
     const amount = idx === pagosReais.length - 1
-      ? Number((vProdTotal + vOutro - acumulado).toFixed(2))
+      ? Number((base + vOutro - acumulado).toFixed(2))
       : Number(p.amount.toFixed(2));
     acumulado += amount;
     return { ...p, amount };
   });
   return { lista, vOutro };
+}
+
+/**
+ * Desconto da conta rateado nos itens, em centavos inteiros (15/12/2026, desconto-gerente). Cada item recebe a parte proporcional
+ * ao seu vProd (arredondada para baixo); o resto dos centavos vai para o ÚLTIMO item com valor, e só passa dele (para o anterior)
+ * se o item não comportar. Nenhum item fica com vDesc maior que o próprio vProd. O desconto da nota nunca passa da soma dos
+ * produtos: o que sobrar do desconto da conta (acima dos produtos) já saiu da taxa de serviço, que está fora dos itens.
+ * Sem desconto (ou inválido): tudo zero, e o XML sai igual ao de antes.
+ */
+export function ratearDescontoNosItens(itens: Pick<ItemNota, 'qCom' | 'vUnCom'>[], desconto: number | undefined | null): { total: number; porItem: number[] } {
+  const vProdCent = itens.map((i) => Math.round(Number((i.qCom * i.vUnCom).toFixed(2)) * 100));
+  const somaCent = vProdCent.reduce((a, b) => a + b, 0);
+  const pedido = Number.isFinite(desconto) && (desconto as number) > 0 ? Math.round((desconto as number) * 100) : 0;
+  const totalCent = Math.min(pedido, somaCent);
+  if (totalCent <= 0) return { total: 0, porItem: itens.map(() => 0) };
+  const parte = vProdCent.map((v) => Math.floor((totalCent * v) / somaCent));
+  let resto = totalCent - parte.reduce((a, b) => a + b, 0);
+  for (let i = parte.length - 1; i >= 0 && resto > 0; i--) {
+    const cabe = vProdCent[i] - parte[i];
+    const poe = Math.min(cabe, resto);
+    parte[i] += poe;
+    resto -= poe;
+  }
+  return { total: totalCent / 100, porItem: parte.map((c) => c / 100) };
 }
 
 // cStat=391 "Rejeicao: Nao informados os dados do cartao de credito/debito"
@@ -126,14 +153,23 @@ export interface MontarXmlParams {
   // bater, senão a chave de acesso calculada não corresponde ao que o XML
   // declara.
   tpEmis?: number;
+  // Desconto da conta em R$ (payment_details.discount.total_desconto), liberado pelo gerente (15/12/2026). Sai como vDesc rateado
+  // em cada <det> e no <ICMSTot>; vNF = produtos - desconto + outros. Ausente ou 0: o XML sai idêntico ao de antes.
+  desconto?: number;
 }
 
 // Código de forma de pagamento da SEFAZ (Nota Técnica 2015/002, grupo
 // <detPag>/<tPag>) — 01 Dinheiro, 03 Cartão de Crédito, 04 Cartão de
 // Débito, 17 Pagamento Instantâneo (PIX), 90 Sem pagamento (usado só pra
 // COURTESY — item de cortesia, sem cobrança real).
+// Voucher (forma própria, 15/12/2026): na nota sai como 99 "Outros" com <xPag>Voucher</xPag> (a SEFAZ exige a descrição
+// em tPag=99). PENDENTE DE CONFIRMAÇÃO DO CONTADOR: pode ser 12 (Vale Presente) ou 05 (Crédito Loja). É só trocar aqui.
+export const TPAG_VOUCHER = '99';
+export const XPAG_VOUCHER = 'Voucher';
+
 function mapMetodoParaTPag(method: string): string {
   switch (method) {
+    case 'VOUCHER': return TPAG_VOUCHER;
     case 'CREDIT': return '03';
     case 'DEBIT': return '04';
     case 'PIX': return '17';
@@ -285,6 +321,9 @@ export function montarXmlNota(params: MontarXmlParams): {
   for (const item of itens) {
     vProdTotal += Number((item.qCom * item.vUnCom).toFixed(2));
   }
+  // Desconto da conta rateado nos itens; o que passar dos produtos já saiu da taxa (ver ratearDescontoNosItens).
+  const descontoRateado = ratearDescontoNosItens(itens, params.desconto);
+  const descontoNota = descontoRateado.total;
 
   // NFC-e (modelo 65): documento opcional do consumidor, sem endereço/xNome.
   // `indIEDest` é OBRIGATÓRIO no <dest> pelo schema NF-e 4.00 (TNFe/dest),
@@ -369,10 +408,10 @@ export function montarXmlNota(params: MontarXmlParams): {
   let pagXml: string;
   let vOutro = 0;
   if (pagamentos && pagamentos.length > 0) {
-    const { lista: pagosReais, vOutro: vOutroPag } = pagamentosDoXml(pagamentos, vProdTotal);
+    const { lista: pagosReais, vOutro: vOutroPag } = pagamentosDoXml(pagamentos, vProdTotal, descontoNota);
     if (pagosReais.length === 1 && pagosReais[0].method === 'COURTESY') {
       // Venda inteira em cortesia — sem pagamento real algum, sem taxa.
-      pagXml = `<pag><detPag><indPag>0</indPag><tPag>90</tPag><vPag>${vProdTotal.toFixed(2)}</vPag></detPag></pag>`;
+      pagXml = `<pag><detPag><indPag>0</indPag><tPag>90</tPag><vPag>${(vProdTotal - descontoNota).toFixed(2)}</vPag></detPag></pag>`;
     } else {
       vOutro = vOutroPag;
       const detPags = pagosReais
@@ -398,7 +437,9 @@ export function montarXmlNota(params: MontarXmlParams): {
             : tPag === '17'
               ? `<card><tpIntegra>2</tpIntegra></card>`
               : '';
-          return `<detPag><indPag>0</indPag><tPag>${tPag}</tPag><vPag>${vPagItem.toFixed(2)}</vPag>${cardXml}</detPag>`;
+          // tPag=99 exige <xPag> (descrição do meio de pagamento) logo depois do tPag.
+          const xPagXml = tPag === '99' ? `<xPag>${XPAG_VOUCHER}</xPag>` : '';
+          return `<detPag><indPag>0</indPag><tPag>${tPag}</tPag>${xPagXml}<vPag>${vPagItem.toFixed(2)}</vPag>${cardXml}</detPag>`;
         })
         .join('');
       pagXml = `<pag>${detPags}</pag>`;
@@ -407,9 +448,9 @@ export function montarXmlNota(params: MontarXmlParams): {
     // Fallback: sem payment_details detalhado (venda antiga, ou chamador
     // que ainda não passa `pagamentos`) — mesmo comportamento de sempre,
     // sem taxa de serviço (não há como saber quanto foi cobrado).
-    pagXml = `<pag><detPag><indPag>0</indPag><tPag>01</tPag><vPag>${vProdTotal.toFixed(2)}</vPag></detPag></pag>`;
+    pagXml = `<pag><detPag><indPag>0</indPag><tPag>01</tPag><vPag>${(vProdTotal - descontoNota).toFixed(2)}</vPag></detPag></pag>`;
   }
-  const vNF = (vProdTotal + vOutro).toFixed(2);
+  const vNF = (vProdTotal - descontoNota + vOutro).toFixed(2);
 
   // Taxa como item próprio: tira o valor do vOutro (rateio) e vira um <det> no fim.
   const taxaComoItem = params.taxaServico && vOutro > 0 ? vOutro : 0;
@@ -436,6 +477,7 @@ export function montarXmlNota(params: MontarXmlParams): {
         `<qCom>${item.qCom.toFixed(4)}</qCom><vUnCom>${item.vUnCom.toFixed(10)}</vUnCom>` +
         `<vProd>${vProd.toFixed(2)}</vProd><cEANTrib>SEM GTIN</cEANTrib><uTrib>UN</uTrib>` +
         `<qTrib>${item.qCom.toFixed(4)}</qTrib><vUnTrib>${item.vUnCom.toFixed(10)}</vUnTrib>` +
+        (descontoRateado.porItem[i] > 0 ? `<vDesc>${descontoRateado.porItem[i].toFixed(2)}</vDesc>` : '') +
         (vOutroItem > 0 ? `<vOutro>${vOutroItem.toFixed(2)}</vOutro>` : '') +
         `<indTot>1</indTot></prod>` +
         `<imposto><ICMS><ICMSSN102><orig>0</orig><CSOSN>${emitente.cstCsosnPadrao}</CSOSN></ICMSSN102></ICMS>` +
@@ -483,7 +525,7 @@ export function montarXmlNota(params: MontarXmlParams): {
     detTaxaXml +
     `<total><ICMSTot><vBC>0.00</vBC><vICMS>0.00</vICMS><vICMSDeson>0.00</vICMSDeson><vFCP>0.00</vFCP>` +
     `<vBCST>0.00</vBCST><vST>0.00</vST><vFCPST>0.00</vFCPST><vFCPSTRet>0.00</vFCPSTRet><vProd>${(vProdTotal + taxaComoItem).toFixed(2)}</vProd>` +
-    `<vFrete>0.00</vFrete><vSeg>0.00</vSeg><vDesc>0.00</vDesc><vII>0.00</vII><vIPI>0.00</vIPI>` +
+    `<vFrete>0.00</vFrete><vSeg>0.00</vSeg><vDesc>${descontoNota.toFixed(2)}</vDesc><vII>0.00</vII><vIPI>0.00</vIPI>` +
     `<vIPIDevol>0.00</vIPIDevol><vPIS>0.00</vPIS><vCOFINS>0.00</vCOFINS><vOutro>${vOutro.toFixed(2)}</vOutro>` +
     `<vNF>${vNF}</vNF></ICMSTot></total><transp><modFrete>9</modFrete></transp>` +
     pagXml +

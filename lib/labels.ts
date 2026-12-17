@@ -41,11 +41,36 @@ export const PAYMENT_METHOD_LABELS: Record<string, string> = {
     PIX: 'PIX',
     CASH: 'Dinheiro',
     COURTESY: 'Cortesia',
+    // Voucher é forma de pagamento própria (não é cortesia): entra no faturamento. App antigo não conhece e mostra o código cru.
+    VOUCHER: 'Voucher',
     MULTIPLE: 'Dividido',
 };
 
 export const getPaymentMethodLabel = (method?: string | null): string =>
     method ? (PAYMENT_METHOD_LABELS[method] || method) : 'Não especificado';
+
+// Motivo da cortesia (migration 214, pedido da Taise/grupo Donana, 11/12/2026). A forma de pagamento continua COURTESY
+// (sem nota, fora do faturamento, mesma baixa de estoque); o motivo só separa os valores no fechamento e nos relatórios.
+// Pagamento sem motivo (app antigo) conta como CORTESIA. Voucher NÃO é motivo de cortesia: é a forma própria VOUCHER
+// (decisão do Joaquim, 15/12/2026). Consumo sócios grava também o nome do sócio (`partner_name`) na forma.
+export const COURTESY_REASON_LABELS: Record<string, string> = {
+    CORTESIA: 'Cortesia',
+    SOCIOS: 'Consumo sócios',
+};
+export const COURTESY_REASONS = ['CORTESIA', 'SOCIOS'] as const;
+export const getCourtesyReasonLabel = (reason?: string | null): string =>
+    COURTESY_REASON_LABELS[reason || 'CORTESIA'] || reason || 'Cortesia';
+/** Rótulo de uma forma de pagamento já lançada: cortesia mostra o motivo (Consumo sócios); sócio vem com o nome. */
+export const getPaymentEntryLabel = (p: { method?: string | null; courtesy_reason?: string | null; partner_name?: string | null }): string => {
+    if (p.method !== 'COURTESY') return getPaymentMethodLabel(p.method);
+    const base = getCourtesyReasonLabel(p.courtesy_reason);
+    return p.courtesy_reason === 'SOCIOS' && p.partner_name ? `${base}: ${p.partner_name}` : base;
+};
+/** Botões da tela de pagamento: Consumo sócios é cortesia com motivo; Voucher é forma própria. */
+export const metodoDoBotaoDePagamento = (id: string): { method: string; courtesy_reason?: string } =>
+    id === 'COURTESY_SOCIOS' ? { method: 'COURTESY', courtesy_reason: 'SOCIOS' }
+    : id === 'COURTESY' ? { method: 'COURTESY', courtesy_reason: 'CORTESIA' }
+    : { method: id };
 
 // Bandeiras de cartão (Task 4, módulo Caixa) — catálogo fechado, mesmo
 // princípio de PRODUCT_TAGS abaixo: evita texto livre no comprovante

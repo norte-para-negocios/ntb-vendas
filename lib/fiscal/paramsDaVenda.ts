@@ -60,6 +60,8 @@ export function montarParamsDaVenda(p: {
   produtoTaxa?: ProdutoTaxaVenda | null;
   destinatario?: DestinatarioNota;
   pagamentos?: PagamentoNota[];
+  /** Desconto da conta em R$ (payment_details.discount.total_desconto). Ausente/0: nota igual à de antes. */
+  desconto?: number;
 }): MontarXmlParams {
   const { config } = p;
   return {
@@ -94,5 +96,6 @@ export function montarParamsDaVenda(p: {
     itens: p.itensXml,
     destinatario: p.destinatario,
     pagamentos: p.pagamentos,
+    ...(p.desconto && p.desconto > 0 ? { desconto: p.desconto } : {}),
   };
 }

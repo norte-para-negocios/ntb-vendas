@@ -4,6 +4,7 @@
 // como item; vNF continua com ela), pagamentos e data/hora do próprio <dhEmi>.
 import { createHash } from 'node:crypto';
 import type { IncluirNfcePayload } from '@/lib/omie/nota-fiscal';
+import { TPAG_VOUCHER } from '@/lib/fiscal/xml';
 
 const tag = (xml: string, nome: string) => xml.match(new RegExp(`<${nome}>([^<]*)</${nome}>`))?.[1] ?? null;
 
@@ -20,12 +21,15 @@ export function payloadOmieDoNfeProc(nfeProc: string, opts: { codigoTaxa?: strin
       cfop: tag(m[1], 'CFOP') ?? '5102',
       qCom: Number(tag(m[1], 'qCom')),
       vUnCom: Number(tag(m[1], 'vUnCom')),
+      // Desconto rateado neste item (só aparece quando a nota tem desconto); sem a tag, o item sai como sempre.
+      ...(Number(tag(m[1], 'vDesc')) > 0 ? { vDesc: Number(tag(m[1], 'vDesc')) } : {}),
     }))
     .filter((i) => !opts.codigoTaxa || i.cProd !== opts.codigoTaxa);
   const pagamentos = [...nfeProc.matchAll(/<detPag>([\s\S]*?)<\/detPag>/g)].map((m) => ({
     tPag: tag(m[1], 'tPag') ?? '01',
     vPag: Number(tag(m[1], 'vPag')),
   }));
+  const vDescTotal = Number(nfeProc.match(/<ICMSTot>[\s\S]*?<vDesc>([^<]+)<\/vDesc>/)?.[1] ?? 0);
   return {
     chNFe: chave,
     nNF: Number(chave.slice(25, 34)),
@@ -39,10 +43,11 @@ export function payloadOmieDoNfeProc(nfeProc: string, opts: { codigoTaxa?: strin
     nfceMd5: createHash('md5').update(nfeProc).digest('hex'),
     nfceProt: prot,
     vNF: Number(nfeProc.match(/<ICMSTot>[\s\S]*?<vNF>([^<]+)<\/vNF>/)?.[1]),
+    ...(vDescTotal > 0 ? { vDesc: vDescTotal } : {}),
   };
 }
 
-const TPAG_DO_METODO: Record<string, string> = { CREDIT: '03', DEBIT: '04', PIX: '17', COURTESY: '90', CASH: '01' };
+const TPAG_DO_METODO: Record<string, string> = { CREDIT: '03', DEBIT: '04', PIX: '17', COURTESY: '90', CASH: '01', VOUCHER: TPAG_VOUCHER };
 
 /**
  * Completa method/brand/acquirer dos pagamentos de cartão do payload (montado do nfeProc, que só tem tPag/vPag) com o que a venda
