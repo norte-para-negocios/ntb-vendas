@@ -3,6 +3,7 @@ import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 import { carregarCredenciaisFiscaisDaLoja } from '@/lib/fiscal/carregarCredenciaisFiscaisDaLoja';
 import { transmitirNota, ehSefazIndisponivel, consultarSituacaoChave, chaveDaDuplicidade, type SituacaoChave } from '@/lib/fiscal/soap';
 import { salvarNotaAutorizada } from '@/lib/fiscal/salvarNotaAutorizada';
+import { motivoNaoEnviada, notaQueJaCobreAVenda } from '@/lib/fiscal/notaRepetida';
 
 // Linha de fiscal_notas em contingência, com só o que a retransmissão lê.
 interface NotaPendente {
@@ -17,6 +18,7 @@ interface NotaPendente {
   serie: number | null;
   xml_contingencia: string | null;
   xml_online_tentativa: string | null; // migration 184
+  pessoa_identificador: string | null;
 }
 
 // Trava de ciclo (processo único, systemd no Contabo — ver instrumentation.ts).
@@ -93,7 +95,7 @@ async function executarCiclo(): Promise<void> {
 
   const { data: pendentes, error } = await admin
     .from('fiscal_notas')
-    .select('id, store_id, order_id, table_id, modelo, ambiente, chave_acesso, numero, serie, xml_contingencia, xml_online_tentativa')
+    .select('id, store_id, order_id, table_id, modelo, ambiente, chave_acesso, numero, serie, xml_contingencia, xml_online_tentativa, pessoa_identificador')
     .eq('status', 'contingencia');
 
   if (error) {
@@ -114,6 +116,13 @@ async function executarCiclo(): Promise<void> {
     }
 
     try {
+      // Uma venda, um documento: se outra nota já cobre a venda, esta não vai à SEFAZ (Sertão 20/12/2026).
+      const outra = await notaQueJaCobreAVenda(admin, nota);
+      if (outra) {
+        await segurarNotaRepetida(admin, nota.id, outra);
+        continue;
+      }
+
       const { certComCadeia, keyPem } = await carregarCredenciaisFiscaisDaLoja(admin, nota.store_id);
 
       // Antes de reenviar a contingência: a tentativa ONLINE (mesmo número, outra chave) pode ter sido autorizada
@@ -141,7 +150,15 @@ async function executarCiclo(): Promise<void> {
         keyPem,
       });
 
-      if (resposta.cStat === '100') {
+      // 204 = esta MESMA chave já está na SEFAZ: um ciclo anterior autorizou e não conseguiu gravar. Busca o protocolo e
+      // promove, em vez de marcar como rejeitada uma nota que vale.
+      const jaNaSefaz = resposta.cStat === '204'
+        ? await consultarSituacaoChave({ modelo: nota.modelo, ambiente: nota.ambiente, chave: nota.chave_acesso, certPem: certComCadeia, keyPem })
+        : null;
+      if (jaNaSefaz?.situacao === 'sem_resposta') continue; // tenta de novo no próximo ciclo
+      const autorizada = resposta.cStat === '100' ? resposta : jaNaSefaz?.situacao === 'autorizada' ? jaNaSefaz : null;
+
+      if (autorizada) {
         // Itens já vinculados a ESTA nota no momento da emissão em
         // contingência (emitirEmContingencia grava order_items.fiscal_nota_id),
         // então basta relê-los — nunca recalcular quais itens eram.
@@ -154,8 +171,8 @@ async function executarCiclo(): Promise<void> {
           numero: nota.numero,
           serie: nota.serie,
           xmlAssinado: nota.xml_contingencia,
-          protocoloXmlBruto: resposta.xmlBruto,
-          protocolo: resposta.protocolo,
+          protocoloXmlBruto: autorizada.xmlBruto,
+          protocolo: autorizada.protocolo,
           // Ignorado no caminho de UPDATE (notaIdExistente presente) — a linha
           // em contingência já tem o valor_total certo. Ver salvarNotaAutorizada.
           valorTotalComTaxa: 0,
@@ -171,7 +188,7 @@ async function executarCiclo(): Promise<void> {
         });
 
         console.log(
-          `Retransmissão fiscal: nota ${nota.id} (chave=${nota.chave_acesso}) AUTORIZADA, protocolo=${resposta.protocolo}` +
+          `Retransmissão fiscal: nota ${nota.id} (chave=${nota.chave_acesso}) AUTORIZADA, protocolo=${autorizada.protocolo}` +
             (notaId ? '' : ' — ATENÇÃO: falha ao gravar a linha, ver log acima') +
             (motivoPosAutorizacao ? ` — ${motivoPosAutorizacao}` : ''),
         );
@@ -241,6 +258,14 @@ async function executarCiclo(): Promise<void> {
       console.error(`verificarNotasEmContingencia: falha ao retransmitir nota ${nota.id}:`, e);
     }
   }
+}
+
+async function segurarNotaRepetida(admin: ReturnType<typeof getSupabaseAdmin>, notaId: string, outra: { id: string; numero: number | null; serie: number | null }): Promise<void> {
+  const { error } = await admin.from('fiscal_notas').update({ status: 'erro', motivo_erro: motivoNaoEnviada(outra) }).eq('id', notaId).eq('status', 'contingencia');
+  if (error) { console.error(`Retransmissão fiscal: falha ao segurar a nota repetida ${notaId}:`, error); return; }
+  console.error(`Retransmissão fiscal: nota ${notaId} NÃO enviada, a venda já tem a nota ${outra.numero}/${outra.serie} autorizada.`);
+  const { error: itensErr } = await admin.from('order_items').update({ fiscal_nota_id: outra.id }).eq('fiscal_nota_id', notaId);
+  if (itensErr) console.error(`Retransmissão fiscal: falha ao ligar os itens da nota ${notaId} à nota ${outra.id}:`, itensErr);
 }
 
 const MARCADOR_OMIE = ' — não enviada ao Omie (promovida em contingência)';

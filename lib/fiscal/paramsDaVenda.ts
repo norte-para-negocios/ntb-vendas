@@ -31,7 +31,7 @@ export interface ItemVenda {
 export interface ProdutoTaxaVenda { name: string; omie_codigo: string | null; ncm: string | null }
 
 export function itensDaVenda(itens: ItemVenda[]): ItemNota[] {
-  return itens.map((i) => {
+  const linhas = itens.map((i) => {
     const produto = i.product;
     // Descrição com a variação/adicional escolhido ("Pizza Calabresa (Grande)"), sem o R$ dos adicionais.
     const adicionais = i.selected_options || [];
@@ -48,6 +48,10 @@ export function itensDaVenda(itens: ItemVenda[]): ItemNota[] {
       vUnCom: Number(i.price_at_time),
     } as ItemNota;
   });
+  // Ordem fixa (21/12/2026): servidor e computador leem os itens em ordens diferentes, e a SEFAZ compara item a item no
+  // cancelamento por substituição (rejeição 919). Comparação simples de texto, igual em qualquer aparelho.
+  const chave = (l: ItemNota) => [l.cProd, l.xProd, String(l.vUnCom), String(l.qCom)].join('\u0000');
+  return linhas.map((l) => ({ l, k: chave(l) })).sort((a, b) => (a.k < b.k ? -1 : a.k > b.k ? 1 : 0)).map((x) => x.l);
 }
 
 export function montarParamsDaVenda(p: {

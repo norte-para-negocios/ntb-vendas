@@ -2155,6 +2155,20 @@ filtro de status novo.
   regerado — só a lista marca "Cancelada". Exportação de período lista o
   status mas não inclui o XML do evento no ZIP.
 
+### Uma venda, uma nota (21/12/2026)
+
+Sertão 20/12, R$ 298,76: a internet caiu por ~1 s no fechamento. O fechamento entrou na fila e sincronizou ANTES de o computador
+terminar a NFC-e em contingência; o servidor emitiu a 2031/2 e a 6/70 também foi autorizada. Três travas:
+
+- **Fila** (`lib/offline/notaDoComputador.ts`): o fechamento leva `notaNoComputador`; quem sincroniza espera até 20 s (contados do
+  fechamento) a nota do computador antes de pedir outra. O computador não faz a nota se o fechamento dele já subiu.
+- **Servidor** (`lib/fiscal/notaRepetida.ts`): `registrar-contingencia` (com a mesma trava por venda da emissão) e a retransmissão
+  não enviam contingência de venda que já tem nota autorizada. Ela fica `erro`, com o XML guardado; o número precisa ser inutilizado.
+- **Ordem dos itens** (`itensDaVenda`): fixa, igual no servidor e no computador. A SEFAZ recusa a substituição (919) se diferir.
+
+Retransmissão com `204`: consulta a própria chave e promove se estiver autorizada (antes virava `rejeitada`).
+Cancelamento por substituição (evento 110112): só por `scripts/fiscal/cancelar-por-substituicao.ts`; não estorna a venda nem mexe no Omie.
+
 ## Configurar operação da loja é EXCLUSIVO do Master Admin (revertido 2026-08-28)
 
 A aba "Operação" (Administração, painel do lojista) — que deixava o

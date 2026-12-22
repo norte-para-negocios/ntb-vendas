@@ -2206,7 +2206,9 @@ export const closeTableSession = async (
     // As duas RPCs (close + finalize) E os dois triggers fire-and-forget
     // (Ordem de Produção, emissão fiscal) ficam pra rodar juntos quando
     // a ação sincronizar de verdade (ver Task 8) — nunca no clique offline.
-    await enqueue('close_table_session', { tableId, paymentMethod, paymentData: paymentData || null, destinatario });
+    // notaNoComputador: este aparelho vai fazer a NFC-e em contingência logo em seguida; quem sincronizar espera por ela.
+    const notaNoComputador = typeof window !== 'undefined' && !!window.electronApp?.fiscal && !!paymentData && paymentData.emitir_nota !== false;
+    await enqueue('close_table_session', { tableId, paymentMethod, paymentData: paymentData || null, destinatario, ...(notaNoComputador ? { notaNoComputador } : {}) });
     return { success: true, queued: true };
   }
 };
@@ -2215,6 +2217,10 @@ export const closeTableSession = async (
 export const enfileirarNotaSemInternet = async (p: { storeId: string; tableId: string; paymentId: string; deviceId?: string; nota: NotaSemInternet }) => {
   await enqueue('registrar_nota_offline', { ...p });
 };
+
+/** O fechamento desta venda ainda está na fila deste aparelho? Se já subiu, quem emite a nota é o servidor. */
+export const fechamentoAindaNaFila = async (paymentId: string | undefined): Promise<boolean> =>
+  !paymentId || (await getPendingActions()).some((a) => a.type === 'close_table_session' && (a.payload as { paymentData?: { payment_id?: string } }).paymentData?.payment_id === paymentId);
 
 // Frente de Caixa (Task 2, plano 2026-08-23-frente-de-caixa; RPC criada na
 // Task 1, migration 051). Regra do banco é "um turno aberto por vez, por
@@ -4510,6 +4516,8 @@ export const emitirNotaSemInternet = async (params: {
   destinatario?: { cpfCnpj: string; nome: string };
   /** Desconto da conta em R$ (desconto-gerente): sai como vDesc na nota. Ausente: nota como sempre. */
   desconto?: number;
+  /** Chamado assim que a nota existe, ANTES de imprimir: guarda na fila sem depender da impressora. */
+  aoEmitir?: (nota: NotaSemInternet, deviceId?: string) => Promise<void>;
 }): Promise<{ ok: boolean; reason?: string; nota?: NotaSemInternet; deviceId?: string; impresso?: boolean }> => {
   if (typeof window === 'undefined' || !window.electronApp?.fiscal) return { ok: false, reason: 'Só no app do Windows.' };
   // NCM/código vêm do produto do pedido; se faltar (pedido montado pela fila), usa o cardápio guardado no aparelho.
@@ -4525,6 +4533,7 @@ export const emitirNotaSemInternet = async (params: {
     });
   const r = await window.electronApp.fiscal.emitir({ storeId: params.storeId, venda: { itens, pagamentos: params.pagamentos, destinatario: params.destinatario, ...(params.desconto && params.desconto > 0 ? { desconto: params.desconto } : {}) } });
   if (!r.ok || !r.nota) return { ok: false, reason: r.reason || 'Falha ao emitir a nota sem internet.' };
+  await params.aoEmitir?.(r.nota, r.deviceId);
   const impressoras = impressorasDoAparelho(params.storeId);
   // Escolha deste computador para o cupom fiscal vence; "não imprimir aqui" não imprime.
   const escolha = escolherImpressorasDoAparelho(lerImpressaoDoAparelho(params.storeId), 'cupom_fiscal', impressoras, []);

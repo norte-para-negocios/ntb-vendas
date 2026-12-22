@@ -9,6 +9,7 @@ import { resolverUrlApi, triggerOrdemProducao, triggerEmissaoFiscal, fecharPedid
 import { tokenDaSessaoLocal } from '../provaLancador';
 import { cabecalhosApi } from '../atorAtual';
 import { vendaTemCobranca } from '../calc';
+import { esperarNotaDoComputador } from './notaDoComputador';
 
 const MAX_ATTEMPTS = 3;
 
@@ -85,7 +86,8 @@ async function processAction(action: QueuedAction, idMap: Map<string, string>): 
         // Nota já feita sem internet neste computador (contingência): sobe pela ação 'registrar_nota_offline' logo
         // depois desta; emitir aqui geraria uma SEGUNDA nota para a mesma venda.
         const pid = paymentData?.payment_id;
-        const notaJaFeita = pid && (await getPendingActions()).some((a) => a.type === 'registrar_nota_offline' && (a.payload as any).paymentId === pid);
+        // Fechamento de agora mesmo num computador que faz nota sem internet: espera ela entrar na fila (até 20 s).
+        const notaJaFeita = await esperarNotaDoComputador({ paymentId: pid, criadaEm: action.createdAt, notaNoComputador: payload.notaNoComputador === true, lerFila: getPendingActions });
         if (!notaJaFeita) triggerEmissaoFiscal({ tableId: payload.tableId, destinatario: payload.destinatario });
       }
       break;
