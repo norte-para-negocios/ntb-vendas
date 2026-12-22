@@ -104,6 +104,33 @@ export function montarEventoCancelamento(params: EventoCancelamentoParams): { xm
   return { xml, id };
 }
 
+// ─── Cancelamento por substituição (evento 110112, só NFC-e; NT 2018.004) ───
+// Serve para a venda que ficou com DUAS NFC-e autorizadas: a normal (tpEmis=1, cancelada aqui) e a de contingência
+// (tpEmis=9, a que fica valendo e vai em <chNFeRef>). Ordem das tags e textos fixos: leiauteEventoCancSubst_v1.00.xsd.
+// NUNCA estornar a venda depois deste evento: ela existiu, só o documento repetido é que sai.
+export const VER_APLIC = 'NorteVendas'; // TVerAplic: 1 a 20 caracteres
+
+export function montarEventoCancelamentoPorSubstituicao(
+  params: EventoCancelamentoParams & { chaveSubstituta: string },
+): { xml: string; id: string } {
+  const { chave, chaveSubstituta } = params;
+  const comum = montarEventoCancelamento(params); // valida chave, protocolo e justificativa
+  if (!/^\d{44}$/.test(chaveSubstituta)) throw new Error('Chave da nota substituta inválida.');
+  if (chave === chaveSubstituta) throw new Error('A nota cancelada e a substituta são a mesma nota.');
+  if (chave.slice(20, 22) !== '65' || chaveSubstituta.slice(20, 22) !== '65') throw new Error('Cancelamento por substituição só vale para NFC-e (modelo 65).');
+  if (chave.slice(6, 20) !== chaveSubstituta.slice(6, 20)) throw new Error('As duas notas precisam ser do mesmo CNPJ.');
+  const id = comum.id.replace('ID110111', 'ID110112');
+  const xml = comum.xml
+    .replace(`Id="${comum.id}"`, `Id="${id}"`)
+    .replace('<tpEvento>110111</tpEvento>', '<tpEvento>110112</tpEvento>')
+    .replace(
+      '<descEvento>Cancelamento</descEvento>',
+      `<descEvento>Cancelamento por substituicao</descEvento><cOrgaoAutor>${chave.slice(0, 2)}</cOrgaoAutor><tpAutor>1</tpAutor><verAplic>${VER_APLIC}</verAplic>`,
+    )
+    .replace('</xJust></detEvento>', `</xJust><chNFeRef>${chaveSubstituta}</chNFeRef></detEvento>`);
+  return { xml, id };
+}
+
 // Mesmo algoritmo da assinatura da NF-e (lib/fiscal/assinatura.ts): enveloped
 // + C14N + RSA-SHA1/SHA1, só que a referência é o <infEvento> e a Signature
 // entra logo depois dele, dentro de <evento>.
@@ -191,7 +218,8 @@ export async function transmitirEvento(params: {
   if (tpAmbEvento !== tpAmbEsperado || ehUrlDeHomologacao(url) !== (ambiente === 'homologacao')) {
     throw new Error(`Incoerência de ambiente no cancelamento (tpAmb=${tpAmbEvento}, ambiente=${ambiente}).`);
   }
-  console.log(`[fiscal/cancelar] enviando evento 110111 tpAmb=${tpAmbEvento} url=${url}`);
+  const tpEvento = eventoAssinado.match(/<tpEvento>(\d+)<\/tpEvento>/)?.[1];
+  console.log(`[fiscal/cancelar] enviando evento ${tpEvento} tpAmb=${tpAmbEvento} url=${url}`);
 
   const idLote = String(Date.now()).slice(-15);
   const envEvento =
