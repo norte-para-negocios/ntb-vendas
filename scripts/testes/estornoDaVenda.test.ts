@@ -1,4 +1,4 @@
-// Roda contra a loja de laboratório (ZZ) no banco de produção; limpa tudo no fim.
+// Roda contra a loja de laboratório (ZZ) no banco da cópia local (.env.local); limpa tudo no fim.
 // rodar com: npx tsx scripts/testes/estornoDaVenda.test.ts
 import assert from 'node:assert/strict';
 process.loadEnvFile('.env.local');

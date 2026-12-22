@@ -6,7 +6,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { createClient } from '@supabase/supabase-js';
-import { RAIZ, ZZ, DONANA, SERTAO_ID, LOJAS_PERMITIDAS, carregarEnv, psql, consulta, esc, senhaAleatoria } from './common.mjs';
+import { RAIZ, ZZ, DONANA, SERTAO_ID, LOJAS_PERMITIDAS, carregarEnv, exigirBancoLocal, psql, consulta, esc, senhaAleatoria } from './common.mjs';
 
 export const ESTADO = path.join(RAIZ, 'scripts/e2e/.estado-portao.json');
 const PREFIXO = 'QA Portao';
@@ -16,17 +16,20 @@ const IGNORAR_CONTAGEM = new Set(['order_change_pings', 'table_change_pings', 'a
 
 export const ehSertao = (nome, slug) => /sert[aã]o/i.test(`${nome ?? ''} ${slug ?? ''}`);
 
-export function livrePorta() {
+// A cópia local só deixa o app falar com o Estoque em http://127.0.0.1:3107 (lib/bloqueioAmbiente.ts): o mock ocupa essa porta.
+const PORTA_MOCK_ESTOQUE = 3107;
+export function exigirPortaLivre(porta) {
   return new Promise((resolve, reject) => {
     const s = net.createServer();
-    s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
-    s.on('error', reject);
+    s.on('error', () => reject(new Error(`a porta ${porta} está em uso (cópia do ERP ligada?). Desligue-a: o portão usa um Estoque falso nessa porta.`)));
+    s.listen(porta, '127.0.0.1', () => s.close(() => resolve(porta)));
   });
 }
 
 export class Ambiente {
   constructor({ lojaId = ZZ, baseUrl }) {
     this.env = carregarEnv();
+    exigirBancoLocal(this.env);
     this.lojaId = lojaId;
     this.baseUrl = baseUrl;
     this.admin = createClient(this.env.NEXT_PUBLIC_SUPABASE_URL, this.env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } });
@@ -126,7 +129,7 @@ export class Ambiente {
     return { nossas, alheias };
   }
 
-  // ---------- usuários QA (create_store_team_member_secure via ssh + docker exec psql). Senhas aleatórias, nunca impressas.
+  // ---------- usuários QA (create_store_team_member_secure no banco da cópia local). Senhas aleatórias, nunca impressas.
   // Desde a migration 197 o cadastro de equipe exige sessão (p_token). Sessão Master temporária (10 min), só para o
   // trecho que precisa dela, apagada no fim (o token nunca é impresso).
   async comSessaoMaster(fn) {
@@ -246,7 +249,7 @@ export class Ambiente {
   // ---------- mock do Estoque (processo filho; o Estoque real nunca é chamado)
   async iniciarMock() {
     if (this.estoqueRealNaLoja) throw new Error('a loja já tem integração com o Estoque; o teste não sobrescreve');
-    const porta = await livrePorta();
+    const porta = await exigirPortaLivre(PORTA_MOCK_ESTOQUE);
     this.mock = { porta, chave: `chave-portao-${senhaAleatoria().slice(0, 8)}`, url: `http://127.0.0.1:${porta}` };
     this.mock.proc = spawn(process.execPath, [path.join(RAIZ, 'scripts/testes/mock-estoque.mjs'), String(porta), this.mock.chave], { stdio: 'ignore' });
     await new Promise((r) => setTimeout(r, 700));
@@ -373,22 +376,6 @@ export class Ambiente {
     }
     // 8b) modo de estoque da loja (só se o teste trocou)
     if (e.stockModeOriginal) await tentar('modo de estoque', () => this.admin.from('stores').update({ stock_mode: e.stockModeOriginal }).eq('id', loja));
-    // 9) cópias no histórico frio (só existem se o servidor do app tinha NTB_FRIO_API_URL)
-    if (ordemIds.length) {
-      try {
-        const lista = ordemIds.map((i) => `'${i}'`).join(',');
-        psql(`delete from order_items where order_id in (${lista}); delete from orders where id in (${lista});`, { banco: 'ntb_vendas_frio', comoPostgres: true });
-      } catch (err) { problemas.push(`frio: ${err.message}`); }
-    }
     return problemas;
-  }
-
-  async restoFrio() {
-    const ids = (this.estado?.ordemIds ?? []);
-    if (!ids.length) return 0;
-    try {
-      const lista = ids.map((i) => `'${i}'`).join(',');
-      return Number(psql(`select count(*) from orders where id in (${lista});`, { banco: 'ntb_vendas_frio', comoPostgres: true }).trim()) || 0;
-    } catch { return -1; }
   }
 }

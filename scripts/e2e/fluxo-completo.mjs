@@ -93,7 +93,6 @@ async function main() {
           igual([data.status, data.current_host_name ?? null, data.guest_count, data.waiter_requested, data.service_fee_removed], [m.status, m.current_host_name ?? null, m.guest_count, m.waiter_requested, m.service_fee_removed], `mesa ${m.number}`);
         }
       });
-      await rel.passo('copias em ntb_vendas_frio removidas', async () => { const n = await amb.restoFrio(); ok(n === 0, `restaram ${n} pedido(s) do teste no ntb_vendas_frio`); });
       if (problemasLimpeza.length === 0) { try { fs.rmSync(path.join(RAIZ, 'scripts/e2e/.estado-portao.json'), { force: true }); } catch { /* */ } }
     } else {
       console.log('  --manter: limpeza NÃO executada. Rode: node scripts/e2e/fluxo-completo.mjs --limpar');

@@ -1,6 +1,12 @@
+import { lstatSync } from "node:fs";
+import path from "node:path";
 import type { NextConfig } from "next";
 
 const USE_MOCK = process.env.USE_MOCK === "true";
+
+// Worktree usa node_modules como atalho para o do projeto principal, e o Turbopack recusa atalho que sai da raiz: a raiz passa a
+// ser a pasta que contém os dois. No servidor e no projeto principal node_modules é pasta de verdade e nada muda.
+const nodeModulesEhAtalho = lstatSync(path.join(__dirname, "node_modules"), { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
 
 const nextConfig: NextConfig = {
   // pdfkit (dependência de nfe-danfe-pdf, ver lib/fiscal/pdf.ts) carrega
@@ -22,12 +28,15 @@ const nextConfig: NextConfig = {
       { protocol: "https", hostname: "giiwtnddasminjxweohr.supabase.co", pathname: "/storage/v1/object/public/**" },
     ],
   },
-  ...(USE_MOCK && {
+  ...((USE_MOCK || nodeModulesEhAtalho) && {
     turbopack: {
-      resolveAlias: {
-        "@/lib/api": "./lib/api-mock",
-        "@/lib/supabaseClient": "./lib/supabase-mock",
-      },
+      ...(nodeModulesEhAtalho && { root: path.resolve(__dirname, "../..") }),
+      ...(USE_MOCK && {
+        resolveAlias: {
+          "@/lib/api": "./lib/api-mock",
+          "@/lib/supabaseClient": "./lib/supabase-mock",
+        },
+      }),
     },
   }),
 };

@@ -40,6 +40,8 @@ export function classificarDoc(d) {
   return 'outro';
 }
 
+const PNG_VAZIO = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+
 export class Dispositivo {
   static errosTodos = [];
   static ultimo = null;
@@ -54,6 +56,9 @@ export class Dispositivo {
     await this.ctx.exposeBinding('__ntbDoc', (_src, json) => { try { const d = JSON.parse(json); d.t = Date.now(); d.tipo = classificarDoc(d); this.docs.push(d); } catch { /* ignora */ } });
     await this.ctx.addInitScript(`window.__ntbNativo = ${this.nativo ? 'true' : 'false'};`);
     await this.ctx.addInitScript(INIT);
+    // Fotos externas (Cloudinary/Storage): a trava da cópia local barra a saída e o Next responderia 500. Devolve um PNG vazio;
+    // só /_next/image de endereço externo, as imagens do próprio app seguem de verdade.
+    await this.ctx.route((u) => u.pathname === '/_next/image' && /^https:\/\//.test(u.searchParams.get('url') ?? ''), (r) => r.fulfill({ contentType: 'image/png', body: PNG_VAZIO }));
     this.page = await this.ctx.newPage();
     this._ouvir(this.page);
     return this;

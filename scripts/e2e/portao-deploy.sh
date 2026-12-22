@@ -39,6 +39,9 @@ if ! mkdir "$LOCK" 2>/dev/null; then
   echo "Outro portão já está rodando nesta pasta ($LOCK). Se tiver certeza que não, apague a pasta e tente de novo."; exit 2
 fi
 
+# Só na cópia local: os testes e o fluxo gravam no banco do .env.local. Recusa antes de qualquer etapa.
+node --input-type=module -e "import('$RAIZ/scripts/e2e/lib/common.mjs'.replace(/ /g, '%20')).then((m) => m.exigirBancoLocal()).catch((e) => { console.error(e.message); process.exit(1); })" || exit 2
+
 item() { # item "nome" comando...  -> imprime PASSOU/FALHOU e guarda o log
   local nome="$1"; shift
   local slug; slug="$(echo "$nome" | tr -c 'A-Za-z0-9' '_' | cut -c1-60)"

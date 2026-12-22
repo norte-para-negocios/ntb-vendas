@@ -11,9 +11,8 @@ export const ZZ = 'f33b4310-ff0a-487c-a3b1-62acd0a58850';
 export const DONANA = '88cbe990-1542-4f6f-b2a8-c0d3db22e10a';
 export const LOJAS_PERMITIDAS = new Set([ZZ, DONANA]);
 export const SERTAO_ID = '4f8a9e1a-6c3d-4b2e-9f7a-8e5c1d2b3a90';
-export const SSH_KEY = process.env.PORTAO_SSH_KEY || `${process.env.HOME}/.ssh/notebook_contabo_key`;
-export const SSH_HOST = process.env.PORTAO_SSH_HOST || 'root@185.193.66.240';
-export const PLAYWRIGHT_CORE = process.env.PLAYWRIGHT_CORE || '/Users/joaquimsalles/Projects/Depsys/node_modules/playwright-core';
+export const PLAYWRIGHT_CORE = [process.env.PLAYWRIGHT_CORE, path.join(RAIZ, 'node_modules/playwright-core'), `${process.env.HOME}/Projects/CRM - CASA FIAES/node_modules/playwright-core`]
+  .find((p) => p && fs.existsSync(p)) ?? 'playwright-core';
 
 export function carregarEnv() {
   const env = {};
@@ -38,19 +37,36 @@ export async function carregarPlaywright() {
 // Senha aleatória (nunca impressa). Letras+dígitos, 14 caracteres, única o bastante para a regra de senha única da loja.
 export const senhaAleatoria = () => 'Q' + crypto.randomBytes(9).toString('base64url').replace(/[-_]/g, 'x') + '7';
 
-// psql no Postgres de PRODUÇÃO do Contabo (banco ntb_vendas), via ssh. O SQL vai por stdin (nunca aparece em ps nem em log).
-export function psql(sql, { banco = 'ntb_vendas', comoPostgres = false } = {}) {
-  const remoto = comoPostgres
-    ? `su - postgres -c "psql -d ${banco} -v ON_ERROR_STOP=1 -At -F '|'"`
-    : `docker exec -i supabase-db psql -U supabase_admin -d ${banco} -v ON_ERROR_STOP=1 -At -F '|'`;
-  const r = spawnSync('ssh', ['-i', SSH_KEY, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', SSH_HOST, remoto], { input: sql, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  if (r.status !== 0) throw new Error(`psql falhou (${banco}): ${(r.stderr || '').trim().slice(0, 400)}`);
+// O portão roda SÓ na cópia local. Até 21/12/2026 o psql daqui ia sempre para a PRODUÇÃO por ssh, enquanto o app testado usava o
+// banco do .env.local: os usuários do teste nasciam na produção (e sobraram lá) e o login do teste falhava na cópia.
+export function exigirBancoLocal(env = carregarEnv()) {
+  let host = '';
+  try { host = new URL(env.NEXT_PUBLIC_SUPABASE_URL ?? '').hostname; } catch { /* sem endereço: recusa abaixo */ }
+  if (host !== '127.0.0.1' && host !== 'localhost') {
+    throw new Error(`RECUSADO: o portão só roda na cópia local (127.0.0.1) e o .env.local aponta para "${host || 'nada'}". Gere com scripts/local/gerar-env.mjs.`);
+  }
+}
+
+const CONTEINER = `${process.env.NTB_PILHA || 'ntb-vendas-local'}-db`;
+const PORTA_PG = process.env.NTB_PORTA_PG || '54430';
+let conteinerConferido = false;
+
+// psql no Postgres da CÓPIA LOCAL. O SQL vai por stdin (nunca aparece em ps nem em log).
+export function psql(sql) {
+  exigirBancoLocal();
+  if (!conteinerConferido) {
+    const porta = spawnSync('docker', ['port', CONTEINER, '5432/tcp'], { encoding: 'utf8' });
+    if (!(porta.stdout ?? '').split('\n').includes(`127.0.0.1:${PORTA_PG}`)) throw new Error(`RECUSADO: o banco local ${CONTEINER} não está em 127.0.0.1:${PORTA_PG}. Ligue com "colima start" e scripts/local/local.sh.`);
+    conteinerConferido = true;
+  }
+  const r = spawnSync('docker', ['exec', '-i', CONTEINER, 'sh', '-c', 'PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U supabase_admin -d ntb_vendas -v ON_ERROR_STOP=1 -At -F "|"'], { input: sql, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0) throw new Error(`psql local falhou: ${(r.stderr || '').trim().slice(0, 400)}`);
   return r.stdout;
 }
 
 // Devolve linhas como objetos (via jsonb_agg, uma linha só).
-export function consulta(sql, opts) {
-  const out = psql(`select coalesce(jsonb_agg(t), '[]'::jsonb)::text from (${sql.replace(/;\s*$/, '')}) t;`, opts).trim();
+export function consulta(sql) {
+  const out = psql(`select coalesce(jsonb_agg(t), '[]'::jsonb)::text from (${sql.replace(/;\s*$/, '')}) t;`).trim();
   const ultima = out.split('\n').filter(Boolean).pop() || '[]';
   return JSON.parse(ultima);
 }
